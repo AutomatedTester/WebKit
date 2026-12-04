@@ -350,10 +350,11 @@ webkit.org/b/315291 [ Release ] css3/filters/composited-during-animation.html [ 
 webkit.org/b/252954 imported/w3c/web-platform-tests/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/video-default-object-height-constrained-by-max-width.html [ ImageOnlyFailure ]
 webkit.org/b/252954 imported/w3c/web-platform-tests/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/video-default-object-width-constrained-by-max-height.html [ ImageOnlyFailure ]
 
-# Lockdown Mode does not apply
+# Lockdown Mode and Enhanced Security do not apply
 dom/xsl/lockdown-mode [ Skip ]
 fast/speechsynthesis/lockdown-mode [ Skip ]
 http/tests/lockdown-mode [ Skip ]
+http/tests/enhanced-security [ Skip ]
 js/dom/lockdown-mode [ Skip ]
 
 #////////////////////////////////////////////////////////////////////////////////////////
@@ -361,14 +362,7 @@ js/dom/lockdown-mode [ Skip ]
 #////////////////////////////////////////////////////////////////////////////////////////
 
 # editing/pasteboard tests that fail on WPE.
-editing/pasteboard/block-wrappers-necessary.html [ Failure ]
 editing/pasteboard/copy-crash.html [ Skip ]
-editing/pasteboard/copy-picture-and-text.html [ Failure ]
-editing/pasteboard/copy-picture.html [ Failure ]
-editing/pasteboard/copy-resolves-urls.html [ Failure ]
-editing/pasteboard/copy-text-with-wrapped-tag.html [ Failure ]
-editing/pasteboard/data-transfer-get-data-on-paste-rich-text.html [ Failure ]
-editing/pasteboard/data-transfer-get-data-on-paste-skipped-content.html [ Failure ]
 editing/pasteboard/data-transfer-items-drag-drop-entry.html [ Skip ]
 editing/pasteboard/data-transfer-items-drag-drop-file.html [ Skip ]
 editing/pasteboard/data-transfer-items-drag-drop-string.html [ Skip ]
@@ -394,16 +388,13 @@ editing/pasteboard/files-during-page-drags.html [ Failure ]
 editing/pasteboard/get-data-text-plain-drop.html [ Failure ]
 editing/pasteboard/image-in-iframe.html [ Failure ]
 editing/pasteboard/img-srcset-copy-paste-canonicalization.html [ Failure ]
-editing/pasteboard/paste-4039777-fix.html [ Failure ]
 editing/pasteboard/paste-RTFD.html [ Skip ]
 editing/pasteboard/paste-TIFF.html [ Skip ]
 editing/pasteboard/paste-global-selection.html [ Failure ]
 editing/pasteboard/paste-image-as-blob-url.html [ Skip ]
 editing/pasteboard/paste-image-does-not-reveal-file-url.html [ Failure ]
 editing/pasteboard/paste-image-using-image-data.html [ ImageOnlyFailure ]
-editing/pasteboard/paste-noscript.html [ Failure ]
 editing/pasteboard/paste-rtl-paragraph-with-leading-ltr-text.html [ ImageOnlyFailure ]
-editing/pasteboard/reveal-selection-after-pasting-images.html [ Failure ]
 editing/pasteboard/smart-drag-drop.html [ Failure ]
 editing/pasteboard/smart-paste-paragraph-001.html [ Failure ]
 editing/pasteboard/smart-paste-paragraph-002.html [ Failure ]

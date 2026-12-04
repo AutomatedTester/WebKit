@@ -197,6 +197,7 @@ public:
     WEBCORE_EXPORT ScrollableArea* focusedScrollableArea() const;
 
     WEBCORE_EXPORT void setCapturingMouseEventsElement(RefPtr<Element>&&);
+    Element* capturingMouseEventsElement() const { return m_capturingMouseEventsElement.get(); }
     void pointerCaptureElementDidChange(Element*);
 
 #if ENABLE(DRAG_SUPPORT)
@@ -724,6 +725,7 @@ private:
     RefPtr<Element> m_lastElementUnderMouse;
     WeakPtr<Element, WeakPtrImplWithEventTargetData> m_mouseMoveTargetOverride;
     Vector<WeakPtr<Element, WeakPtrImplWithEventTargetData>, 31> m_ancestorsOfLastElementUnderMouse;
+    WeakPtr<Element, WeakPtrImplWithEventTargetData> m_connectedAncestorOfRemovedLastElementUnderMouse;
     RefPtr<LocalFrame> m_lastMouseMoveEventSubframe;
     bool m_lastMouseMoveWasPassedToRemoteSubframe { false };
 #if PLATFORM(MAC)

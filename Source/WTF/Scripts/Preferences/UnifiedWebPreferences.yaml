@@ -622,7 +622,11 @@ AudioContextSetSinkIdEnabled:
   humanReadableName: "AudioContext setSinkId"
   humanReadableDescription: "Enable AudioContext.setSinkId() for audio output device selection"
   condition: ENABLE(WEB_AUDIO)
-  defaultValue: false
+  defaultValue:
+    default: false
+    WebKit:
+      "USE(GSTREAMER)": true
+      default: false
 
 AudioControlsScaleWithPageZoom:
   type: bool
@@ -2783,14 +2787,6 @@ HTMLEnhancedSelectMultipleDropdownBoxEnabled:
     default: true
     WebKitLegacy: false
 
-HTMLEnhancedSelectMultipleSelectedContentEnabled:
-  type: bool
-  status: preview
-  category: dom
-  humanReadableName: "Enhanced HTML select element selectedcontent for multiple"
-  humanReadableDescription: "Clone every option of a select element with the multiple attribute into its selectedcontent elements"
-  defaultValue: false
-
 HTMLEnhancedSelectParsingQuirkEnabled:
   type: bool
   status: internal
@@ -3048,7 +3044,7 @@ ImageElementImmersiveEnabled:
   type: bool
   status: unstable
   category: javascript
-  condition: ENABLE(IMAGE_ELEMENT_IMMERSIVE)
+  condition: ENABLE(MODEL_ELEMENT_IMMERSIVE)
   humanReadableName: "Immersive <img> API"
   humanReadableDescription: "Enable <img> element immersive API"
   defaultValue: false
@@ -6582,6 +6578,17 @@ UnifyDamagedRegions:
     WebKit:
       "PLATFORM(GTK) || PLATFORM(WPE)": true
       default: false
+
+UnloadEventEnabled:
+  type: bool
+  status: embedder
+  category: dom
+  humanReadableName: "Unload event"
+  humanReadableDescription: "Dispatch the legacy unload event when a document is unloaded"
+  defaultValue:
+    default: WebKit::defaultUnloadEventEnabled()
+    WebKitLegacy: true
+    WebCore: true
 
 UpdateSceneGeometryEnabled:
   type: bool
