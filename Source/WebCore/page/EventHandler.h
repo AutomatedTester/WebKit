@@ -153,6 +153,7 @@ enum class DragEventHandled : bool;
 
 using FrameIdentifier = ObjectIdentifier<FrameIdentifierType>;
 using DragEventTargetData = Variant<DragEventHandled, RemoteUserInputEventData>;
+using InteractiveModelElementHitTestResult = Variant<std::optional<NodeIdentifier>, RemoteUserInputEventData>;
 
 class EventHandler final : public CanMakeCheckedPtr<EventHandler> {
     WTF_MAKE_TZONE_ALLOCATED(EventHandler);
@@ -196,6 +197,7 @@ public:
     WEBCORE_EXPORT ScrollableArea* focusedScrollableArea() const;
 
     WEBCORE_EXPORT void setCapturingMouseEventsElement(RefPtr<Element>&&);
+    Element* capturingMouseEventsElement() const { return m_capturingMouseEventsElement.get(); }
     void pointerCaptureElementDidChange(Element*);
 
 #if ENABLE(DRAG_SUPPORT)
@@ -396,7 +398,7 @@ public:
     NODELETE static Widget* widgetForEventTarget(Element* eventTarget);
 
 #if ENABLE(MODEL_ELEMENT_STAGE_MODE_INTERACTION)
-    WEBCORE_EXPORT std::optional<NodeIdentifier> requestInteractiveModelElementAtPoint(const IntPoint& clientPosition);
+    WEBCORE_EXPORT InteractiveModelElementHitTestResult requestInteractiveModelElementAtPoint(const IntPoint& clientPosition, const IntPoint& interactionLocation);
     WEBCORE_EXPORT void stageModeSessionDidBegin(NodeIdentifier, const TransformationMatrix&);
     WEBCORE_EXPORT void stageModeSessionDidUpdate(std::optional<NodeIdentifier>, const TransformationMatrix&);
     WEBCORE_EXPORT void stageModeSessionDidEnd(std::optional<NodeIdentifier>);
@@ -723,6 +725,7 @@ private:
     RefPtr<Element> m_lastElementUnderMouse;
     WeakPtr<Element, WeakPtrImplWithEventTargetData> m_mouseMoveTargetOverride;
     Vector<WeakPtr<Element, WeakPtrImplWithEventTargetData>, 31> m_ancestorsOfLastElementUnderMouse;
+    WeakPtr<Element, WeakPtrImplWithEventTargetData> m_connectedAncestorOfRemovedLastElementUnderMouse;
     RefPtr<LocalFrame> m_lastMouseMoveEventSubframe;
     bool m_lastMouseMoveWasPassedToRemoteSubframe { false };
 #if PLATFORM(MAC)
@@ -828,6 +831,7 @@ private:
     unsigned m_firstTouchID { InvalidTouchIdentifier };
     unsigned touchIdentifierForMouseEvents { 0 };
     unsigned m_touchIdentifierForPrimaryTouch { 0 };
+    unsigned m_touchIdentifierForPrimaryStylusTouch { 0 };
 
     TouchArray m_touches;
     RefPtr<Frame> m_touchEventTargetSubframe;

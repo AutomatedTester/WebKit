@@ -28,16 +28,11 @@
 #include <WebCore/LayoutInlineTextBox.h>
 #include <WebCore/RenderElement.h>
 #include <wtf/Forward.h>
-#include <wtf/Markable.h>
 #include <wtf/Platform.h>
-#include <wtf/text/TextBreakIterator.h>
 
 namespace WebCore {
 
-class Font;
 class Text;
-struct GlyphOverflow;
-struct WordTrailingSpace;
 enum class DocumentMarkerType : uint32_t;
 
 namespace LayoutIntegration {
@@ -50,6 +45,7 @@ class RenderText : public RenderObject, private Layout::InlineTextBox {
 public:
     RenderText(Type, Text&, const String&);
     RenderText(Type, Document&, const String&);
+    RenderText(Document&, SynthesizedGlyph);
 
     virtual ~RenderText();
 
@@ -136,41 +132,17 @@ public:
     char16_t characterAt(unsigned) const;
     size_t length() const { return text().length(); }
 
-    float width(unsigned from, unsigned length, const FontCascade&, float xPos, SingleThreadWeakHashSet<const Font>* fallbackFonts = nullptr, GlyphOverflow* = nullptr) const;
-    float width(unsigned from, unsigned length, float xPos, bool firstLine = false, SingleThreadWeakHashSet<const Font>* fallbackFonts = nullptr, GlyphOverflow* = nullptr) const;
-
-    float minLogicalWidth() const;
-    float maxLogicalWidth() const;
-
-    struct Widths {
-        float min { 0 };
-        float max { 0 };
-        float beginMin { 0 };
-        float endMin { 0 };
-        float beginMax { 0 };
-        float endMax { 0 };
-        bool beginWS { false };
-        bool endWS { false };
-        bool endZeroSpace { false };
-        bool hasBreakableChar { false };
-        bool hasBreak { false };
-        bool endsWithBreak { false };
-    };
-    Widths trimmedIntrinsicLogicalWidths(float leadingWidth, bool& stripFrontSpaces);
-
-    float hangablePunctuationStartWidth(unsigned index) const;
-    float hangablePunctuationEndWidth(unsigned index) const;
-    NODELETE unsigned firstCharacterIndexStrippingSpaces() const;
-    NODELETE unsigned lastCharacterIndexStrippingSpaces() const;
-    NODELETE static bool isHangableStopOrComma(char16_t);
-    
     WEBCORE_EXPORT virtual IntRect linesBoundingBox() const;
     WEBCORE_EXPORT IntPoint firstRunLocation() const;
 
     void setText(const String&, bool force = false);
     virtual void setTextWithOffset(const String&, unsigned offset);
 
-    bool canBeSelectionLeaf() const override { return true; }
+    bool canBeSelectionLeaf() const override { return !layoutBox().contentGlyph(); }
+
+    // Alternative description from 'content' that can be used for accessibility instead of the text. Null (unspecified) is distinct from empty string.
+    NODELETE const String& altText() const LIFETIME_BOUND;
+    void setAltText(const String&);
 
     LayoutRect collectSelectionGeometriesForLineBoxes(const RenderLayerModelObject* repaintContainer, bool clipToVisibleContent, Vector<FloatQuad>&);
 
@@ -193,7 +165,7 @@ public:
 
     NODELETE bool containsOnlyCollapsibleWhitespace() const;
 
-    FontCascade::CodePath fontCodePath() const { return m_fontCodePath; }
+    FontCascade::CodePath fontCodePath() const { return static_cast<FontCascade::CodePath>(m_fontCodePath); }
     bool canUseSimpleFontCodePath() const { return fontCodePath() == FontCascade::CodePath::Simple; }
     bool shouldUseSimpleGlyphOverflowCodePath() const { return fontCodePath() == FontCascade::CodePath::SimpleWithGlyphOverflow; }
 
@@ -208,11 +180,6 @@ public:
 
     Vector<std::pair<unsigned, unsigned>> contentRangesBetweenOffsetsForType(const DocumentMarkerType, unsigned startOffset, unsigned endOffset) const;
 
-    template <typename MeasureTextCallback>
-    static float measureTextConsideringPossibleTrailingSpace(bool currentCharacterIsSpace, unsigned startIndex, unsigned wordLength, WordTrailingSpace&, SingleThreadWeakHashSet<const Font>& fallbackFonts, NOESCAPE const MeasureTextCallback&);
-
-    void resetMinMaxWidth();
-
     bool canUseSimplifiedTextMeasuring() const { return layoutBox().canUseSimplifiedContentMeasuring(); }
 
     // The layout box content is the rendered text, with the secure text disc swapped on Cocoa platforms. In a live inline
@@ -226,7 +193,6 @@ public:
     }
 
 protected:
-    virtual void computeMinMaxIntrinsicLogicalWidths(float leadingWidth, bool forcedMinMaxWidthComputation = false);
     void willBeDestroyed() override;
 
     virtual void setRenderedText(const String&);
@@ -241,7 +207,7 @@ private:
     void updateRenderedText();
     void updateRenderedText(const String&);
 
-    RenderText(Type, Node&, const String&);
+    RenderText(Type, Node&, const String&, std::optional<SynthesizedGlyph> = { });
 
     ASCIILiteral renderName() const override;
 
@@ -253,11 +219,8 @@ private:
     LayoutRect selectionRectForRepaint(const RenderLayerModelObject* repaintContainer, bool clipToVisibleContent = true) final;
     RepaintRects localRectsForRepaint(RepaintOutlineBounds) const final;
 
-    void computeMinMaxIntrinsicLogicalWidths(float leadingWidth, SingleThreadWeakHashSet<const Font>& fallbackFonts, GlyphOverflow&, bool forcedMinMaxWidthComputation = false);
-
     bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation&, const LayoutPoint&, HitTestAction) final { ASSERT_NOT_REACHED(); return false; }
 
-    float widthFromCache(const FontCascade&, unsigned start, unsigned len, float xPos, SingleThreadWeakHashSet<const Font>* fallbackFonts, GlyphOverflow*, const Style::ComputedStyle&) const;
     bool computeUseBackslashAsYenSymbol() const;
 
     void secureText(char16_t mask);
@@ -268,31 +231,19 @@ private:
     void container() const = delete; // Use parent() instead.
     void container(const RenderLayerModelObject&, bool&) const = delete; // Use parent() instead.
 
-    float maxWordFragmentWidth(const Style::ComputedStyle&, const FontCascade&, StringView word, unsigned minimumPrefixLength, unsigned minimumSuffixLength, unsigned minimumWordLength, bool currentCharacterIsSpace, unsigned characterIndex, float xPos, float entireWordWidth, WordTrailingSpace&, SingleThreadWeakHashSet<const Font>& fallbackFonts, GlyphOverflow&);
-    float widthFromCacheConsideringPossibleTrailingSpace(const Style::ComputedStyle&, const FontCascade&, unsigned startIndex, unsigned wordLen, float xPos, bool currentCharacterIsSpace, WordTrailingSpace&, SingleThreadWeakHashSet<const Font>& fallbackFonts, GlyphOverflow&) const;
-
-    // FIXME: This should probably be part of the text sizing structures in Document instead. That would save some memory.
-    float m_candidateComputedTextSize { 0 };
-    Markable<float> m_minWidth;
-    Markable<float> m_maxWidth;
-    float m_beginMinWidth { 0 };
-    float m_endMinWidth { 0 };
-
     String m_text;
 
-    unsigned m_hasBreakableChar : 1 { false }; // Whether or not we can be broken into multiple lines.
-    unsigned m_hasBreak : 1 { false }; // Whether or not we have a hard break (e.g., <pre> with '\n').
-    unsigned m_hasTab : 1 { false }; // Whether or not we have a variable width tab character (e.g., <pre> with '\t').
-    unsigned m_hasBeginWS : 1 { false }; // Whether or not we begin with WS (only true if we aren't pre)
-    unsigned m_hasEndWS : 1 { false }; // Whether or not we end with WS (only true if we aren't pre)
     unsigned m_needsVisualReordering : 1 { false };
     unsigned m_containsOnlyASCII : 1 { false };
-    mutable unsigned m_knownToHaveNoOverflowAndNoFallbackFonts : 1 { false };
     unsigned m_useBackslashAsYenSymbol : 1 { false };
     unsigned m_originalTextDiffersFromRendered : 1 { false };
     unsigned m_layoutBoxContentNeedsUpdate : 1 { false };
     unsigned m_hasSecureTextTimer : 1 { false };
-    FontCascade::CodePath m_fontCodePath : 2;
+    unsigned m_hasAltText : 1 { false };
+    unsigned m_fontCodePath : 2; // FontCascade::CodePath. Same type as the other bits so MSVC packs them together.
+
+    // FIXME: This should probably be part of the text sizing structures in Document instead. That would save some memory.
+    float m_candidateComputedTextSize { 0 };
 };
 
 String applyTextTransform(const Style::ComputedStyle&, const String&, char32_t previousCharacter);
@@ -300,8 +251,6 @@ String applyTextTransform(const Style::ComputedStyle&, const String&);
 String capitalize(const String&, char32_t previousCharacter, const AtomString& locale);
 String capitalize(const String&, const AtomString& locale);
 NODELETE bool isDutchLocale(const AtomString&);
-NODELETE TextBreakIterator::LineMode::Behavior mapLineBreakToIteratorMode(LineBreak);
-NODELETE TextBreakIterator::ContentAnalysis mapWordBreakToContentAnalysis(WordBreak);
 
 inline char16_t RenderText::characterAt(unsigned i) const
 {
@@ -363,12 +312,6 @@ inline const Style::ComputedStyle* RenderText::targetTextPseudoStyle() const
     if (auto* ancestor = firstNonAnonymousAncestor())
         return ancestor->targetTextPseudoStyle();
     return nullptr;
-}
-
-inline void RenderText::resetMinMaxWidth()
-{
-    m_minWidth = { };
-    m_maxWidth = { };
 }
 
 } // namespace WebCore

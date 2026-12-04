@@ -529,7 +529,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/permissions/PermissionState.h
     Modules/permissions/Permissions.h
 
-    Modules/phonenumberpossession/AggregatorResponseDataFields.h
     Modules/phonenumberpossession/PhoneNumberPossessionCoordinatorClient.h
     Modules/phonenumberpossession/PhoneNumberPossessionRequest.h
     Modules/phonenumberpossession/PhoneNumberPossessionResponse.h
@@ -1871,6 +1870,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
 
     loader/images/Image.h
     loader/images/ImageAdapter.h
+    loader/images/ImageAnimationTimeline.h
     loader/images/ImageContentSettings.h
     loader/images/ImageDrawDescriptor.h
     loader/images/ImageDrawDescriptorTypes.h
@@ -1958,6 +1958,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     page/ImageAnalysisQueue.h
     page/ImmediateActionStage.h
     page/InteractionRegion.h
+    page/InteractiveModelElementHitTestResult.h
     page/IntersectionObserverMarginBox.h
     page/IsLoggedIn.h
     page/LayoutMilestone.h

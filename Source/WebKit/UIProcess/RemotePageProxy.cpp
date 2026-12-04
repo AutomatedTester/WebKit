@@ -179,9 +179,7 @@ void RemotePageProxy::disconnect(ShouldSendCloseMessage shouldSendCloseMessage)
         m_isReceivingXRMessages = false;
     }
 #endif
-#if ASSERT_ENABLED
     m_disconnected = true;
-#endif
 }
 
 void RemotePageProxy::injectPageIntoNewProcess()
@@ -241,6 +239,8 @@ void RemotePageProxy::injectPageIntoNewProcess()
         ), 0
     );
 
+    page->sendPageLevelStorageAccessToProcess(m_process, m_webPageID);
+
     // frameTreeCreationParameters above contains the main frame's current frameViewportInfo.
     m_lastSentMainFrameViewportInfo = protect(page->mainFrame())->frameViewportInfo();
 
@@ -256,10 +256,11 @@ void RemotePageProxy::processDidTerminate(WebProcessProxy& process, ProcessTermi
     if (!page)
         return;
     page->stopAllURLSchemeTasks(&process);
+    page->resetFocusedFrameIfInProcess(process);
     if (RefPtr drawingArea = page->drawingArea())
         drawingArea->remotePageProcessDidTerminate(process.coreProcessIdentifier());
     if (RefPtr mainFrame = page->mainFrame())
-        mainFrame->remoteProcessDidTerminate(process, WebFrameProxy::ClearFrameTreeSyncData::Yes);
+        mainFrame->remoteProcessDidTerminate(process);
     page->dispatchProcessDidTerminate(process, reason);
 }
 
@@ -291,6 +292,12 @@ void RemotePageProxy::didReceiveMessage(IPC::Connection& connection, IPC::Decode
         IPC::handleMessage<Messages::WebPageProxy::SetCanShortCircuitHorizontalWheelEvents>(connection, decoder, this, &RemotePageProxy::setCanShortCircuitHorizontalWheelEvents);
         return;
     }
+#if ENABLE(MODEL_PROCESS)
+    if (decoder.messageName() == Messages::WebPageProxy::SetHasModelElement::name()) {
+        IPC::handleMessage<Messages::WebPageProxy::SetHasModelElement>(connection, decoder, this, &RemotePageProxy::setHasModelElement);
+        return;
+    }
+#endif
 #if HAVE(VISIBILITY_PROPAGATION_VIEW)
     if (decoder.messageName() == Messages::WebPageProxy::DidCreateContextInWebProcessForVisibilityPropagation::name()) {
         IPC::handleMessage<Messages::WebPageProxy::DidCreateContextInWebProcessForVisibilityPropagation>(connection, decoder, this, &RemotePageProxy::didCreateContextInWebProcessForVisibilityPropagation);

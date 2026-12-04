@@ -140,6 +140,7 @@
 #include "RenderTableCell.h"
 #include "RenderTableRow.h"
 #include "RenderText.h"
+#include "RenderTextControlSingleLine.h"
 #include "RenderTheme.h"
 #include "RenderTreeAsText.h"
 #include "RenderTreeMutationDisallowedScope.h"
@@ -156,6 +157,7 @@
 #include "Settings.h"
 #include "ShadowRoot.h"
 #include "SourceGraphic.h"
+#include "StyleAdjuster.h"
 #include "StyleAttributeMutationScope.h"
 #include "StyleComputedStyle+SettersInlines.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
@@ -380,6 +382,7 @@ RenderLayer::RenderLayer(RenderLayerModelObject& renderer)
 
     setIsNormalFlowOnly(shouldBeNormalFlowOnly());
     setIsCSSStackingContext(shouldBeCSSStackingContext());
+    updateEstablishesBlendingIsolationGroup();
     setCanBeBackdropRoot(computeCanBeBackdropRoot());
     setNeedsPositionUpdate();
 
@@ -653,8 +656,12 @@ bool RenderLayer::shouldBeNormalFlowOnly() const
 
 bool RenderLayer::shouldBeCSSStackingContext() const
 {
-    return !renderer().style().usedZIndex().isAuto()
-        || renderer().shouldApplyLayoutContainment()
+    return !renderer().style().usedZIndex().isAuto() || shouldBeCSSStackingContextIgnoringZIndex();
+}
+
+bool RenderLayer::shouldBeCSSStackingContextIgnoringZIndex() const
+{
+    return renderer().shouldApplyLayoutContainment()
         || renderer().shouldApplyPaintContainment()
         || renderer().requiresRenderingConsolidationForViewTransition()
         || renderer().isRenderViewTransitionCapture()
@@ -1719,8 +1726,66 @@ void RenderLayer::updateAncestorChainHasBlendingDescendants()
 
         layer->updateSelfPaintingLayer();
 
-        if (layer->isCSSStackingContext())
+        if (layer->m_establishesBlendingIsolationGroup)
             break;
+    }
+}
+
+bool RenderLayer::computeEstablishesBlendingIsolationGroup() const
+{
+    if (!isCSSStackingContext())
+        return false;
+
+    if (!m_svgData)
+        return true;
+
+    CheckedRef renderer = this->renderer();
+    if (renderer->createsGroup() || renderer->isRenderSVGForeignObject() || renderer->isDocumentElementRenderer())
+        return true;
+
+    auto& style = renderer->style();
+    if (style.isolation() != Isolation::Auto)
+        return true;
+
+    if (renderer->isRenderSVGRoot()) {
+        auto zIndexApplies = [&] {
+            if (renderer->isPositioned())
+                return true;
+            CheckedPtr parent = renderer->parent();
+            return parent && parent->style().display().isFlexibleBoxIncludingDeprecatedOrGridFormattingContextBox();
+        };
+        return Style::Adjuster::shouldTreatAutoZIndexAsZero(style)
+            || (!style.specifiedZIndex().isAuto() && zIndexApplies())
+            || shouldBeCSSStackingContextIgnoringZIndex();
+    }
+
+    return renderer->hasSVGGroupingWillChangeProperty() || renderer->hasSVG3DTransformRelatedProperty();
+}
+
+void RenderLayer::updateEstablishesBlendingIsolationGroup()
+{
+    bool establishesBlendingIsolationGroup = computeEstablishesBlendingIsolationGroup();
+    if (establishesBlendingIsolationGroup == m_establishesBlendingIsolationGroup)
+        return;
+
+    m_establishesBlendingIsolationGroup = establishesBlendingIsolationGroup;
+    if (!parent())
+        return;
+
+    // Isolation only matters for compositing if there are blending descendants.
+    if (hasNotIsolatedBlendingDescendantsStatusDirty() || hasNotIsolatedBlendingDescendants()) {
+        setNeedsPostLayoutCompositingUpdate();
+        setChildrenNeedCompositingGeometryUpdate();
+    }
+
+    if (establishesBlendingIsolationGroup) {
+        if (!hasNotIsolatedBlendingDescendantsStatusDirty() && hasNotIsolatedBlendingDescendants())
+            parent()->dirtyAncestorChainHasBlendingDescendants();
+    } else {
+        if (hasNotIsolatedBlendingDescendantsStatusDirty())
+            parent()->dirtyAncestorChainHasBlendingDescendants();
+        else if (hasNotIsolatedBlendingDescendants())
+            parent()->updateAncestorChainHasBlendingDescendants();
     }
 }
 
@@ -1777,6 +1842,12 @@ void RenderLayer::dirtyAncestorChainHasAlwaysIncludedInZOrderListsDescendants()
 
 void RenderLayer::updateTransformFromStyle(TransformationMatrix& transform, const Style::ComputedStyle& style, OptionSet<Style::TransformResolverOption> options) const
 {
+    // Not in the tree yet (only the RenderView is legitimately parentless): no reference box to resolve against.
+    if (!renderer().parent() && !renderer().isRenderView()) {
+        ASSERT(!m_anchorScrollAdjustment);
+        return;
+    }
+
     // https://drafts.csswg.org/css-anchor-position-1/#default-scroll-shift
     // > After layout has been performed for abspos, it is additionally shifted by
     // > the default scroll shift, as if affected by a transform
@@ -1832,13 +1903,20 @@ void RenderLayer::updateTransform()
 
 void RenderLayer::forceStackingContextIfNeeded()
 {
-    if (setIsCSSStackingContext(true)) {
+    if (setIsCSSStackingContext(true))
         setIsNormalFlowOnly(false);
-        if (parent()) {
-            if (!hasNotIsolatedBlendingDescendantsStatusDirty() && hasNotIsolatedBlendingDescendants())
-                parent()->dirtyAncestorChainHasBlendingDescendants();
-        }
+    updateEstablishesBlendingIsolationGroup();
+}
+
+float RenderLayer::currentOpacity() const
+{
+    auto styleable = Styleable::fromRenderer(renderer());
+    if (styleable && styleable->isRunningAcceleratedAnimationOfProperty(CSSPropertyID::Opacity)) {
+        std::unique_ptr<Style::ComputedStyle> animatedStyle = renderer().animatedStyle();
+        return Style::evaluate<float>(animatedStyle->opacity());
     }
+
+    return renderer().opacity();
 }
 
 TransformationMatrix RenderLayer::currentTransform(OptionSet<Style::TransformResolverOption> options) const
@@ -2271,8 +2349,8 @@ bool RenderLayer::updateLayerPosition(OptionSet<UpdateLayerPositionsFlag>* flags
             if (auto* positionedParentScrollableArea = positionedParent->scrollableArea())
                 localPoint -= toLayoutSize(positionedParentScrollableArea->scrollPosition());
         }
-        if (positionedParent->renderer().isInlineBox() && positionedParent->renderer().canContainAbsolutelyPositionedObjects())
-            localPoint += PositionedLayoutConstraints::containingBlockOffsetForNonStaticAxes(downcast<RenderBoxModelObject>(positionedParent->renderer()), renderer().style());
+        if (positionedParent->renderer().isInlineBox())
+            localPoint = toLayoutPoint(downcast<RenderBox>(renderer()).offsetFromContainer(positionedParent->renderer(), { }));
 
         ASSERT(positionedParent->contentsScrollingScope());
         m_boxScrollingScope = positionedParent->contentsScrollingScope();
@@ -2552,17 +2630,19 @@ RenderLayer* RenderLayer::enclosingCompositingLayer(IncludeSelfOrNot includeSelf
     return nullptr;
 }
 
+static RenderLayer* repaintTargetForLayer(const RenderLayer& layer)
+{
+    if (compositedWithOwnBackingStore(layer))
+        return const_cast<RenderLayer*>(&layer);
+
+    if (layer.paintsIntoProvidedBacking())
+        return layer.backingProviderLayer();
+
+    return nullptr;
+}
+
 RenderLayer::EnclosingCompositingLayerStatus RenderLayer::enclosingCompositingLayerForRepaint(IncludeSelfOrNot includeSelf) const
 {
-    auto repaintTargetForLayer = [](const RenderLayer& layer) -> RenderLayer* {
-        if (compositedWithOwnBackingStore(layer))
-            return const_cast<RenderLayer*>(&layer);
-        
-        if (layer.paintsIntoProvidedBacking())
-            return layer.backingProviderLayer();
-        
-        return nullptr;
-    };
     auto isEligibleForFullRepaintCheck = [&](const auto& layer) {
         return layer.isSelfPaintingLayer() && !layer.renderer().hasPotentiallyScrollableOverflow() && !is<RenderView>(layer.renderer());
     };
@@ -2585,16 +2665,6 @@ RenderLayer::EnclosingCompositingLayerStatus RenderLayer::enclosingCompositingLa
 
 RenderLayer* RenderLayer::enclosingRepaintTargetLayer(IncludeSelfOrNot includeSelf) const
 {
-    auto repaintTargetForLayer = [](const RenderLayer& layer) -> RenderLayer* {
-        if (compositedWithOwnBackingStore(layer))
-            return const_cast<RenderLayer*>(&layer);
-
-        if (layer.paintsIntoProvidedBacking())
-            return layer.backingProviderLayer();
-
-        return nullptr;
-    };
-
     if (includeSelf == IncludeSelf) {
         if (auto* repaintTarget = repaintTargetForLayer(*this))
             return repaintTarget;
@@ -2847,10 +2917,8 @@ static FloatRect clipRectForTransparencyLayer(const LayoutRect& rect, const Rend
     // content bounds (enclosingIntRect(absoluteTransform.mapRect(decoratedBounds))) - we have to
     // perform the clip for the transparency layer in the same way to avoid losing edge pixels.
     auto absoluteTransform = context.getCTM(GraphicsContext::DefinitelyIncludeDeviceScale);
-    if (auto inverseTransform = absoluteTransform.inverse()) {
-        // FIXME: Remove suppression once rdar://189998444 is fixed.
-        SUPPRESS_MEMORY_UNSAFE_CAST return inverseTransform->mapRect(FloatRect(enclosingIntRect(absoluteTransform.mapRect(FloatRect(rect)))));
-    }
+    if (auto inverseTransform = absoluteTransform.inverse())
+        return inverseTransform->mapRect(FloatRect(enclosingIntRect(absoluteTransform.mapRect(FloatRect(rect)))));
     return rect;
 }
 
@@ -2867,7 +2935,7 @@ void RenderLayer::beginTransparencyLayers(GraphicsContext& context, const LayerP
         m_usedTransparency = true;
         if (canPaintTransparencyWithSetOpacity()) {
             m_savedAlphaForTransparency = context.alpha();
-            context.setAlpha(context.alpha() * renderer().opacity());
+            context.setAlpha(context.alpha() * opacityForPainting(paintingInfo.paintBehavior));
             return;
         }
         context.save();
@@ -2879,7 +2947,7 @@ void RenderLayer::beginTransparencyLayers(GraphicsContext& context, const LayerP
         if (usesCompositeOperation)
             context.setCompositeOperation(context.compositeOperation(), blendMode());
 
-        context.beginTransparencyLayer(renderer().opacity());
+        context.beginTransparencyLayer(opacityForPainting(paintingInfo.paintBehavior));
 
         if (usesCompositeOperation)
             context.setCompositeOperation(context.compositeOperation(), BlendMode::Normal);
@@ -3128,8 +3196,9 @@ LayoutSize RenderLayer::minimumSizeForResizing(float zoomFactor) const
     // Use the resizer size as the strict minimum size
     auto resizerRect = overflowControlsRects().resizer;
     auto& rendererStyle = renderer().style();
-    auto minWidth = Style::evaluateMinimum<LayoutUnit>(rendererStyle.minWidth(), renderer().containingBlock()->borderBoxWidth(), rendererStyle.usedZoomForLength());
-    auto minHeight = Style::evaluateMinimum<LayoutUnit>(rendererStyle.minHeight(), renderer().containingBlock()->borderBoxHeight(), rendererStyle.usedZoomForLength());
+    auto containingBlockSize = protect(renderer().containingBlock())->borderBoundingBox().size();
+    auto minWidth = Style::evaluateMinimum<LayoutUnit>(rendererStyle.minWidth(), containingBlockSize.width(), rendererStyle.usedZoomForLength());
+    auto minHeight = Style::evaluateMinimum<LayoutUnit>(rendererStyle.minHeight(), containingBlockSize.height(), rendererStyle.usedZoomForLength());
     minWidth = std::max(LayoutUnit(minWidth / zoomFactor), LayoutUnit(resizerRect.width()));
     minHeight = std::max(LayoutUnit(minHeight / zoomFactor), LayoutUnit(resizerRect.height()));
     return LayoutSize(minWidth, minHeight);
@@ -3287,7 +3356,7 @@ int RenderLayer::scrollWidth() const
     RenderBox* box = renderBox();
     ASSERT(box);
     LayoutRect overflowRect(box->layoutOverflowRect());
-    box->flipForWritingMode(overflowRect);
+    box->blockStartRelativeToPhysical(overflowRect);
     return roundToInt(overflowRect.maxX() - overflowRect.x());
 }
 
@@ -3299,7 +3368,7 @@ int RenderLayer::scrollHeight() const
     RenderBox* box = renderBox();
     ASSERT(box);
     LayoutRect overflowRect(box->layoutOverflowRect());
-    box->flipForWritingMode(overflowRect);
+    box->blockStartRelativeToPhysical(overflowRect);
     return roundToInt(overflowRect.maxY() - overflowRect.y());
 }
 
@@ -3518,7 +3587,7 @@ void RenderLayer::paintLayerWithEffects(GraphicsContext& context, const LayerPai
         return;
 
     // If this layer is totally invisible then there is nothing to paint.
-    if (!renderer().opacity()
+    if (!opacityForPainting(paintingInfo.paintBehavior)
         && !is<AccessibilityRegionContext>(paintingInfo.regionContext)
         && !paintFlags.contains(PaintLayerFlag::CollectingEventRegion)) {
         // However, we do want to continue painting for accessibility paints, as we still need accurate
@@ -4660,7 +4729,7 @@ bool RenderLayer::hitTest(const HitTestRequest& request, const HitTestLocation& 
         LayoutPoint hitPoint = hitTestLocation.point();
         bool moveRequestIsOverDocument = request.move() && hitTestArea.contains(hitPoint);
         if (!request.isChildFrameHitTest() && (request.active() || request.release() || moveRequestIsOverDocument) && isRenderViewLayer()) {
-            renderer().updateHitTestResult(result, downcast<RenderView>(renderer()).flipForWritingMode(hitTestLocation.point()));
+            renderer().updateHitTestResult(result, downcast<RenderView>(renderer()).physicalToBlockStartRelative(hitTestLocation.point()));
             insideLayer = { this };
         }
     }
@@ -5367,8 +5436,15 @@ ClipRects* RenderLayer::clipRects(const ClipRectsContext& context) const
 
 bool RenderLayer::clipCrossesPaintingBoundary() const
 {
-    return parent()->enclosingPaginationLayer(IncludeCompositedPaginatedLayers) != enclosingPaginationLayer(IncludeCompositedPaginatedLayers)
-        || parent()->enclosingRepaintTargetLayer() != enclosingRepaintTargetLayer();
+    if (parent()->enclosingPaginationLayer(IncludeCompositedPaginatedLayers) != enclosingPaginationLayer(IncludeCompositedPaginatedLayers))
+        return true;
+
+    // In this case, enclosingRepaintTargetLayer() starts at parent() and finds the same target as
+    // parent()->enclosingRepaintTargetLayer().
+    if (paintOrderParent() == parent() && !repaintTargetForLayer(*this))
+        return false;
+
+    return parent()->enclosingRepaintTargetLayer() != enclosingRepaintTargetLayer();
 }
 
 void RenderLayer::calculateClipRects(const ClipRectsContext& clipRectsContext, ClipRects& clipRects) const
@@ -5420,10 +5496,8 @@ void RenderLayer::calculateClipRects(const ClipRectsContext& clipRectsContext, C
             ClipRect newOverflowClip = rendererOverflowClipRectForChildLayers({ }, clipRectsContext.overlayScrollbarSizeRelevancy());
 
             if (!newOverflowClip.isInfinite()) {
-                if (needsTransform) {
-                    // FIXME: Remove suppression once rdar://189998444 is fixed.
-                    SUPPRESS_MEMORY_UNSAFE_CAST newOverflowClip = LayoutRect(renderer().localToContainerQuad(FloatRect(newOverflowClip.rect()), &clipRectsContext.rootLayer->renderer()).boundingBox());
-                }
+                if (needsTransform)
+                    newOverflowClip = LayoutRect(renderer().localToContainerQuad(FloatRect(newOverflowClip.rect()), &clipRectsContext.rootLayer->renderer()).boundingBox());
                 newOverflowClip.moveBy(offset);
                 newOverflowClip.setAffectedByRadius(renderer().style().border().hasBorderRadius());
                 clipRects.setOverflowClipRect(intersection(newOverflowClip, clipRects.overflowClipRect()));
@@ -5436,10 +5510,8 @@ void RenderLayer::calculateClipRects(const ClipRectsContext& clipRectsContext, C
         if (renderer().hasClip()) {
             if (CheckedPtr box = dynamicDowncast<RenderBox>(renderer())) {
                 LayoutRect newPosClip = box->clipRect({ });
-                if (needsTransform) {
-                    // FIXME: Remove suppression once rdar://189998444 is fixed.
-                    SUPPRESS_MEMORY_UNSAFE_CAST newPosClip = LayoutRect(renderer().localToContainerQuad(FloatRect(newPosClip), &clipRectsContext.rootLayer->renderer()).boundingBox());
-                }
+                if (needsTransform)
+                    newPosClip = LayoutRect(renderer().localToContainerQuad(FloatRect(newPosClip), &clipRectsContext.rootLayer->renderer()).boundingBox());
                 newPosClip.moveBy(offset);
                 clipRects.setPosClipRect(intersection(newPosClip, clipRects.posClipRect()));
                 clipRects.setOverflowClipRect(intersection(newPosClip, clipRects.overflowClipRect()));
@@ -5564,7 +5636,7 @@ ClipRect RenderLayer::calculateBackgroundRect(const ClipRectsContext& clipRectsC
         // individual region boxes as overflow.
         auto layerBoundsWithVisualOverflow = rendererVisualOverflowRect();
         if (renderer().isRenderBox())
-            renderBox()->flipForWritingMode(layerBoundsWithVisualOverflow); // Layers are in physical coordinates, so the overflow has to be flipped.
+            renderBox()->blockStartRelativeToPhysical(layerBoundsWithVisualOverflow); // Layers are in physical coordinates, so the overflow has to be converted.
 
         layerBoundsWithVisualOverflow.move(offsetFromRoot);
         backgroundRect.intersect(layerBoundsWithVisualOverflow);
@@ -5676,9 +5748,9 @@ void RenderLayer::repaintBlockSelectionGaps()
         rect.intersect(downcast<RenderBox>(renderer()).overflowClipRect({ }));
     if (renderer().hasClip())
         rect.intersect(downcast<RenderBox>(renderer()).clipRect({ }));
-    // m_blockSelectionGapsBounds is in physical coordinates, but repaintRectangle() expects flipped block coordinates.
+    // m_blockSelectionGapsBounds is in physical coordinates, but repaintRectangle() expects block-start relative coordinates.
     if (auto* box = dynamicDowncast<RenderBox>(renderer()))
-        box->flipForWritingMode(rect);
+        box->physicalToBlockStartRelative(rect);
     if (!rect.isEmpty())
         renderer().repaintRectangle(rect);
 }
@@ -5743,7 +5815,7 @@ LayoutRect RenderLayer::localBoundingBox(OptionSet<CalculateLayerBoundsFlag> fla
         // and leaves out the SVG content that spills outside it, so it would cut that content off.
         if (!(flags & DontConstrainForMask) && box->hasMask() && !box->isSVGLayerAwareRenderer()) {
             result = box->maskClipRect(LayoutPoint());
-            box->flipForWritingMode(result); // The mask clip rect is in physical coordinates, so we have to flip, since localBoundingBox is not.
+            box->physicalToBlockStartRelative(result); // The mask clip rect is in physical coordinates, so we have to convert it, since localBoundingBox is not.
         } else if (flags.contains(ExcludeFilterOutsetsFromSelfBounds) && !box->hasLayoutOverflow()) {
             ASSERT(box->hasFilter());
             result = box->applyVisualEffectOverflow(box->borderBoxRect(), { RenderBox::VisualEffectOverflowOption::ExcludeFilterOutsets });
@@ -5767,9 +5839,9 @@ LayoutRect RenderLayer::boundingBox(const RenderLayer* ancestorLayer, const Layo
     LayoutRect result = localBoundingBox(flags);
     if (renderer().view().frameView().hasFlippedBlockRenderers()) {
         if (renderer().isRenderBox())
-            renderBox()->flipForWritingMode(result);
+            renderBox()->blockStartRelativeToPhysical(result);
         else
-            renderer().containingBlock()->flipForWritingMode(result);
+            renderer().containingBlock()->blockStartRelativeToPhysical(result);
     }
 
     PaginationInclusionMode inclusionMode = ExcludeCompositedPaginatedLayers;
@@ -5870,9 +5942,9 @@ LayoutRect RenderLayer::calculateLayerBounds(const RenderLayer* ancestorLayer, c
     LayoutRect boundingBoxRect = localBoundingBox(localBoundingBoxFlags);
     if (renderer().view().frameView().hasFlippedBlockRenderers()) {
         if (CheckedPtr box = dynamicDowncast<RenderBox>(renderer()))
-            box->flipForWritingMode(boundingBoxRect);
+            box->blockStartRelativeToPhysical(boundingBoxRect);
         else
-            renderer().containingBlock()->flipForWritingMode(boundingBoxRect);
+            renderer().containingBlock()->blockStartRelativeToPhysical(boundingBoxRect);
     }
 
     LayoutRect unionBounds = boundingBoxRect;
@@ -6205,7 +6277,14 @@ bool RenderLayer::shouldBeSelfPaintingLayer() const
         || renderer().isRenderVideo()
         || renderer().isRenderEmbeddedObject()
         || renderer().isRenderIFrame()
-        || renderer().isRenderFragmentedFlow();
+        || renderer().isRenderFragmentedFlow()
+        || isScreenCaptureProtectionLayer();
+}
+
+bool RenderLayer::isScreenCaptureProtectionLayer() const
+{
+    CheckedPtr innerBlock = dynamicDowncast<RenderTextControlInnerBlock>(renderer());
+    return innerBlock && innerBlock->requiresLayerForScreenCaptureProtection();
 }
 
 void RenderLayer::updateSelfPaintingLayer()
@@ -6446,19 +6525,8 @@ void RenderLayer::styleChanged(Style::Difference diff, const Style::ComputedStyl
     if (m_svgData)
         setIsOpportunisticStackingContext(true);
 
-    if (setIsCSSStackingContext(shouldBeCSSStackingContext())) {
-        if (parent()) {
-            if (isCSSStackingContext()) {
-                if (!hasNotIsolatedBlendingDescendantsStatusDirty() && hasNotIsolatedBlendingDescendants())
-                    parent()->dirtyAncestorChainHasBlendingDescendants();
-            } else {
-                if (hasNotIsolatedBlendingDescendantsStatusDirty())
-                    parent()->dirtyAncestorChainHasBlendingDescendants();
-                else if (hasNotIsolatedBlendingDescendants())
-                    parent()->updateAncestorChainHasBlendingDescendants();
-            }
-        }
-    }
+    setIsCSSStackingContext(shouldBeCSSStackingContext());
+    updateEstablishesBlendingIsolationGroup();
 
     updateLayerScrollableArea();
 
@@ -6763,10 +6831,10 @@ bool RenderLayer::isTransparentRespectingParentFrames() const
 {
     static const double minimumVisibleOpacity = 0.01;
 
-    float currentOpacity = 1;
+    float accumulatedOpacity = 1;
     for (auto* layer = this; layer; layer = parentLayerCrossFrame(*layer)) {
-        currentOpacity *= Style::evaluate<float>(layer->renderer().style().opacity());
-        if (currentOpacity < minimumVisibleOpacity)
+        accumulatedOpacity *= Style::evaluate<float>(layer->renderer().style().opacity());
+        if (accumulatedOpacity < minimumVisibleOpacity)
             return true;
     }
 

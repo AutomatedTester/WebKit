@@ -396,6 +396,7 @@ enum class PageshowEventPersistence : bool { NotPersisted, Persisted };
 
 enum class EventHandlerRemoval : bool { One, All };
 enum class EventHandlerRemovalReason : bool { RendererDetached, Other };
+enum class HoverFollowsMouseCapture : bool { No, Yes };
 using EventTargetSet = WeakHashCountedSet<Node, WeakPtrImplWithEventTargetData>;
 
 struct CachedSetInnerHTML {
@@ -560,6 +561,7 @@ public:
     void addResultForSelector(ContainerNode&, const String&, Element*, const AtomString& classNameToMatch);
     void invalidateQuerySelectorResults(Node&);
     void invalidateQuerySelectorResultsForClassAttributeChange(Node&, const SpaceSplitString& oldClasses, const SpaceSplitString& newClasses);
+    void removeQuerySelectorResults(Node&);
     void clearQuerySelectorResults();
 
     ExceptionOr<SelectorQuery&> selectorQueryForString(const String&);
@@ -604,7 +606,6 @@ public:
 
     WEBCORE_EXPORT Ref<Element> createElement(const QualifiedName&, bool createdByParser, CustomElementRegistry* = nullptr);
 
-    RefPtr<CustomElementRegistry> customElementRegistryForBindings();
     NODELETE CustomElementRegistry* effectiveGlobalCustomElementRegistry();
     static CustomElementNameValidationStatus validateCustomElementName(const AtomString&);
     CustomElementRegistry* activeCustomElementConstructorRegistry(JSC::JSObject* constructor);
@@ -891,7 +892,7 @@ public:
     std::optional<FrameIdentifier> frameID() const { return m_frameIdentifier; }
 
     // to get visually ordered hebrew and arabic pages right
-    NODELETE void setVisuallyOrdered();
+    void setVisuallyOrdered();
     bool visuallyOrdered() const { return m_visuallyOrdered; }
 
     NODELETE WEBCORE_EXPORT DocumentLoader* loader() const;
@@ -957,6 +958,7 @@ public:
     static const URL& maskedURLForBindings();
 
     WEBCORE_EXPORT String userAgent(const URL&) const final;
+    String navigatorPlatform() const final;
 
     void disableEval(const String& errorMessage) final;
     void disableWebAssembly(const String& errorMessage) final;
@@ -1031,7 +1033,7 @@ public:
     VisitedLinkState* visitedLinkStateIfExists() const { return m_visitedLinkState.get(); }
     inline VisitedLinkState& visitedLinkState() const;
 
-    MouseEventWithHitTestResults prepareMouseEvent(const HitTestRequest&, const DoublePoint&, const PlatformMouseEvent&);
+    MouseEventWithHitTestResults prepareMouseEvent(const HitTestRequest&, const DoublePoint&, const PlatformMouseEvent&, HoverFollowsMouseCapture = HoverFollowsMouseCapture::No);
     // Returns whether focus was blocked. A true value does not necessarily mean the element was focused.
     // The element could have already been focused or may not be focusable (e.g. <input disabled>).
     WEBCORE_EXPORT bool setFocusedElement(Element*, const FocusOptions& = { });
@@ -1652,6 +1654,8 @@ public:
     void didRemoveEventTargetNode(Node&);
 
     bool hasWheelEventHandlers() const { return !m_wheelEventTargets.isEmptyIgnoringNullReferences(); }
+    bool mayHaveListBoxes() const { return m_mayHaveListBoxes; }
+    void setMayHaveListBoxes() { m_mayHaveListBoxes = true; }
 
     using RegionFixedPair = std::pair<Region, bool>;
     RegionFixedPair absoluteRegionForWheelEventTargets();
@@ -1723,6 +1727,9 @@ public:
     bool hasDisabledFieldsetElement() const { return m_disabledFieldsetElementsCount; }
     void addDisabledFieldsetElement() { m_disabledFieldsetElementsCount++; }
     void removeDisabledFieldsetElement() { ASSERT(m_disabledFieldsetElementsCount); m_disabledFieldsetElementsCount--; }
+    bool hasConnectedDisabledFieldsetElement() const { return m_connectedDisabledFieldsetElementsCount; }
+    void addConnectedDisabledFieldsetElement() { m_connectedDisabledFieldsetElementsCount++; }
+    void removeConnectedDisabledFieldsetElement() { ASSERT(m_connectedDisabledFieldsetElementsCount); m_connectedDisabledFieldsetElementsCount--; }
 
     bool hasDataListElements() const { return m_dataListElementCount; }
     void incrementDataListElementCount() { ++m_dataListElementCount; }
@@ -2791,6 +2798,7 @@ private:
     unsigned m_parserYieldTokenCount { 0 };
 
     unsigned m_disabledFieldsetElementsCount { 0 };
+    unsigned m_connectedDisabledFieldsetElementsCount { 0 };
     unsigned m_dataListElementCount { 0 };
     unsigned m_deferredLifecycleEventCount { 0 };
 
@@ -2950,6 +2958,7 @@ private:
 #if ENABLE(EDITABLE_REGION)
     bool m_mayHaveEditableElements : 1 { false };
 #endif
+    bool m_mayHaveListBoxes : 1 { false };
 #if ENABLE(TELEPHONE_NUMBER_DETECTION)
     bool m_isTelephoneNumberParsingAllowed : 1 { true };
 #endif

@@ -30,6 +30,7 @@
 #include "AccessibilityNodeObject.h"
 
 #include "AXAttachmentHelpers.h"
+#include "AXChildIterator.h"
 #include "AXImageMapHelpers.h"
 #include "AXListHelpers.h"
 #include "AXLogger.h"
@@ -187,33 +188,26 @@ void AccessibilityNodeObject::detachRemoteParts(AccessibilityDetachmentType deta
 
 AccessibilityObject* AccessibilityNodeObject::firstChild() const
 {
-    RefPtr currentChild = node() ? node()->firstChild() : nullptr;
-    if (!currentChild)
+    RefPtr node = this->node();
+    if (!node)
         return nullptr;
 
     CheckedPtr cache = axObjectCache();
     if (!cache)
         return nullptr;
 
-    RefPtr axCurrentChild = cache->getOrCreate(*currentChild);
-    while (!axCurrentChild && currentChild) {
-        currentChild = currentChild->nextSibling();
-        axCurrentChild = cache->getOrCreate(currentChild.get());
+    RefPtr<AccessibilityObject> axCurrentChild;
+    if (RefPtr element = dynamicDowncast<Element>(*node); element && element->hasDisplayContents()) {
+        for (Ref currentChild : composedTreeChildren</* InlineContextCapacity */ 0>(*element)) {
+            axCurrentChild = cache->getOrCreate(currentChild.get());
+            if (axCurrentChild)
+                break;
+        }
+    } else {
+        for (RefPtr currentChild = node->firstChild(); currentChild && !axCurrentChild; currentChild = currentChild->nextSibling())
+            axCurrentChild = cache->getOrCreate(*currentChild);
     }
     return axCurrentChild.unsafeGet();
-}
-
-AccessibilityObject* AccessibilityNodeObject::lastChild() const
-{
-    if (!node())
-        return nullptr;
-
-    RefPtr lastChild = node()->lastChild();
-    if (!lastChild)
-        return nullptr;
-
-    CheckedPtr objectCache = axObjectCache();
-    return objectCache ? objectCache->getOrCreate(*lastChild) : nullptr;
 }
 
 AccessibilityObject* AccessibilityNodeObject::previousSibling() const
@@ -2144,10 +2138,9 @@ AXCoreObject::AccessibilityChildrenVector AccessibilityNodeObject::cells()
     if (!rareData)
         return { };
 
-    AXCoreObject::AccessibilityChildrenVector cells;
     // row * columns may not be exactly correct when considering things
     // like rowspan / colspan, but it should be close enough.
-    cells.reserveInitialCapacity(rareData->rowCount() * rareData->columnCount());
+    AXCoreObject::AccessibilityChildrenVector cells(ReserveCapacityTag { }, rareData->rowCount() * rareData->columnCount());
     for (const auto& row : rareData->tableRows())
         cells.appendVector(row->unignoredChildren());
     return cells;
@@ -4224,7 +4217,7 @@ Vector<AXStitchGroup> AccessibilityNodeObject::stitchGroups() const
     auto stitchableExcludedMarker = [&]() -> CheckedPtr<RenderListOutsideMarker> {
         // The marker's list item is this block flow itself when the item's own content makes the line, and an
         // ancestor of it when the line is in a descendant block of the item.
-        for (CheckedPtr<const RenderBlock> ancestor = renderBlockFlow.get(); ancestor; ancestor = ancestor->containingBlock()) {
+        for (CheckedPtr<const RenderBoxModelObject> ancestor = renderBlockFlow; ancestor; ancestor = ancestor->containingBlock()) {
             CheckedPtr listItem = dynamicDowncast<RenderListItem>(ancestor.get());
             CheckedPtr marker = listItem ? listItem->markerBox() : nullptr;
             if (!marker || !marker->isExcludedMarker() || marker->isDisclosureMarker())
@@ -4551,8 +4544,8 @@ static String accessibleNameForNode(Node& node, Node* labelledbyNode, DescendInt
 
     if (auto* slotElement = dynamicDowncast<HTMLSlotElement>(node); slotElement && labelledbyNode) {
         // Compute the accessible name for a slot's assigned nodes only if it's being used to label
-        // another node. If no assigned nodes exist, or all assigned nodes are hidden, fall through to
-        // textUnderElement, which will return the slot's fallback content.
+        // another node. If no assigned nodes exist, fall through to textUnderElement, which will
+        // return the slot's fallback content.
         if (auto* assignedNodes = slotElement->assignedNodes()) {
             StringBuilder builder;
             for (const auto& assignedNode : *assignedNodes) {

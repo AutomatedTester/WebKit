@@ -477,11 +477,11 @@ static TextStream& operator<<(TextStream& ts, AnchorSearchStatus result)
 // For each absolutely-positioned element A whose containing block is N...
 AnchorSearchStatus ScrollAnchoringController::findAnchorInOutOfFlowObjects(RenderObject& candidate)
 {
-    CheckedPtr block = dynamicDowncast<RenderBlock>(candidate);
-    if (!block)
+    CheckedPtr containingBlock = dynamicDowncast<RenderBoxModelObject>(candidate);
+    if (!containingBlock)
         return AnchorSearchStatus::Exclude;
 
-    auto* outOfFlowBoxes = block->outOfFlowBoxes();
+    auto* outOfFlowBoxes = containingBlock->outOfFlowBoxes();
     if (!outOfFlowBoxes)
         return AnchorSearchStatus::Exclude;
 
@@ -628,6 +628,10 @@ void ScrollAnchoringController::adjustScrollPositionForAnchoring()
 
     // FIXME: Test for running animated scrolls?
     if (m_inScrollEventCount || m_suppressionCount) {
+        // Drop the suppressed update so that the next layout picks a new anchor.
+        // FIXME: Adjustments suppressed during scroll events stay queued, which keeps scroll anchoring off afterwards.
+        if (m_suppressionCount)
+            m_isQueuedForScrollPositionUpdate = false;
         m_anchoringSuppressedByStyleChange = false;
         clearAnchor();
         return;

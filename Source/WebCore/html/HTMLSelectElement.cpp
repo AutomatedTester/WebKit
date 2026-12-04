@@ -1800,9 +1800,8 @@ void HTMLSelectElement::deselectItemsWithoutValidation(HTMLElement* excludeEleme
 
 FormControlState HTMLSelectElement::saveFormControlState() const
 {
-    FormControlState state;
     auto& items = listItems();
-    state.reserveInitialCapacity(items.size());
+    FormControlState state(ReserveCapacityTag { }, items.size());
     for (auto& element : items) {
         RefPtr option = dynamicDowncast<HTMLOptionElement>(*element);
         if (!option || !option->selected())
@@ -2761,25 +2760,9 @@ void HTMLSelectElement::updateSelectedContent(HTMLOptionElement* selectedOption)
         selectedContent->updateFromOption(selectedOptionRef.get());
 }
 
-// https://html.spec.whatwg.org/#update-a-selectedcontent
-void HTMLSelectElement::updateSelectedContent(HTMLSelectedContentElement& selectedContent)
-{
-    ASSERT(ScriptDisallowedScope::InMainThread::isScriptAllowed());
-    ASSERT(!selectedContent.isDisabled());
-
-    if (m_multiple && updatesSelectedContent()) {
-        cloneOptionsIntoSelectedContent(selectedContent);
-        return;
-    }
-
-    RefPtr selectedOption = firstSelectedOption();
-    m_selectedContentShowsOption = !!selectedOption;
-    selectedContent.updateFromOption(selectedOption.get());
-}
-
 bool HTMLSelectElement::updatesSelectedContent() const
 {
-    return !m_multiple || document().settings().htmlEnhancedSelectMultipleSelectedContentEnabled();
+    return !m_multiple || document().settings().htmlEnhancedSelectMultipleAndListBoxEnabled();
 }
 
 Vector<Ref<HTMLSelectedContentElement>> HTMLSelectElement::selectedContentElements() const
@@ -2805,7 +2788,7 @@ void HTMLSelectElement::cloneOptionsIntoSelectedContent()
 
 void HTMLSelectElement::cloneOptionsIntoSelectedContent(HTMLSelectedContentElement& selectedContent)
 {
-    ASSERT(document().settings().htmlEnhancedSelectMultipleSelectedContentEnabled());
+    ASSERT(document().settings().htmlEnhancedSelectMultipleAndListBoxEnabled());
 
     Vector<Ref<HTMLOptionElement>> options;
     for (auto& item : listItems()) {

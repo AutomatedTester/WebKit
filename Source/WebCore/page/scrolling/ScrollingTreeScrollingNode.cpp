@@ -264,8 +264,7 @@ FloatPoint ScrollingTreeScrollingNode::minimumScrollPosition() const
 FloatPoint ScrollingTreeScrollingNode::maximumScrollPosition() const
 {
     FloatPoint contentSizePoint(totalContentsSize());
-    // FIXME: Remove suppression once rdar://189998444 is fixed.
-    SUPPRESS_MEMORY_UNSAFE_CAST auto maximumScrollOffset = FloatPoint(contentSizePoint - scrollableAreaSize()).expandedTo(FloatPoint());
+    auto maximumScrollOffset = FloatPoint(contentSizePoint - scrollableAreaSize()).expandedTo(FloatPoint());
     return ScrollableArea::scrollPositionFromOffset(maximumScrollOffset, toFloatSize(scrollOrigin()));
 }
 
@@ -670,6 +669,16 @@ void ScrollingTreeScrollingNode::scrollbarMinimumThumbLengthDidChange(ScrollbarO
 {
     if (RefPtr tree = scrollingTree())
         tree->scrollingTreeNodeScrollbarMinimumThumbLengthDidChange(scrollingNodeID(), orientation, minimumThumbLength);
+}
+
+bool ScrollingTreeScrollingNode::allowsHorizontalScrolling() const
+{
+    return m_scrollableAreaParameters.allowsHorizontalScrolling;
+}
+
+bool ScrollingTreeScrollingNode::allowsVerticalScrolling() const
+{
+    return m_scrollableAreaParameters.allowsVerticalScrolling;
 }
 
 } // namespace WebCore

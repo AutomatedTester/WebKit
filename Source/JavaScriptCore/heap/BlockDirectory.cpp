@@ -28,6 +28,7 @@
 
 #include "AlignedMemoryAllocator.h"
 #include "BlockDirectoryInlines.h"
+#include "Collector.h"
 #include "Heap.h"
 #include "HeapInlines.h"
 #include "MarkedSpaceInlines.h"
@@ -152,6 +153,7 @@ MarkedBlock::Handle* BlockDirectory::tryAllocateBlock(JSC::Heap& heap)
 void BlockDirectory::addBlock(MarkedBlock::Handle* block)
 {
     ASSERT(markedSpace().heap().vm().currentThreadIsHoldingAPILock());
+    markedSpace().heap().assertIsAccessHolder();
 
     Locker locker { m_bitvectorLock.grow() };
     unsigned index;
@@ -193,7 +195,7 @@ void BlockDirectory::addBlock(MarkedBlock::Handle* block)
 
 void BlockDirectory::removeBlock(MarkedBlock::Handle* block, WillDeleteBlock willDelete)
 {
-    markedSpace().heap().assertIsMutatorOrMutatorIsStopped();
+    markedSpace().heap().assertIsAccessHolder();
     Locker locker { m_bitvectorLock.grow() };
     ASSERT(block->directory() == this);
     ASSERT(m_blocks[block->index()].first == block);
@@ -231,7 +233,7 @@ void BlockDirectory::stopAllocating()
         });
 
 #if ASSERT_ENABLED
-    assertIsMutatorOrMutatorIsStopped();
+    assertMayAccessBitsUnlocked();
     if (!inUseBitsView().isEmpty()) [[unlikely]] {
         dataLogLn("Not all inUse bits are clear at stopAllocating");
         dataLogLn(*this);
@@ -252,6 +254,7 @@ void BlockDirectory::prepareForAllocation()
     m_emptyCursor.set<MemoryOrder::Relaxed>(0);
 
     assertWorldIsStopped();
+    ASSERT(markedSpace().heap().isInPhase(CollectorPhase::End));
     // endMarking recomputes the empty bits wholesale rather than block by block, so none of the blocks
     // that fell empty there announced themselves the way didFinishUsingBlock does. Re-derive
     // membership from the bits here, once m_emptyCursor above has been rewound to match them.
@@ -300,6 +303,7 @@ void BlockDirectory::resumeAllocating()
 void BlockDirectory::beginMarkingForFullCollection()
 {
     assertWorldIsStopped();
+    ASSERT(markedSpace().heap().isInPhase(CollectorPhase::Begin));
 
     // Mark bits are sticky and so is our summary of mark bits. We only clear these during full
     // collections, so if you survived the last collection you will survive the next one so long
@@ -311,6 +315,7 @@ void BlockDirectory::beginMarkingForFullCollection()
 void BlockDirectory::endMarking()
 {
     assertWorldIsStopped();
+    ASSERT(markedSpace().heap().isInPhase(CollectorPhase::End));
 
     allocatedBits().clearAll();
     
@@ -361,12 +366,14 @@ void BlockDirectory::endMarking()
 void BlockDirectory::snapshotUnsweptForEdenCollection()
 {
     assertWorldIsStopped();
+    ASSERT(markedSpace().heap().isInPhase(CollectorPhase::End));
     unsweptBits() |= edenBits();
 }
 
 void BlockDirectory::snapshotUnsweptForFullCollection()
 {
     assertWorldIsStopped();
+    ASSERT(markedSpace().heap().isInPhase(CollectorPhase::End));
     unsweptBits() = liveBits();
 }
 
@@ -488,7 +495,7 @@ RefPtr<SharedTask<MarkedBlock::Handle*()>> BlockDirectory::parallelNotEmptyBlock
             if (m_done)
                 return nullptr;
             Locker locker { m_lock };
-            m_directory.assertIsMutatorOrMutatorIsStopped();
+            m_directory.assertMayAccessBitsUnlocked();
             m_index = m_directory.m_bits.markingNotEmpty().findBit(m_index, true);
             if (m_index >= m_directory.m_blocks.size()) {
                 m_done = true;
@@ -541,14 +548,20 @@ MarkedSpace& BlockDirectory::markedSpace() const
 }
 
 #if ASSERT_ENABLED
-void BlockDirectory::assertIsMutatorOrMutatorIsStopped() const
+void BlockDirectory::assertMayAccessBitsUnlocked() const
 {
-    markedSpace().heap().assertIsMutatorOrMutatorIsStopped();
+    JSC::Heap& heap = markedSpace().heap();
+    if (heap.worldIsStopped())
+        heap.collector().assertIsConductorOrHelper();
+    else
+        heap.assertIsExclusiveAccessHolder();
 }
 
 void BlockDirectory::assertWorldIsStopped() const WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 {
+    // Bulk rewrites happen in Begin and End, where the conductor runs alone.
     ASSERT(markedSpace().heap().worldIsStopped());
+    ASSERT(markedSpace().heap().currentThreadIsConductor());
     ASSERT(inUseBitsView().isEmpty());
 }
 #endif

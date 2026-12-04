@@ -358,12 +358,15 @@ static std::optional<IntRect> overflowClipRectForSelection(const VisibleSelectio
 
     CheckedRef renderer = enclosingLayer->renderer();
     std::optional<IntRect> clipRect;
-    CheckedPtr block = dynamicDowncast<RenderBlock>(renderer.get());
-    if (!block)
-        block = renderer->containingBlock();
-    for (; block && !is<RenderView>(*block); block = block->containingBlock()) {
-        if (!block->hasNonVisibleOverflow())
+    CheckedPtr<RenderBoxModelObject> containingBlock = dynamicDowncast<RenderBlock>(renderer);
+    if (!containingBlock)
+        containingBlock = renderer->containingBlock();
+    for (; containingBlock && !is<RenderView>(*containingBlock); containingBlock = containingBlock->containingBlock()) {
+        if (!containingBlock->hasNonVisibleOverflow())
             continue;
+
+        // Inline boxes don't clip their overflow, so this is a block.
+        CheckedRef block = downcast<RenderBlock>(*containingBlock);
 
         auto blockClipRect = enclosingIntRect(block->localToAbsoluteQuad(FloatQuad { block->overflowClipRect({ }) }).boundingBox());
         if (clipRect)
@@ -1192,7 +1195,7 @@ void WebPage::inspectorNodeSearchMovedToPosition(const FloatPoint& position)
         return;
     IntPoint adjustedPoint = roundedIntPoint(position);
 
-    localMainFrame->eventHandler().mouseMoved(PlatformMouseEvent(adjustedPoint, adjustedPoint, MouseButton::None, PlatformEvent::Type::MouseMoved, 0, { }, { }, 0, WebCore::SyntheticClickType::NoTap, WebCore::MouseEventInputSource::UserDriven));
+    localMainFrame->eventHandler().mouseMoved(PlatformMouseEvent(adjustedPoint, adjustedPoint, std::unexpected { MouseButtonState::None }, PlatformEvent::Type::MouseMoved, 0, { }, { }, 0, WebCore::SyntheticClickType::NoTap, WebCore::MouseEventInputSource::UserDriven));
     protect(localMainFrame->document())->updateStyleIfNeeded();
 }
 
@@ -2440,15 +2443,15 @@ bool WebPage::applyAutocorrectionInternal(const String& correction, const String
 
 WebAutocorrectionContext WebPage::autocorrectionContext()
 {
-    if (!m_focusedElement)
-        return { };
-
     RefPtr frame = m_page->focusController().focusedOrMainFrame();
     if (!frame)
         return { };
 
-    if (!frame->selection().selection().hasEditableStyle())
-        return { };
+    WebAutocorrectionContext correction;
+    correction.frameID = frame->frameID();
+
+    if (!m_focusedElement || !frame->selection().selection().hasEditableStyle())
+        return correction;
 
     String contextBefore;
     String markedText;
@@ -2508,7 +2511,6 @@ WebAutocorrectionContext WebPage::autocorrectionContext()
         }
     }
 
-    WebAutocorrectionContext correction;
     correction.contextBefore = WTF::move(contextBefore);
     correction.markedText = WTF::move(markedText);
     correction.selectedText = WTF::move(selectedText);

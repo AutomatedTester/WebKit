@@ -1272,13 +1272,17 @@ std::pair<URL, DidFilterLinkDecoration> WebPage::applyLinkDecorationFilteringWit
     if (!url.hasQuery())
         return { url, DidFilterLinkDecoration::No };
 
-    RefPtr document = mainFrame ? mainFrame->document() : nullptr;
-    bool isConsistentQueryParameterFilteringQuirkEnabled = document && (document->quirks().needsConsistentQueryParameterFilteringQuirk(document->url()) || document->quirks().needsConsistentQueryParameterFilteringQuirk(url));
-    if (!hasOptedInToLinkDecorationFiltering && !m_page->settings().filterLinkDecorationByDefaultEnabled() && !isConsistentQueryParameterFilteringQuirkEnabled)
+    bool needsConsistentQueryParameterFiltering { false };
+    if (RefPtr document = mainFrame->document(); document && trigger == LinkDecorationFilteringTrigger::Navigation) {
+        auto consistencyLevel = document->quirks().consistentQueryParameterFilteringLevel(document->url(), url);
+        needsConsistentQueryParameterFiltering = consistencyLevel == ConsistentQueryParameterFilteringLevel::Medium || consistencyLevel == ConsistentQueryParameterFilteringLevel::High;
+    }
+
+    if (!hasOptedInToLinkDecorationFiltering && !m_page->settings().filterLinkDecorationByDefaultEnabled())
         return { url, DidFilterLinkDecoration::No };
 
     auto sanitizedURL = url;
-    bool allowLowEntropyException = !(hasOptedInToLinkDecorationFiltering || isConsistentQueryParameterFilteringQuirkEnabled);
+    bool allowLowEntropyException = !(hasOptedInToLinkDecorationFiltering || needsConsistentQueryParameterFiltering);
     const Vector removedParameters = WTF::removeQueryParameters(sanitizedURL, [&](auto& key, auto& value) {
         auto it = m_internals->linkDecorationFilteringData.find(key);
         if (it == m_internals->linkDecorationFilteringData.end())
@@ -3344,7 +3348,7 @@ static void dispatchSyntheticMouseMove(LocalFrame& localFrame, const WebCore::Fl
     }();
     auto mouseEvent = PlatformMouseEvent(
         roundedIntPoint(location), globalPositionForSyntheticMouseEvent(localFrame, location),
-        MouseButton::None, PlatformEvent::Type::MouseMoved, 0,
+        std::unexpected { MouseButtonState::None }, PlatformEvent::Type::MouseMoved, 0,
         platform(modifiers), MonotonicTime::now(),
         WebCore::ForceAtClick, WebCore::SyntheticClickType::OneFingerTap,
         inputSource,
@@ -3565,7 +3569,7 @@ Awaitable<std::optional<WebCore::FrameIdentifier>> WebPage::commitPotentialTap(s
                     return;
             }
         }
-#if ENABLE(FOCUS_ADJUSTMENT_IN_SYNTHETIC_CLICK)
+#if HAVE(APPKIT_GESTURES_SUPPORT)
         if (localRootFrame) {
             protect(m_page->focusController())->setFocusedElement(nullptr, localRootFrame.get(), { .trigger = FocusTrigger::Click });
 
@@ -3573,7 +3577,7 @@ Awaitable<std::optional<WebCore::FrameIdentifier>> WebPage::commitPotentialTap(s
             if (m_isClosed)
                 return;
         }
-#endif // ENABLE(FOCUS_ADJUSTMENT_IN_SYNTHETIC_CLICK)
+#endif // HAVE(APPKIT_GESTURES_SUPPORT)
         commitPotentialTapFailed();
     };
 
@@ -3660,7 +3664,7 @@ void WebPage::cancelPotentialTap()
 #endif
     cancelPotentialTapInFrame(m_mainFrame);
 
-#if ENABLE(FOCUS_ADJUSTMENT_IN_SYNTHETIC_CLICK)
+#if HAVE(APPKIT_GESTURES_SUPPORT)
     dispatchDeferredSyntheticClickIfNeeded();
 #endif
 }

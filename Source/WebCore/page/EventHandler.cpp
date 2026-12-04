@@ -467,6 +467,7 @@ void EventHandler::clear()
     m_resizeLayer = nullptr;
     clearElementUnderMouse();
     m_lastElementUnderMouse = nullptr;
+    m_connectedAncestorOfRemovedLastElementUnderMouse = nullptr;
     m_lastMouseMoveEventSubframe = nullptr;
 #if PLATFORM(MAC)
     m_trackedPointerSubframe = nullptr;
@@ -528,8 +529,16 @@ void EventHandler::nodeWillBeRemoved(Node& nodeToBeRemoved)
         if (&nodeToBeRemoved != m_lastElementUnderMouse.get()) {
             RefPtr elementBeingRemoved = dynamicDowncast<Element>(nodeToBeRemoved);
             m_lastElementUnderMouse = elementBeingRemoved ? elementBeingRemoved->parentElementInComposedTree() : nullptr;
-        } else
+        } else {
+            if (m_lastElementUnderMouse->isConnected())
+                m_connectedAncestorOfRemovedLastElementUnderMouse = m_lastElementUnderMouse->parentElementInComposedTree();
             m_lastElementUnderMouse = nullptr;
+        }
+    }
+
+    if (nodeToBeRemoved.isShadowIncludingInclusiveAncestorOf(m_connectedAncestorOfRemovedLastElementUnderMouse)) {
+        RefPtr elementBeingRemoved = dynamicDowncast<Element>(nodeToBeRemoved);
+        m_connectedAncestorOfRemovedLastElementUnderMouse = elementBeingRemoved ? elementBeingRemoved->parentElementInComposedTree() : nullptr;
     }
 
     if (nodeToBeRemoved.isShadowIncludingInclusiveAncestorOf(m_clickCaptureElement.get()))
@@ -1045,26 +1054,30 @@ bool EventHandler::handleMouseDraggedEvent(const MouseEventWithHitTestResults& e
     if (event.event().button() != MouseButton::Left || !targetNode)
         return false;
 
-    CheckedPtr renderer = targetNode->renderer();
-    if (!renderer) {
-        auto* parent = targetNode->parentOrShadowHostElement();
-        if (!parent)
-            return false;
+    // The style updates below can rebuild the render tree and destroy the renderer if style is dirty (e.g. mousemove
+    // handler mutates the DOM). We scope the renderer lifetime so it isn't dangling (and CheckedPtr does not assert).
+    {
+        CheckedPtr renderer = targetNode->renderer();
+        if (!renderer) {
+            auto* parent = targetNode->parentOrShadowHostElement();
+            if (!parent)
+                return false;
 
-        renderer = parent->renderer();
-        if (!renderer || !renderer->isRenderListBox())
-            return false;
-    }
+            renderer = parent->renderer();
+            if (!renderer || !renderer->isRenderListBox())
+                return false;
+        }
 
 #if PLATFORM(COCOA) // FIXME: Why does this assertion fire on other platforms?
-    ASSERT(mouseDownMayStartSelect() || m_mouseDownMayStartAutoscroll);
+        ASSERT(mouseDownMayStartSelect() || m_mouseDownMayStartAutoscroll);
 #endif
 
-    m_mouseDownMayStartDrag = false;
+        m_mouseDownMayStartDrag = false;
 
-    if (m_mouseDownMayStartAutoscroll && !panScrollInProgress()) {
-        if (m_autoscrollController->startAutoscrollForSelection(renderer))
-            m_mouseDownMayStartAutoscroll = false;
+        if (m_mouseDownMayStartAutoscroll && !panScrollInProgress()) {
+            if (m_autoscrollController->startAutoscrollForSelection(renderer))
+                m_mouseDownMayStartAutoscroll = false;
+        }
     }
 
     if (m_selectionInitiationState != ExtendedSelection) {
@@ -3094,7 +3107,7 @@ MouseEventWithHitTestResults EventHandler::prepareMouseEvent(const HitTestReques
     m_lastPlatformMouseEvent = mouseEvent;
     Ref frame = m_frame.get();
     ASSERT(frame->document());
-    return protect(frame->document())->prepareMouseEvent(request, documentPointForWindowPoint(frame, mouseEvent.position()), mouseEvent);
+    return protect(frame->document())->prepareMouseEvent(request, documentPointForWindowPoint(frame, mouseEvent.position()), mouseEvent, HoverFollowsMouseCapture::Yes);
 }
 
 NODELETE static bool hierarchyHasCapturingEventListeners(Element* element, const AtomString& pointerEventName, const AtomString& compatibilityMouseEventName)
@@ -3192,16 +3205,22 @@ void EventHandler::updateMouseEventTargetNode(const AtomString& eventType, Node*
             m_lastScrollbarUnderMouse = nullptr;
         }
 
-        if (m_lastElementUnderMouse != m_elementUnderMouse) {
+        // https://w3c.github.io/pointerevents/#firing-events-using-the-pointerevent-interface
+        RefPtr connectedAncestorOfRemovedElement = std::exchange(m_connectedAncestorOfRemovedLastElementUnderMouse, nullptr);
+        bool elementUnderMouseIsDisconnected = m_elementUnderMouse && !m_elementUnderMouse->isConnected();
+        bool useConnectedAncestorForLeaveEvents = connectedAncestorOfRemovedElement && !elementUnderMouseIsDisconnected;
+        RefPtr lastElementForLeaveEvents = useConnectedAncestorForLeaveEvents ? connectedAncestorOfRemovedElement : m_lastElementUnderMouse;
+
+        if (m_lastElementUnderMouse != m_elementUnderMouse || useConnectedAncestorForLeaveEvents) {
             // mouseenter and mouseleave events are only dispatched if there is a capturing eventhandler on an ancestor
             // or a normal eventhandler on the element itself (they don't bubble).
             // This optimization is necessary since these events can cause O(n^2) capturing event-handler checks.
             auto& eventNames = WebCore::eventNames();
             bool hasCapturingMouseEnterListener = hierarchyHasCapturingEventListeners(m_elementUnderMouse, eventNames.pointerenterEvent, eventNames.mouseenterEvent);
-            bool hasCapturingMouseLeaveListener = hierarchyHasCapturingEventListeners(m_lastElementUnderMouse, eventNames.pointerleaveEvent, eventNames.mouseleaveEvent);
+            bool hasCapturingMouseLeaveListener = hierarchyHasCapturingEventListeners(lastElementForLeaveEvents, eventNames.pointerleaveEvent, eventNames.mouseleaveEvent);
 
             Vector<Ref<Element>, 32> leftElementsChain;
-            for (RefPtr element = m_lastElementUnderMouse; element; element = element->parentElementInComposedTree())
+            for (RefPtr element = lastElementForLeaveEvents; element; element = element->parentElementInComposedTree())
                 leftElementsChain.append(*element);
             Vector<WeakPtr<Element, WeakPtrImplWithEventTargetData>, 32> elementsUnderMouse;
             for (RefPtr element = m_elementUnderMouse; element; element = element->parentElementInComposedTree())
@@ -3348,7 +3367,7 @@ void EventHandler::updateMouseEventTargetAfterLayoutIfNeeded()
         // boundary event processing.
         auto modifiers = PlatformKeyboardEvent::currentStateOfModifierKeys();
         PlatformMouseEvent syntheticEvent(valueOrDefault(m_lastKnownMousePosition), m_lastKnownMouseGlobalPosition,
-            MouseButton::None, PlatformEvent::Type::NoType, 0, modifiers, MonotonicTime::now(), 0, SyntheticClickType::NoTap, MouseEventInputSource::UserDriven);
+            std::unexpected { MouseButtonState::None }, PlatformEvent::Type::NoType, 0, modifiers, MonotonicTime::now(), 0, SyntheticClickType::NoTap, MouseEventInputSource::UserDriven);
 
         // EventHandler updates scrollable areas when the element under the mouse changes as a result of the
         // mouse moving. In this case, the mouse did not move, but the element under the mouse still changed,
@@ -4225,7 +4244,7 @@ void EventHandler::fakeMouseMoveEventTimerFired()
         return;
 
     auto modifiers = PlatformKeyboardEvent::currentStateOfModifierKeys();
-    PlatformMouseEvent fakeMouseMoveEvent(*m_lastKnownMousePosition, m_lastKnownMouseGlobalPosition, MouseButton::None, PlatformEvent::Type::MouseMoved, 0, modifiers, MonotonicTime::now(), 0, SyntheticClickType::NoTap, MouseEventInputSource::UserDriven);
+    PlatformMouseEvent fakeMouseMoveEvent(*m_lastKnownMousePosition, m_lastKnownMouseGlobalPosition, std::unexpected { MouseButtonState::None }, PlatformEvent::Type::MouseMoved, 0, modifiers, MonotonicTime::now(), 0, SyntheticClickType::NoTap, MouseEventInputSource::UserDriven);
     mouseMoved(fakeMouseMoveEvent);
 }
 #endif // !ENABLE(IOS_TOUCH_EVENTS)
@@ -5008,6 +5027,7 @@ bool EventHandler::handleDrag(const MouseEventWithHitTestResults& event, CheckDr
         m_mouseDownMayStartDrag = dispatchDragStartEventOnSourceElement(dragStartDataTransfer);
         if (downcast<StaticPasteboard>(dragStartDataTransfer->pasteboard()).hasNonDefaultData())
             hasNonDefaultPasteboardData = HasNonDefaultPasteboardData::Yes;
+        dragStartDataTransfer->makeInvalidForSecurity();
         protect(dragState().dataTransfer)->moveDragState(WTF::move(dragStartDataTransfer));
 
         if (RefPtr draggedElement = this->draggedElement(); draggedElement && dragState().type == DragSourceAction::DHTML && !dragState().dataTransfer->hasDragImage()) {
@@ -5642,6 +5662,11 @@ std::expected<bool, RemoteFrameGeometryTransformer> EventHandler::handleTouchEve
             allTouchReleased = false;
     }
 
+    if (freshTouchEvents) {
+        if (RefPtr page = frame->page())
+            page->pointerCaptureController().resetCompatibilityMouseEventSuppressionForPrimaryTouch();
+    }
+
     bool swallowedEvent = false;
 
     for (unsigned index = 0; index < points.size(); index++) {
@@ -5760,19 +5785,12 @@ std::expected<bool, RemoteFrameGeometryTransformer> EventHandler::handleTouchEve
         Ref page = *document->page();
         page->pointerCaptureController().dispatchEventForTouchAtIndex(
             *pointerTarget, event, index, !index, *document->windowProxy(), { 0, 0 });
-
-        // https://w3c.github.io/pointerevents/#suppressing-a-compatibility-mouse-event
-        // If pointerdown was canceled via preventDefault(), suppress compatibility mouse events
-        // by marking the touch event as handled. This propagates to the UIProcess via
-        // doneWithTouchEvent(wasEventHandled=true), preventing gesture-based mouse synthesis.
-        if (page->pointerCaptureController().preventsCompatibilityMouseEventsForIdentifier(PointerEvent::pointerIdForTouchPoint(point)))
-            swallowedEvent = true;
 #endif
 
         // pagePoint should always be relative to the target elements containing frame.
         pagePoint = LayoutPoint(targetFrame->view()->windowToContents(flooredIntPoint(point.pos())));
 
-        float scaleFactor = targetFrame->pageZoomFactor() * targetFrame->frameScaleFactor();
+        float scaleFactor = targetFrame->effectiveZoomFactor() * targetFrame->frameScaleFactor();
 
         DoublePoint adjustedPagePoint = FloatPoint(pagePoint.x() / scaleFactor, pagePoint.y() / scaleFactor);
         DoubleSize adjustedRadius = point.radius().scaledBy(scaleFactor);
@@ -5895,7 +5913,7 @@ void EventHandler::mousePointerDidDisappear()
         return;
 
     auto modifiers = PlatformKeyboardEvent::currentStateOfModifierKeys();
-    PlatformMouseEvent syntheticEvent(position, globalPosition, MouseButton::None, PlatformEvent::Type::NoType, 0, modifiers, MonotonicTime::now(), 0, SyntheticClickType::NoTap, MouseEventInputSource::UserDriven);
+    PlatformMouseEvent syntheticEvent(position, globalPosition, std::unexpected { MouseButtonState::None }, PlatformEvent::Type::NoType, 0, modifiers, MonotonicTime::now(), 0, SyntheticClickType::NoTap, MouseEventInputSource::UserDriven);
     updateMouseEventTargetNode(eventNames().mousemoveEvent, nullptr, syntheticEvent, FireMouseOverOut::Yes);
     document->updateHoverActiveState(hoverTimerHitType, nullptr);
 }

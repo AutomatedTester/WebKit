@@ -675,6 +675,9 @@ void Internals::resetToConsistentState(Page& page)
 #if ENABLE(SERVICE_CONTROLS)
     page.servicesOverlayController().setHasRelevantSelectionServicesForTesting(std::nullopt);
 #endif
+    page.setSystemImageAnimationEnabled(true);
+    if (!page.imageAnimationEnabled())
+        page.setImageAnimationEnabled(true);
 
     RefPtr localMainFrame = page.localMainFrame();
     if (!localMainFrame)
@@ -1300,12 +1303,11 @@ bool Internals::isImageAnimating(HTMLImageElement& element)
     return image && (image->isAnimating() || image->animationPending());
 }
 
-#if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
 void Internals::setImageAnimationEnabled(bool enabled)
 {
     if (RefPtr page = contextDocument() ? contextDocument()->page() : nullptr) {
         // We need to set this here to mimic the behavior of the AX preference changing
-        Image::setSystemAllowsAnimationControls(!enabled);
+        page->setSystemImageAnimationEnabled(enabled);
         page->setImageAnimationEnabled(enabled);
     }
 }
@@ -1319,7 +1321,6 @@ void Internals::pauseImageAnimation(HTMLImageElement& element)
 {
     element.setAnimationOverride(ImageAnimationOverride::Pause);
 }
-#endif // ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
 
 #if ENABLE(ACCESSIBILITY_VIDEO_AUTOPLAY_CONTROL)
 void Internals::setVideoAutoplayPreviewsEnabled(bool enabled)
@@ -5991,6 +5992,22 @@ void Internals::activeAudioRouteDidChange(bool shouldPause)
 #endif
 }
 
+void Internals::simulateActiveOutputDeviceChange()
+{
+#if PLATFORM(IOS) || PLATFORM(VISION)
+    protect(MediaSessionHelper::sharedHelper())->simulateActiveOutputDeviceChangeForTesting();
+#endif
+}
+
+bool Internals::activeVideoRouteSupportsAirPlayVideo() const
+{
+#if PLATFORM(IOS) || PLATFORM(VISION)
+    return MediaSessionHelper::sharedHelper().activeVideoRouteSupportsAirPlayVideo();
+#else
+    return false;
+#endif
+}
+
 bool Internals::elementIsBlockingDisplaySleep(const HTMLMediaElement& element) const
 {
     return element.isDisablingSleep();
@@ -8683,7 +8700,7 @@ ExceptionOr<Ref<WebXRTest>> Internals::xrTest()
         return Exception { ExceptionCode::InvalidAccessError };
 
     if (!m_xrTest) {
-        auto* navigator = contextDocument()->window()->optionalNavigator();
+        RefPtr navigator = document->window()->optionalNavigator();
         if (!navigator)
             return Exception { ExceptionCode::InvalidAccessError };
 

@@ -6,16 +6,23 @@ execute_process(
     OUTPUT_STRIP_TRAILING_WHITESPACE
 )
 
-# Mirror Xcode's "Embed Testing.framework" phase. ditto merges into whatever is already there;
-# use a stamp to record a rewrite in case of $_testing_platform_id change
+# Mirror Xcode's "Embed Testing.framework" phase, which copies from the internal SDK's
+# AppleInternal directory when TEST_BUILD_STYLE is _APPLEINTERNAL (i.e. USE_INTERNAL_SDK).
+# ditto merges into whatever is already there; use a stamp to record a rewrite in case of
+# $_testing_source_id change.
+if (USE_APPLE_INTERNAL_SDK)
+    set(_testing_developer_dir "${CMAKE_OSX_SYSROOT}/AppleInternal/Developer")
+else ()
+    set(_testing_developer_dir "${_platform_dir}/Developer")
+endif ()
 set(_testing_staged)
 set(_testing_stamp_dir "${CMAKE_BINARY_DIR}/DerivedSources/TestWebKitAPI")
-string(MD5 _testing_platform_id "${_platform_dir}")
+string(MD5 _testing_source_id "${_testing_developer_dir}")
 foreach (_fw Testing _Testing_AppKit _Testing_CoreGraphics _Testing_CoreImage
         _Testing_CoreTransferable _Testing_Foundation _Testing_UIKit)
-    set(_src "${_platform_dir}/Developer/Library/Frameworks/${_fw}.framework")
+    set(_src "${_testing_developer_dir}/Library/Frameworks/${_fw}.framework")
     set(_dst "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/${_fw}.framework")
-    set(_stamp "${_testing_stamp_dir}/staged-${_fw}-${_testing_platform_id}.stamp")
+    set(_stamp "${_testing_stamp_dir}/staged-${_fw}-${_testing_source_id}.stamp")
 
     if (EXISTS "${_src}")
         add_custom_command(OUTPUT "${_stamp}"
@@ -30,7 +37,7 @@ foreach (_fw Testing _Testing_AppKit _Testing_CoreGraphics _Testing_CoreImage
         list(APPEND _testing_staged "${_stamp}")
     endif ()
 endforeach ()
-set(_src "${_platform_dir}/Developer/usr/lib/lib_TestingInterop.dylib")
+set(_src "${_testing_developer_dir}/usr/lib/lib_TestingInterop.dylib")
 set(_dst "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/lib_TestingInterop.dylib")
 if (EXISTS "${_src}")
     add_custom_command(OUTPUT "${_dst}"
@@ -71,17 +78,10 @@ if (CMAKE_Swift_COMPILER_TARGET)
 endif ()
 
 # @Test and @Suite expand through libTestingMacros, in a `testing` subdirectory
-# swiftc does not search on its own. It must come from the default toolchain to
-# match the Testing.framework staged above.
-WEBKIT_XCRUN(_swift_plugin_server --toolchain XcodeDefault --find swift-plugin-server)
-get_filename_component(_swift_toolchain_bin "${_swift_plugin_server}" DIRECTORY)
-get_filename_component(_swift_toolchain_usr "${_swift_toolchain_bin}" DIRECTORY)
-set(_swift_testing_plugins "${_swift_toolchain_usr}/lib/swift/host/plugins/testing")
-if (IS_DIRECTORY "${_swift_testing_plugins}")
-    # Out of process, as Xcode runs macros: the plugin is not from this compiler's toolchain.
-    list(APPEND _testwebkitapi_swift_options
-        "-external-plugin-path ${_swift_testing_plugins}#${_swift_plugin_server}"
-    )
+# swiftc does not search on its own. WebKitXcodeSDK.cmake finds the plugin from
+# the toolchain that built the Testing.framework staged above.
+if (SWIFT_TESTING_PLUGIN_FLAGS)
+    list(APPEND _testwebkitapi_swift_options "${SWIFT_TESTING_PLUGIN_FLAGS}")
 endif ()
 foreach (_f IN LISTS _test_swift_cc_flags)
     list(APPEND _testwebkitapi_swift_options "-Xcc ${_f}")
@@ -684,20 +684,10 @@ if (ENABLE_WEBGPU)
     endif ()
 
     # Resources used by MetalCompilationTests and TypeCheckingTests.
-    # FIXME: Globbing is hazardous for incremental builds, tracking a
-    # workaround in rdar://188725492.
-    file(GLOB TestWGSL_SHADERS "${TESTWEBKITAPI_DIR}/Tests/WGSL/shaders/*.wgsl")
-    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/copied-wgsl-shaders.stamp"
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-            "${TESTWEBKITAPI_DIR}/Tests/WGSL/shaders"
-            "${TESTWEBKITAPI_RUNTIME_OUTPUT_DIRECTORY}/shaders"
-        COMMAND ${CMAKE_COMMAND} -E touch "${CMAKE_CURRENT_BINARY_DIR}/copied-wgsl-shaders.stamp"
-        DEPENDS ${TestWGSL_SHADERS}
-        COMMENT "Copying WGSL test shaders")
-    set_property(DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} PROPERTY
-        ADDITIONAL_CLEAN_FILES "${TESTWEBKITAPI_RUNTIME_OUTPUT_DIRECTORY}/shaders")
-    add_custom_target(TestWGSLShaders
-        DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/copied-wgsl-shaders.stamp")
+    WEBKIT_COPY_DIRECTORY(TestWGSLShaders
+        SOURCE "${TESTWEBKITAPI_DIR}/Tests/WGSL/shaders"
+        DESTINATION "${TESTWEBKITAPI_RUNTIME_OUTPUT_DIRECTORY}/shaders"
+    )
     add_dependencies(TestWGSL TestWGSLShaders)
 endif ()
 
@@ -759,6 +749,7 @@ add_library(TestWebKitAPILibrary OBJECT
     ${TESTWEBKITAPI_DIR}/Helpers/cocoa/AppKit+Extras.swift
     ${TESTWEBKITAPI_DIR}/Helpers/cocoa/Bundle+Extras.swift
     ${TESTWEBKITAPI_DIR}/Helpers/cocoa/CocoaTypes.swift
+    ${TESTWEBKITAPI_DIR}/Helpers/cocoa/DragLiftPreview.swift
     ${TESTWEBKITAPI_DIR}/Helpers/cocoa/Foundation+Extras.swift
     ${TESTWEBKITAPI_DIR}/Helpers/cocoa/HTTPServer/HTTPSProxyFramer.swift
     ${TESTWEBKITAPI_DIR}/Helpers/cocoa/HTTPServer/HTTPServer.swift
@@ -772,6 +763,7 @@ add_library(TestWebKitAPILibrary OBJECT
     ${TESTWEBKITAPI_DIR}/Helpers/cocoa/JavaScriptTypes.swift
     ${TESTWEBKITAPI_DIR}/Helpers/cocoa/PDFTestHelpers.swift
     ${TESTWEBKITAPI_DIR}/Helpers/cocoa/ProcessSwapTestUtilities.swift
+    ${TESTWEBKITAPI_DIR}/Helpers/cocoa/Recap+Extras.swift
     ${TESTWEBKITAPI_DIR}/Helpers/cocoa/SafeBrowsingTestUtilities.swift
     ${TESTWEBKITAPI_DIR}/Helpers/cocoa/SiteIsolationTestUtilities.swift
     ${TESTWEBKITAPI_DIR}/Helpers/cocoa/StdLibExtras.swift
@@ -820,19 +812,31 @@ list(APPEND TestWebKit_SOURCES
 
     Tests/WebKit/WKWebView/CodingTests.swift
     Tests/WebKit/WKWebView/ContentAutoSizing.swift
+    Tests/WebKit/WKWebView/CrossOriginOpenerPolicyAboutBlankTests.swift
     Tests/WebKit/WKWebView/HTTP2Server.swift
     Tests/WebKit/WKWebView/HTTP3Server.swift
+    Tests/WebKit/WKWebView/NavigationResponseProcessSwapTests.swift
     Tests/WebKit/WKWebView/PDFLookUpTests.swift
+    Tests/WebKit/WKWebView/ProcessSwapBackForwardTests.swift
+    Tests/WebKit/WKWebView/ProcessSwapStaleNavigationTests.swift
     Tests/WebKit/WKWebView/SiteIsolationAnimationControlTests.swift
+    Tests/WebKit/WKWebView/SiteIsolationAutocorrectionTests.swift
+    Tests/WebKit/WKWebView/SiteIsolationBackForwardTests.swift
+    Tests/WebKit/WKWebView/SiteIsolationBrowsingContextGroupTests.swift
     Tests/WebKit/WKWebView/SiteIsolationContentsOfAllFramesTests.swift
     Tests/WebKit/WKWebView/SiteIsolationCookieTests.swift
     Tests/WebKit/WKWebView/SiteIsolationDataDetectionTests.swift
+    Tests/WebKit/WKWebView/SiteIsolationDragPreviewTests.swift
     Tests/WebKit/WKWebView/SiteIsolationEditableRegionTests.swift
     Tests/WebKit/WKWebView/SiteIsolationEditingTests.swift
+    Tests/WebKit/WKWebView/SiteIsolationElementsFindTests.swift
     Tests/WebKit/WKWebView/SiteIsolationFullscreenTests.swift
     Tests/WebKit/WKWebView/SiteIsolationLinkIndicatorTests.swift
     Tests/WebKit/WKWebView/SiteIsolationLookUpTests.swift
     Tests/WebKit/WKWebView/SiteIsolationNavigationTests.swift
+    Tests/WebKit/WKWebView/SiteIsolationPolicyDecisionTests.swift
+    Tests/WebKit/WKWebView/SiteIsolationPositionInformationTests.swift
+    Tests/WebKit/WKWebView/SiteIsolationProvisionalPageTests.swift
     Tests/WebKit/WKWebView/SiteIsolationServiceWorkerTests.swift
     Tests/WebKit/WKWebView/SiteIsolationSessionStateTests.swift
     Tests/WebKit/WKWebView/SiteIsolationSnapshotTests.swift
@@ -849,6 +853,7 @@ list(APPEND TestWebKit_SOURCES
     Tests/WebKit/WKWebView/TextSize.swift
     Tests/WebKit/WKWebView/TextWidth.swift
     Tests/WebKit/WKWebView/TimeZoneOverride.swift
+    Tests/WebKit/WKWebView/ViewportFitEdges.swift
     Tests/WebKit/WKWebView/WKBackForwardListTests.swift
     Tests/WebKit/WKWebView/WKWebExtensionAPIAction.swift
     Tests/WebKit/WKWebView/WKWebExtensionAPIAlarms.swift
@@ -1048,6 +1053,7 @@ endif ()
 # PlatformUtilitiesCocoa.mm uses the WebKit C API, which config.h only pulls in
 # under BUILDING_TestWebKit, as the sibling test targets also define.
 target_compile_definitions(TestWebKitAPIWebProcessPlugIn PRIVATE BUILDING_TestWebKit)
+WEBKIT_ADD_PREFIX_HEADER(TestWebKitAPIWebProcessPlugIn Helpers/TestWebKitAPIPrefix.h PREFIX_NO_CODEGEN PREFIX_LANGUAGES OBJCXX)
 
 # configure_file substitutes ${EXECUTABLE_NAME}/${PRODUCT_NAME}/
 # ${PRODUCT_BUNDLE_IDENTIFIER} in the Info.plist shared with the Xcode build.
@@ -1145,41 +1151,24 @@ file(CONFIGURE OUTPUT ${_resources_info_plist} CONTENT [[
 </plist>
 ]] @ONLY)
 
-set(_resources_dst_files)
-function(_testwebkitapi_stage_resources source_root skip_pattern)
-    file(GLOB_RECURSE _entries CONFIGURE_DEPENDS RELATIVE "${source_root}" "${source_root}/*")
-    foreach (_rel IN LISTS _entries)
-        if (skip_pattern AND _rel MATCHES "${skip_pattern}")
-            continue ()
-        endif ()
-        set(_src "${source_root}/${_rel}")
-        set(_dst "${_resources_dir}/${_rel}")
-        set(_walk "${_dst}")
-        while (NOT _walk STREQUAL "${_resources_dir}" AND NOT _walk STREQUAL "/")
-            get_filename_component(_walk "${_walk}" DIRECTORY)
-            if (IS_SYMLINK "${_walk}")
-                file(REMOVE "${_walk}")
-            endif ()
-        endwhile ()
-        get_filename_component(_dst_dir "${_dst}" DIRECTORY)
-        file(MAKE_DIRECTORY "${_dst_dir}")
-        add_custom_command(OUTPUT "${_dst}"
-            COMMAND ${CMAKE_COMMAND} -E copy "${_src}" "${_dst}"
-            MAIN_DEPENDENCY "${_src}"
-            VERBATIM
-        )
-        list(APPEND _resources_dst_files "${_dst}")
-    endforeach ()
-    set(_resources_dst_files "${_resources_dst_files}" PARENT_SCOPE)
-endfunction()
-
 # Top-level Resources/ files go to the bundle root. Skip platform subdirs
 # handled separately (cocoa/) or only built for other ports (glib/).
-_testwebkitapi_stage_resources("${TESTWEBKITAPI_DIR}/Resources" "^(cocoa|glib)/")
+WEBKIT_COPY_DIRECTORY(TestWebKitAPI_CopyResources
+    SOURCE "${TESTWEBKITAPI_DIR}/Resources"
+    DESTINATION "${_resources_dir}"
+    EXCLUDE cocoa glib
+)
 # cocoa/ files (and nested subdirs like web-extension/, *.appex/, *.mlmodelc/)
 # are staged with the cocoa/ prefix stripped so paths match what tests pass to
 # URLForResource:.
-_testwebkitapi_stage_resources("${TESTWEBKITAPI_DIR}/Resources/cocoa" "")
+WEBKIT_COPY_DIRECTORY(TestWebKitAPI_CopyCocoaResources
+    SOURCE "${TESTWEBKITAPI_DIR}/Resources/cocoa"
+    DESTINATION "${_resources_dir}"
+)
+# Both copies merge into the same directory, so run cocoa/ second. They must not
+# share any paths: after an incremental build, a shared path holds whichever
+# version was copied last, not necessarily cocoa/'s.
+add_dependencies(TestWebKitAPI_CopyCocoaResources TestWebKitAPI_CopyResources)
 
 # The shipped quirk table, which the Quirks tests parse.
 add_custom_command(OUTPUT "${_resources_dir}/QuirkTable.json"
@@ -1187,9 +1176,9 @@ add_custom_command(OUTPUT "${_resources_dir}/QuirkTable.json"
     MAIN_DEPENDENCY "${WEBCORE_DIR}/page/QuirkTable.json"
     VERBATIM
 )
-list(APPEND _resources_dst_files "${_resources_dir}/QuirkTable.json")
 
-add_custom_target(TestWebKitAPIResources ALL DEPENDS ${_resources_dst_files})
+add_custom_target(TestWebKitAPIResources ALL DEPENDS "${_resources_dir}/QuirkTable.json")
+add_dependencies(TestWebKitAPIResources TestWebKitAPI_CopyResources TestWebKitAPI_CopyCocoaResources)
 # Ensure all test targets depend on the resources bundle.
 foreach (_test_target TestWTF TestJavaScriptCore TestWebCore TestWebKitLegacy TestWebKit TestIPC TestWGSL)
     if (TARGET ${_test_target})

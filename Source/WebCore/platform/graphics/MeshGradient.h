@@ -33,6 +33,8 @@
 #include <WebCore/RectEdges.h>
 #include <WebCore/RenderingResource.h>
 #include <array>
+#include <ranges>
+#include <span>
 #include <wtf/CheckedRef.h>
 #include <wtf/Forward.h>
 #include <wtf/Lock.h>
@@ -43,6 +45,7 @@
 
 namespace WebCore {
 
+class ColorSpace;
 class NativeImage;
 
 class MeshGradient final : public ThreadSafeRefCounted<MeshGradient>, public CanMakeThreadSafeCheckedPtr<MeshGradient> {
@@ -57,7 +60,9 @@ public:
 
     struct Vertex {
         FloatPoint position;
-        SRGBA<float> color;
+        float u;
+        float v;
+        uint32_t patchIndex;
     };
 
     struct Triangle {
@@ -78,11 +83,18 @@ public:
     const Point& point(unsigned row, unsigned column) const LIFETIME_BOUND { return m_points[index(row, column)]; }
     const Color& backgroundColor() const LIFETIME_BOUND { return m_backgroundColor; }
 
-    WEBCORE_EXPORT SRGBA<float> premultipliedSRGBBackgroundColor() const;
+    WEBCORE_EXPORT static std::optional<ColorSpaceName> renderingColorSpace(const ColorSpace&);
+
+    WEBCORE_EXPORT ResolvedPremultiplied<ColorComponents<float, 4>> premultipliedBackgroundColor(ColorSpaceName) const;
+    WEBCORE_EXPORT ResolvedPremultiplied<ColorComponents<float, 4>> premultipliedColor(uint32_t patchIndex, float u, float v, ColorSpaceName) const;
 
     WEBCORE_EXPORT Vector<Triangle> triangles(float scale) const;
 
-    RefPtr<NativeImage> renderedImage(const IntSize& pixelSize, float scale) const;
+    // The 16 control values of each patch, in the interpolation color space. Rows run along u.
+    class ColorControlValues;
+    ColorControlValues colorControlValues() const LIFETIME_BOUND;
+
+    RefPtr<NativeImage> renderedImage(const IntSize& pixelSize, float scale, const ColorSpace&) const;
     void setRenderedImage(const IntSize& pixelSize, float scale, Ref<NativeImage>&&) const;
 
     void addObserver(WeakRef<RenderingResourceObserver>&& observer) const
@@ -144,6 +156,30 @@ private:
 
     mutable WeakHashSet<RenderingResourceObserver> m_observers;
 };
+
+class MeshGradient::ColorControlValues : public std::ranges::view_interface<ColorControlValues> {
+public:
+    explicit ColorControlValues(std::span<const Patch> patches)
+        : m_values { patches | std::views::transform(&controlValues) | std::views::join }
+        , m_size { patches.size() * 16 }
+    {
+    }
+
+    auto begin() const { return m_values.begin(); }
+    auto end() const { return m_values.end(); }
+    size_t size() const { return m_size; }
+
+private:
+    static const std::array<Components, 16>& controlValues(const Patch& patch) { return patch.color.controlValues; }
+
+    std::ranges::join_view<std::ranges::transform_view<std::span<const Patch>, decltype(&controlValues)>> m_values;
+    size_t m_size;
+};
+
+inline MeshGradient::ColorControlValues MeshGradient::colorControlValues() const
+{
+    return ColorControlValues { m_patches.span() };
+}
 
 WEBCORE_EXPORT TextStream& operator<<(TextStream&, const MeshGradient::Point&);
 WEBCORE_EXPORT TextStream& operator<<(TextStream&, const MeshGradient&);

@@ -160,6 +160,7 @@ public:
     virtual const URL& cookieURL() const = 0;
 
     virtual String userAgent(const URL&) const = 0;
+    virtual String navigatorPlatform() const { return { }; }
 
     NODELETE virtual const SettingsValues& settingsValues() const = 0;
 
@@ -226,8 +227,8 @@ public:
     // Called after the construction of an ActiveDOMObject to synchronize suspend state.
     void suspendActiveDOMObjectIfNeeded(ActiveDOMObject&);
 
-    void didCreateDestructionObserver(ContextDestructionObserver&);
-    void willDestroyDestructionObserver(ContextDestructionObserver&);
+    NODELETE void didCreateDestructionObserver(ContextDestructionObserver&);
+    NODELETE void willDestroyDestructionObserver(ContextDestructionObserver&);
 
     // MessagePort is conceptually a kind of ActiveDOMObject, but it needs to be tracked separately for message dispatch.
     void resumeAllMessagePortsSoon();
@@ -403,6 +404,8 @@ public:
     void clearMicrotaskGlobalObjects();
     virtual bool isEventLoopGroupStoppedPermanently() const { return false; }
 
+    WEBCORE_EXPORT GuaranteedSerialFunctionDispatcher& nativePromiseDispatcher();
+
 protected:
     class AddConsoleMessageTask : public Task {
     public:
@@ -437,7 +440,6 @@ private:
     RejectedPromiseTracker* ensureRejectedPromiseTrackerSlow();
 
     NODELETE void checkConsistency() const;
-    WEBCORE_EXPORT GuaranteedSerialFunctionDispatcher& nativePromiseDispatcher();
 
     WeakHashSet<MessagePort, WeakPtrImplWithEventTargetData> m_messagePorts;
     WeakHashSet<ContextDestructionObserver> m_destructionObservers;

@@ -130,7 +130,6 @@
 #include "ResourceLoadObserver.h"
 #include "ScheduledAction.h"
 #include "Screen.h"
-#include "ScriptDisallowedScope.h"
 #include "ScrollAnimator.h"
 #include "ScrollToOptions.h"
 #include "SecurityOrigin.h"
@@ -351,7 +350,8 @@ void LocalDOMWindow::dispatchAllPendingUnloadEvents()
         RefPtr document = window->document();
         if (document)
             document->dispatchPagehideEvent(PageshowEventPersistence::NotPersisted);
-        window->dispatchEvent(Event::create(eventNames.unloadEvent, Event::CanBubble::No, Event::IsCancelable::No), document.get());
+        if (!document || document->settings().unloadEventEnabled())
+            window->dispatchEvent(Event::create(eventNames.unloadEvent, Event::CanBubble::No, Event::IsCancelable::No), document.get());
 
         window->enableSuddenTermination();
     }
@@ -451,9 +451,11 @@ void LocalDOMWindow::setCanShowModalDialogOverride(bool allow)
 LocalDOMWindow::LocalDOMWindow(Document& document)
     : DOMWindow(GlobalWindowIdentifier { Process::identifier(), WindowIdentifier::generate() }, DOMWindowType::Local)
     , ContextDestructionObserver(&document)
+    , m_customElementRegistry(CustomElementRegistry::create(document, *this))
 {
     ASSERT(frame());
     addLanguageChangeObserver(this, &languagesChangedCallback);
+    document.setCustomElementRegistry(m_customElementRegistry.copyRef());
 }
 
 ScriptExecutionContext* LocalDOMWindow::scriptExecutionContext() const
@@ -486,7 +488,8 @@ void LocalDOMWindow::didSecureTransitionTo(Document& document)
     m_crypto = nullptr;
     m_navigator = nullptr;
     m_performance = nullptr;
-    m_customElementRegistry = nullptr;
+    m_customElementRegistry = CustomElementRegistry::create(document, *this);
+    document.setCustomElementRegistry(m_customElementRegistry.copyRef());
 }
 
 void LocalDOMWindow::prewarmLocalStorageIfNecessary()
@@ -666,22 +669,6 @@ void LocalDOMWindow::resumeFromBackForwardCache()
     m_suspendedForDocumentSuspension = false;
 }
 
-CustomElementRegistry& LocalDOMWindow::ensureCustomElementRegistry()
-{
-    if (!m_customElementRegistry) {
-        m_customElementRegistry = CustomElementRegistry::create(protect(*scriptExecutionContext()), *this);
-        ScriptDisallowedScope::InMainThread scriptDisallowedScope;
-        for (Ref shadowRoot : document()->inDocumentShadowRoots()) {
-            if (shadowRoot->mode() == ShadowRootMode::UserAgent || shadowRoot->hasScopedCustomElementRegistry())
-                continue;
-            const_cast<ShadowRoot&>(shadowRoot.get()).setCustomElementRegistry(*m_customElementRegistry);
-        }
-        protect(document())->setCustomElementRegistry(*m_customElementRegistry);
-    }
-    ASSERT(!m_customElementRegistry->isScoped());
-    ASSERT(m_customElementRegistry->scriptExecutionContext() == document());
-    return *m_customElementRegistry;
-}
 
 static ExceptionOr<SelectorQuery&> selectorQueryInFrame(LocalFrame* frame, const String& selectors)
 {
@@ -750,7 +737,7 @@ ExceptionOr<Ref<DOMRect>> LocalDOMWindow::convertRectToMainFrameCoordinates(cons
     // and it is CSS pixels that have not had zoom taken into account.
     FloatRect contentsRect(rect.x, rect.y, rect.width, rect.height);
     Ref frame = view->frame();
-    contentsRect.scale(frame->pageZoomFactor() * frame->frameScaleFactor());
+    contentsRect.scale(frame->effectiveZoomFactor() * frame->frameScaleFactor());
     return DOMRect::create(view->contentsToMainFrameView(enclosingIntRect(contentsRect)));
 }
 
@@ -1883,9 +1870,8 @@ double LocalDOMWindow::devicePixelRatio() const
         return 0.0;
 
     // Page zoom applies to all frames synchronously, so include it in devicePixelRatio
-    // for both main frame and iframes. frameScaleFactor() doesn't include page zoom
-    // since page zoom is applied globally for rendering.
-    auto frameScaleRatio = frame->frameScaleFactor() * frame->pageZoomFactor();
+    // for both main frame and iframes, along with the owner's CSS zoom for an iframe.
+    auto frameScaleRatio = frame->frameScaleFactor() * frame->effectiveZoomFactor();
     return page->deviceScaleFactor() * frameScaleRatio;
 }
 

@@ -329,9 +329,9 @@ static RefPtr<ImageBuffer> allocateImageBufferInternal(const FloatSize& logicalS
     return imageBuffer;
 }
 
-NODELETE static void adjustImageBufferRenderingMode(const RemoteSharedResourceCache& sharedResourceCache, RenderingPurpose purpose, RenderingMode& renderingMode)
+NODELETE static void adjustImageBufferRenderingMode(const RemoteSharedResourceCache& sharedResourceCache, const SharedPreferencesForWebProcess& preferences, RenderingPurpose purpose, RenderingMode& renderingMode)
 {
-    if (renderingMode == RenderingMode::Accelerated && sharedResourceCache.reachedAcceleratedImageBufferLimit(purpose))
+    if (renderingMode == RenderingMode::Accelerated && sharedResourceCache.reachedAcceleratedImageBufferLimit(purpose, preferences.acceleratedImageBufferLimit))
         renderingMode = RenderingMode::Unaccelerated;
 }
 
@@ -379,7 +379,7 @@ RefPtr<ImageBuffer> RemoteRenderingBackend::allocateImageBuffer(const FloatSize&
         return nullptr;
     }
 
-    adjustImageBufferRenderingMode(m_sharedResourceCache, purpose, renderingMode);
+    adjustImageBufferRenderingMode(m_sharedResourceCache, m_sharedPreferencesForWebProcess, purpose, renderingMode);
 
     RefPtr<ImageBuffer> imageBuffer;
 
@@ -428,6 +428,28 @@ void RemoteRenderingBackend::releaseImageBuffer(RenderingResourceIdentifier iden
     assertIsCurrent(workQueue());
     bool success = m_remoteImageBuffers.take(identifier).get();
     MESSAGE_CHECK(success, "Missing ImageBuffer");
+}
+
+void RemoteRenderingBackend::sinkImageBufferIntoNativeImage(RenderingResourceIdentifier identifier, RenderingResourceIdentifier imageIdentifier)
+{
+    assertIsCurrent(workQueue());
+    // Like releaseImageBuffer(), the buffer is gone after this. The web process does not release it again.
+    RefPtr remoteImageBuffer = m_remoteImageBuffers.take(identifier).get(); // NOLINT
+    MESSAGE_CHECK(remoteImageBuffer, "Missing ImageBuffer");
+    Ref imageBuffer = RemoteImageBuffer::sinkIntoImageBuffer(remoteImageBuffer.releaseNonNull());
+    MESSAGE_CHECK(imageBuffer->hasOneRef(), "ImageBuffer in use");
+    RefPtr image = ImageBuffer::sinkIntoNativeImage(WTF::move(imageBuffer));
+    // The buffer may have failed to allocate.
+    if (!image)
+        image = createPlaceholderNativeImage();
+    MESSAGE_CHECK(image, "NativeImage could not be created");
+    bool success = m_remoteResourceCache.cacheNativeImage(imageIdentifier, image.releaseNonNull());
+    MESSAGE_CHECK(success, "NativeImage already exists");
+}
+
+RefPtr<NativeImage> RemoteRenderingBackend::createPlaceholderNativeImage()
+{
+    return ImageBuffer::sinkIntoNativeImage(ImageBuffer::create({ 1, 1 }, RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, ColorSpace::SRGB(), PixelFormat::BGRA8));
 }
 
 void RemoteRenderingBackend::createImageBufferSet(ImageBufferSetIdentifier identifier, RemoteGraphicsContextIdentifier contextIdentifier)
@@ -836,7 +858,7 @@ bool RemoteRenderingBackend::shouldUseLockdownFontParser() const
 
 void RemoteRenderingBackend::getImageBufferResourceLimitsForTesting(CompletionHandler<void(WebCore::ImageBufferResourceLimits)>&& callback)
 {
-    callback(m_sharedResourceCache->getResourceLimitsForTesting());
+    callback(m_sharedResourceCache->getResourceLimitsForTesting(m_sharedPreferencesForWebProcess.acceleratedImageBufferLimit));
 }
 
 } // namespace WebKit

@@ -90,10 +90,6 @@
 #include <wtf/WorkQueue.h>
 #include <wtf/threads/BinarySemaphore.h>
 
-#if ENABLE(WEBDRIVER_BIDI)
-#include "AutomationInstrumentation.h"
-#endif
-
 namespace WebCore {
 using namespace Inspector;
 
@@ -119,6 +115,7 @@ WorkerGlobalScope::WorkerGlobalScope(WorkerThreadType type, const WorkerParamete
     , m_ownerURL(params.ownerURL)
     , m_inspectorIdentifier(params.inspectorIdentifier)
     , m_userAgent(params.userAgent)
+    , m_navigatorPlatform(params.navigatorPlatform)
     , m_isOnline(params.isOnline)
     , m_shouldBypassMainWorldContentSecurityPolicy(params.shouldBypassMainWorldContentSecurityPolicy)
     , m_isSecureContext(params.isSecureContext == IsSecureContext::Yes)
@@ -359,7 +356,7 @@ void WorkerGlobalScope::close()
 WorkerNavigator& WorkerGlobalScope::navigator()
 {
     if (!m_navigator)
-        lazyInitialize(m_navigator, WorkerNavigator::create(*this, m_userAgent, m_isOnline));
+        lazyInitialize(m_navigator, WorkerNavigator::create(*this, m_userAgent, m_navigatorPlatform, m_isOnline));
     return *m_navigator;
 }
 
@@ -507,9 +504,6 @@ void WorkerGlobalScope::addConsoleMessage(std::unique_ptr<Inspector::ConsoleMess
     if (settingsValues().logsPageMessagesToSystemConsoleEnabled && sessionID && !sessionID->isEphemeral()) [[unlikely]]
         FrameConsoleClient::logMessageToSystemConsole(*message);
 
-#if ENABLE(WEBDRIVER_BIDI)
-    AutomationInstrumentation::addMessageToConsole(message);
-#endif
     InspectorInstrumentation::addMessageToConsole(*this, WTF::move(message));
 }
 
@@ -531,9 +525,6 @@ void WorkerGlobalScope::addMessage(MessageSource source, MessageLevel level, con
     else
         message = makeUnique<Inspector::ConsoleMessage>(source, MessageType::Log, level, messageText, sourceURL, lineNumber, columnNumber, state, requestIdentifier);
 
-#if ENABLE(WEBDRIVER_BIDI)
-    AutomationInstrumentation::addMessageToConsole(message);
-#endif
     InspectorInstrumentation::addMessageToConsole(*this, WTF::move(message));
 }
 

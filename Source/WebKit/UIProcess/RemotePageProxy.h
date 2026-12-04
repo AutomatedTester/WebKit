@@ -126,8 +126,12 @@ public:
 
     bool hasNetworkRequestsInProgress() const { return m_hasNetworkRequestsInProgress; }
     bool canShortCircuitHorizontalWheelEvents() const { return m_canShortCircuitHorizontalWheelEvents; }
+#if ENABLE(MODEL_PROCESS)
+    bool hasModelElement() const { return m_hasModelElement; }
+#endif
 
     void disconnect(ShouldSendCloseMessage = ShouldSendCloseMessage::Yes);
+    bool isDisconnected() const { return m_disconnected; }
 
 #if ENABLE(DEVICE_ORIENTATION)
     void clearDeviceOrientationAndMotionPermissions();
@@ -151,6 +155,9 @@ private:
 
     void setNetworkRequestsInProgress(bool);
     void setCanShortCircuitHorizontalWheelEvents(bool);
+#if ENABLE(MODEL_PROCESS)
+    void setHasModelElement(bool hasModelElement) { m_hasModelElement = hasModelElement; }
+#endif
 
     const WebCore::PageIdentifier m_webPageID;
     const Ref<WebProcessProxy> m_process;
@@ -183,9 +190,10 @@ private:
 #endif
     bool m_hasNetworkRequestsInProgress { false };
     bool m_canShortCircuitHorizontalWheelEvents { true };
-#if ASSERT_ENABLED
-    bool m_disconnected { false };
+#if ENABLE(MODEL_PROCESS)
+    bool m_hasModelElement { false };
 #endif
+    bool m_disconnected { false };
 #if HAVE(VISIBILITY_PROPAGATION_VIEW)
     LayerHostingContextID m_contextIDForVisibilityPropagationInWebProcess { 0 };
 #endif

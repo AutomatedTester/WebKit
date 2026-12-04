@@ -379,11 +379,27 @@ public:
     MutatorState mutatorState() const { return m_mutatorState; }
     std::optional<CollectionScope> collectionScope() const { return m_collectionScope; }
     bool needCollectionEpilogue() const { return m_worldState.load() & needCollectionEpilogueBit; }
+    // Whether this heap's world is stopped: its mutator, unless it is the conductor, and the compiler threads. Only
+    // this heap's: while the conductor stops or resumes the heaps, others may still run. "WithWorldStopped" in this
+    // class's asserts means this heap's world.
     bool worldIsStopped() const { return m_worldIsStopped; }
 #if ASSERT_ENABLED
-    JS_EXPORT_PRIVATE void assertIsMutatorOrMutatorIsStopped() const;
+    // Asserts that the current thread has access to the heap and that the world is running. While the world is stopped,
+    // the thread with access can act only as the conductor, not the access holder.
+    // Note that this acquires the capability shared, so it does not establish that the current thread is the only one
+    // with access; code that relies on that should call assertIsExclusiveAccessHolder() instead.
+    JS_EXPORT_PRIVATE void assertIsAccessHolder() const WTF_ASSERTS_ACQUIRED_SHARED_CAPABILITY(m_accessHolderRole);
+    // Like assertIsAccessHolder(), but also asserts that no other thread has access to the heap.
+    // Note that this acquires the capability exclusively, so code that calls this relies on being the only thread
+    // with access.
+    JS_EXPORT_PRIVATE void assertIsExclusiveAccessHolder() const WTF_ASSERTS_ACQUIRED_CAPABILITY(m_accessHolderRole);
+    JS_EXPORT_PRIVATE void assertIsExclusiveAccessHolderOrConductorWithWorldStopped() const;
+    // For asserts that thread-safety analysis cannot express.
+    inline bool currentThreadIsConductor() const;
 #else
-    ALWAYS_INLINE void assertIsMutatorOrMutatorIsStopped() const { }
+    ALWAYS_INLINE void assertIsAccessHolder() const WTF_ASSERTS_ACQUIRED_SHARED_CAPABILITY(m_accessHolderRole) { }
+    ALWAYS_INLINE void assertIsExclusiveAccessHolder() const WTF_ASSERTS_ACQUIRED_CAPABILITY(m_accessHolderRole) { }
+    ALWAYS_INLINE void assertIsExclusiveAccessHolderOrConductorWithWorldStopped() const { }
 #endif
 
     // We're always busy on the collection threads. On the main thread, this returns true if we're
@@ -523,8 +539,11 @@ public:
 
     unsigned weakBlockCount() const { return m_weakBlockCount; }
 
-    // Guards changes to each WeakSet's m_blocks, so that WeakSet::finalizeDeadHandles() can walk a
-    // WeakSet off the mutator. Never hold it across a finalizer, since clear() may take it.
+    // Lets WeakSet::finalizeDeadHandles() and Weak::clearConcurrently() run off the mutator. A
+    // sweep running finalizeDeadHandles() off the mutator must finish before the next collection
+    // reaps. clearConcurrently() must run on a GC aware thread, one that stop-the-world pauses
+    // halt, so it never runs while the world is stopped, which is when marking and reaping walk the
+    // weak blocks. Never hold it across a finalizer, since clearing a handle may take it.
     Lock& weakBlockLock() WTF_RETURNS_LOCK(m_weakBlockLock) { return m_weakBlockLock; }
 
 #if ENABLE(RESOURCE_USAGE)
@@ -688,11 +707,10 @@ private:
     void noteAccessAcquired();
     void noteAccessReleased() WTF_REQUIRES_SHARED_CAPABILITY(m_accessHolderRole);
 #if ASSERT_ENABLED
-    JS_EXPORT_PRIVATE void assertIsAccessHolder() const WTF_ASSERTS_ACQUIRED_SHARED_CAPABILITY(m_accessHolderRole);
     // For asserts that accept either of two roles, which thread-safety analysis cannot express.
     bool currentThreadIsAccessHolder() const;
-#else
-    ALWAYS_INLINE void assertIsAccessHolder() const WTF_ASSERTS_ACQUIRED_SHARED_CAPABILITY(m_accessHolderRole) { }
+    // Whether the current thread acquired access, whether or not the world is currently stopped.
+    bool currentThreadAcquiredAccess() const;
 #endif
 
     bool handleNeedCollectionEpilogue(unsigned) WTF_REQUIRES_SHARED_CAPABILITY(m_accessHolderRole);
@@ -752,11 +770,14 @@ private:
     void runCollectionEpilogue() WTF_REQUIRES_SHARED_CAPABILITY(m_accessHolderRole);
     void sweepEagerlyInEpilogue() WTF_REQUIRES_SHARED_CAPABILITY(m_accessHolderRole);
     
-    void addDetachedWeakBlock(WeakBlock*);
-    void releaseDetachedWeakBlock(WeakBlock*);
-    void returnWeakBlockToPool(WeakBlock*);
-    WeakBlock* takeWeakBlockFromPool();
-    void destroyAllPooledWeakBlocks();
+    void addDetachedWeakBlock(Locker<Lock>&, WeakBlock*) WTF_REQUIRES_LOCK(m_weakBlockLock);
+    void releaseDetachedWeakBlock(Locker<Lock>&, WeakBlock*, IsConcurrent) WTF_REQUIRES_LOCK(m_weakBlockLock);
+    void returnWeakBlockToPool(Locker<Lock>&, WeakBlock*, IsConcurrent) WTF_REQUIRES_LOCK(m_weakBlockLock);
+    void addWeakBlockToPool(Locker<Lock>&, WeakBlock*) WTF_REQUIRES_LOCK(m_weakBlockLock);
+    WeakBlock* takeWeakBlockFromPool() WTF_REQUIRES_LOCK(m_weakBlockLock);
+    void trimWeakBlockPool() WTF_REQUIRES_LOCK(m_weakBlockLock);
+    void trimPooledWeakBlocksAfterMarking() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
+    void destroyAllPooledWeakBlocks() WTF_REQUIRES_LOCK(m_weakBlockLock);
     unsigned maxPooledWeakBlocks();
 
     inline void incrementDeferralDepth();
@@ -874,9 +895,9 @@ private:
 #endif
 
     Lock m_weakBlockLock;
-    DoublyLinkedList<WeakBlock> m_detachedWeakBlocks;
-    DoublyLinkedList<WeakBlock> m_pooledWeakBlocks;
-    unsigned m_pooledWeakBlockCount { 0 };
+    DoublyLinkedList<WeakBlock> m_detachedWeakBlocks WTF_GUARDED_BY_LOCK(m_weakBlockLock);
+    DoublyLinkedList<WeakBlock> m_pooledWeakBlocks WTF_GUARDED_BY_LOCK(m_weakBlockLock);
+    unsigned m_pooledWeakBlockCount WTF_GUARDED_BY_LOCK(m_weakBlockLock) { 0 };
     unsigned m_weakBlockCount { 0 };
 
 #if ASSERT_ENABLED
@@ -939,10 +960,12 @@ private:
     static constexpr unsigned needCollectionEpilogueBit = 1u << 3u;
     static constexpr unsigned mutatorWaitingBit = 1u << 4u; // Allows the mutator to use this as a condition variable.
     Atomic<unsigned> m_worldState;
-    [[no_unique_address]] HeapAccessHolderRole m_accessHolderRole;
+    NO_UNIQUE_ADDRESS HeapAccessHolderRole m_accessHolderRole;
 #if ASSERT_ENABLED
     // For assertIsAccessHolder(): the thread that acquired access, or 0.
     Atomic<uint32_t> m_accessHolderThreadUID { 0 };
+    // For assertIsExclusiveAccessHolder(): how many threads have access.
+    Atomic<unsigned> m_accessHolderCount { 0 };
 #endif
     bool m_worldIsStopped { false };
 

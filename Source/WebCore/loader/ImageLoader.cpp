@@ -25,6 +25,7 @@
 #include "ArchiveResource.h"
 #include "BitmapImage.h"
 #include "CachedImage.h"
+#include "CachedResourceLoader.h"
 #include "CachedResourceRequest.h"
 #include "Chrome.h"
 #include "ChromeClient.h"
@@ -60,6 +61,8 @@
 #include "Page.h"
 #include "RenderImage.h"
 #include "RenderSVGImage.h"
+#include "SVGElementTypeHelpers.h"
+#include "SVGImageElement.h"
 #include <JavaScriptCore/HeapCellInlines.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/Scope.h>
@@ -199,6 +202,8 @@ void ImageLoader::clearImageWithoutConsideringPendingLoadEvent()
         }
         m_imageComplete = true;
         oldImage->removeClient(*this);
+        if (RefPtr imageElement = dynamicDowncast<HTMLImageElement>(element()))
+            imageElement->clearImageAnimationTimeline();
     }
 
     if (CheckedPtr imageResource = renderImageResource())
@@ -262,7 +267,8 @@ void ImageLoader::updateFromElement(RelevantMutation relevantMutation)
         options.fetchPriority = imageElement->fetchPriority();
         if (imageElement->usesSrcsetOrPicture())
             options.initiator = Initiator::Imageset;
-    }
+    } else if (RefPtr svgImageElement = dynamicDowncast<SVGImageElement>(element))
+        options.referrerPolicy = svgImageElement->referrerPolicy();
 
     auto crossOriginAttribute = element->attributeWithoutSynchronization(HTMLNames::crossoriginAttr);
 
@@ -381,6 +387,10 @@ void ImageLoader::didUpdateCachedImage(RelevantMutation relevantMutation, RefPtr
         }
 
         m_image = newImage;
+        if (newImage != oldImage) {
+            if (RefPtr imageElement = dynamicDowncast<HTMLImageElement>(element()))
+                imageElement->clearImageAnimationTimeline();
+        }
         m_hasPendingBeforeLoadEvent = !document->isImageDocument() && newImage;
         m_hasPendingLoadEvent = newImage;
         m_imageComplete = !newImage;
@@ -786,6 +796,11 @@ void ImageLoader::resetLazyImageLoading(Document& document)
     if (isDeferred())
         LazyLoadElementObserver::unobserveIfLazyLoadOnly(protect(element()), document);
     m_lazyImageLoadState = LazyImageLoadState::None;
+}
+
+void ImageLoader::scheduleRenderingUpdateForImage(CachedImage& cachedImage)
+{
+    protect(protect(element().document())->cachedResourceLoader())->scheduleRenderingUpdateForImage(cachedImage);
 }
 
 VisibleInViewportState ImageLoader::imageVisibleInViewport(const Document& document) const

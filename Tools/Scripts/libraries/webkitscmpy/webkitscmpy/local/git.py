@@ -452,6 +452,7 @@ class Git(Scm):
         'webkitscmpy.cc-radar': ['true', 'false'],
         'webkitscmpy.set-upstream-on-push': ['false', 'true'],
         'webkitscmpy.update-title': ['true', 'false'],
+        'webkitscmpy.title-style': ['top-commit', 'common-prefix'],
     }
     CONFIG_LOCATIONS = ['global', 'repository', 'project']
     MERGE_BASE_SHARD_SIZE = 512  # Windows has a maximum of ~32K characters in a single command
@@ -1069,11 +1070,16 @@ class Git(Scm):
         hash = match.group('hash')
 
         branch_point = None
-        # A commit is often on multiple branches, the canonical branch is the one with the highest priority
-        if self._is_on_default_branch(hash):
-            branch = default_branch
-        if branch != default_branch:
-            branch = self.prioritize_branches(self.branches_for(hash), self.branch)
+        # Avoid merge-base and branch listing for commits on the default or production branches which are already in our cache
+        cached_commit = Commit._parse_identifier(self.cache.to_identifier(hash=hash, populate=False)) if self.cache else None
+        if self.cache and cached_commit and cached_commit[2] and self.cache.is_cacheable(cached_commit[2]):
+            branch_point, identifier, branch = cached_commit
+        else:
+            # A commit is often on multiple branches, the canonical branch is the one with the highest priority
+            if self._is_on_default_branch(hash):
+                branch = default_branch
+            if branch != default_branch:
+                branch = self.prioritize_branches(self.branches_for(hash), self.branch)
 
         if not identifier and include_identifier and branch:
             cached_identifier = self.cache.to_identifier(hash=hash, branch=branch) if self.cache else None
@@ -1400,23 +1406,17 @@ class Git(Scm):
                         candidate_remotes.append(candidate)
 
             for remote_name in candidate_remotes:
-                rc = run(
-                    [self.executable(), 'checkout'] + ['-B', branch, 'remotes/{}/{}'.format(remote_name, branch)],
-                    cwd=self.root_path, capture_output=True,
-                ).returncode
-                if not rc:
-                    return self.commit()
-                if rc == 128:
-                    command = [self.executable(), 'fetch', remote_name]
-                    if prune is None:
-                        if self.config()['webkitscmpy.auto-prune'] == 'true':
-                            command.append('--prune')
-                        elif name in self.source_remotes() and self.config()['webkitscmpy.auto-prune'] == 'only-source':
-                            command.append('--prune')
-                    log.info(f'Fetching {remote_name}...')
-                    run(command, cwd=self.root_path, capture_output=True)
+                command = [self.executable(), 'fetch', remote_name]
+                if prune is None:
+                    if self.config()['webkitscmpy.auto-prune'] == 'true':
+                        command.append('--prune')
+                    elif name in self.source_remotes() and self.config()['webkitscmpy.auto-prune'] == 'only-source':
+                        command.append('--prune')
+                log.info(f'Fetching {remote_name}...')
+                if run(command, cwd=self.root_path, capture_output=True).returncode:
+                    log.warning(f'Failed to fetch {remote_name}, local {remote_name}/{branch} may be stale')
                 if not run(
-                    [self.executable(), 'checkout'] + ['-B', branch, '{}/{}'.format(remote_name, branch)] + log_arg,
+                    [self.executable(), 'checkout'] + ['-B', branch, 'remotes/{}/{}'.format(remote_name, branch)] + log_arg,
                     cwd=self.root_path,
                 ).returncode:
                     return self.commit()

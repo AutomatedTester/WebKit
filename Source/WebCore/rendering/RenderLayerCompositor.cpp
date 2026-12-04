@@ -69,6 +69,7 @@
 #include "RenderLayerInlines.h"
 #include "RenderLayerScrollableArea.h"
 #include "RenderObjectInlines.h"
+#include "RenderTextControlSingleLine.h"
 #include "RenderVideo.h"
 #include "RenderView.h"
 #include "RenderViewTransitionCapture.h"
@@ -553,12 +554,17 @@ static inline bool layersLogEnabled()
 
 static constexpr Seconds conservativeCompositingPolicyHysteresisDuration { 2_s };
 
+static constexpr double willChangeBudgetViewportAreaMultiplier = 8;
+static constexpr Seconds initialWillChangeBudgetBackoff { 2_s };
+static constexpr Seconds maximumWillChangeBudgetBackoff { 32_s };
+
 RenderLayerCompositor::RenderLayerCompositor(RenderView& renderView)
     : m_renderView(renderView)
     , m_updateCompositingLayersTimer(*this, &RenderLayerCompositor::updateCompositingLayersTimerFired)
     , m_updateRenderingTimer(*this, &RenderLayerCompositor::scheduleRenderingUpdate)
     , m_compositingPolicy { CompositingPolicy::Normal }
     , m_compositingPolicyHysteresis([](PAL::HysteresisState) { }, conservativeCompositingPolicyHysteresisDuration)
+    , m_willChangeBudgetBackoffDuration(initialWillChangeBudgetBackoff)
 {
 #if PLATFORM(IOS_FAMILY)
     if (m_renderView.frameView().platformWidget())
@@ -778,6 +784,15 @@ bool RenderLayerCompositor::backdropRootIsOpaque(const GraphicsLayer* layer) con
 
     return !viewHasTransparentBackground();
 }
+
+#if ENABLE(THREADED_ANIMATIONS)
+std::optional<MonotonicTime> RenderLayerCompositor::renderingUpdateTimestamp() const
+{
+    if (auto timestamp = page().lastRenderingUpdateTimestamp())
+        return timestamp;
+    return std::nullopt;
+}
+#endif
 
 void RenderLayerCompositor::notifyFlushRequired(const GraphicsLayer*)
 {
@@ -1141,7 +1156,17 @@ bool RenderLayerCompositor::updateCompositingLayers(CompositingUpdateType update
         BackingSharingState backingSharingState;
         LayerOverlapMap overlapMap(rootLayer);
 
+        beginWillChangeAreaEstimate();
         computeCompositingRequirements(nullptr, rootLayer, overlapMap, compositingState, backingSharingState);
+
+        if (willChangeAreaEstimateExceedsBudget()) {
+            rootLayer->setDescendantsNeedCompositingRequirementsTraversal();
+
+            CompositingState overBudgetCompositingState(updateRoot);
+            BackingSharingState overBudgetBackingSharingState;
+            LayerOverlapMap overBudgetOverlapMap(rootLayer);
+            computeCompositingRequirements(nullptr, rootLayer, overBudgetOverlapMap, overBudgetCompositingState, overBudgetBackingSharingState);
+        }
     }
 
     LOG(Compositing, "\nRenderLayerCompositor::updateCompositingLayers - mid");
@@ -1207,7 +1232,7 @@ bool RenderLayerCompositor::updateCompositingLayers(CompositingUpdateType update
     }
 #endif
 
-    InspectorInstrumentation::layerTreeDidChange(protect(page()).ptr());
+    InspectorInstrumentation::layerTreeDidChange(protect(m_renderView.frame()));
 
     if (m_renderView.needsRepaintHackAfterCompositingLayerUpdateForDebugOverlaysOnly()) {
         m_renderView.repaintRootContents();
@@ -1531,6 +1556,9 @@ void RenderLayerCompositor::computeCompositingRequirements(RenderLayer* ancestor
 
     ASSERT(willBeComposited == needsToBeComposited(layer, queryData));
 
+    if (willBeComposited)
+        addToWillChangeAreaEstimate(overlapMap, layer);
+
     // Create or destroy backing here. However, we can't update geometry because layers above us may become composited
     // during post-order traversal (e.g. for clipping).
     bool needsCompositingStatusUpdate = false;
@@ -1632,6 +1660,7 @@ void RenderLayerCompositor::traverseUnchangedSubtree(RenderLayer* ancestorLayer,
         LOG_WITH_STREAM(CompositingOverlap, stream << "unchangedSubtree: layer " << &layer << " will composite, pushed container " << overlapMap);
 
         computeExtent(overlapMap, layer, layerExtent);
+        addToWillChangeAreaEstimate(overlapMap, layer);
         currentState.ancestorHasTransformAnimation |= layerExtent.hasTransformAnimation;
         // Too hard to compute animated bounds if both us and some ancestor is animating transform.
         layerExtent.animationCausesExtentUncertainty |= layerExtent.hasTransformAnimation && compositingState.ancestorHasTransformAnimation;
@@ -2083,7 +2112,7 @@ void RenderLayerCompositor::layerBecameNonComposited(const RenderLayer& layer)
 {
     // Inform the inspector that the given RenderLayer was destroyed.
     // FIXME: "destroyed" is a misnomer.
-    InspectorInstrumentation::renderLayerDestroyed(protect(page()).ptr(), layer);
+    InspectorInstrumentation::renderLayerDestroyed(protect(m_renderView.frame()), layer);
 
     if (&layer != m_renderView.layer()) {
         ASSERT(m_contentLayersCount > 0);
@@ -3328,6 +3357,8 @@ bool RenderLayerCompositor::requiresCompositingLayer(const RenderLayer& layer, R
         || requiresCompositingForVideo(renderer)
         || requiresCompositingForModel(renderer)
         || requiresCompositingForSpatialPortal(renderer)
+        || requiresCompositingForSpatialPortalHosting(*renderer.layer())
+        || requiresCompositingForScreenCaptureProtection(renderer)
         || requiresCompositingForFrame(renderer, queryData)
         || requiresCompositingForPlugin(renderer, queryData)
         || requiresCompositingForOverflowScrolling(*renderer.layer(), queryData)
@@ -3415,6 +3446,8 @@ bool RenderLayerCompositor::requiresOwnBackingStore(const RenderLayer& layer, co
         || requiresCompositingForVideo(renderer)
         || requiresCompositingForModel(renderer)
         || requiresCompositingForSpatialPortal(renderer)
+        || requiresCompositingForSpatialPortalHosting(layer)
+        || requiresCompositingForScreenCaptureProtection(renderer)
         || requiresCompositingForFrame(renderer, queryData)
         || requiresCompositingForPlugin(renderer, queryData)
         || requiresCompositingForOverflowScrolling(layer, queryData)
@@ -3472,6 +3505,8 @@ OptionSet<CompositingReason> RenderLayerCompositor::reasonsForCompositing(const 
         reasons.add(CompositingReason::Model);
     else if (requiresCompositingForSpatialPortal(renderer))
         reasons.add(CompositingReason::SpatialPortal);
+    else if (requiresCompositingForScreenCaptureProtection(renderer))
+        reasons.add(CompositingReason::ScreenCaptureProtection);
     else if (requiresCompositingForPlugin(renderer, queryData))
         reasons.add(CompositingReason::Plugin);
     else if (requiresCompositingForFrame(renderer, queryData))
@@ -3497,6 +3532,9 @@ OptionSet<CompositingReason> RenderLayerCompositor::reasonsForCompositing(const 
 
     if (requiresCompositingForAnchorPositioning(*renderer.layer()))
         reasons.add(CompositingReason::AnchorPositioning);
+
+    if (requiresCompositingForSpatialPortalHosting(*renderer.layer()))
+        reasons.add(CompositingReason::SpatialPortalHosting);
 
     switch (renderer.layer()->indirectCompositingReason()) {
     case IndirectCompositingReason::None:
@@ -3595,8 +3633,10 @@ static ASCIILiteral compositingReasonToString(CompositingReason reason)
     case CompositingReason::Root: return "root"_s;
     case CompositingReason::Model: return "model"_s;
     case CompositingReason::SpatialPortal: return "spatial-portal"_s;
+    case CompositingReason::SpatialPortalHosting: return "spatial-portal-hosting"_s;
     case CompositingReason::BackdropRoot: return "backdrop root"_s;
     case CompositingReason::AnchorPositioning: return "anchor positioning"_s;
+    case CompositingReason::ScreenCaptureProtection: return "screen capture protection"_s;
     }
     return ""_s;
 }
@@ -4024,6 +4064,9 @@ bool RenderLayerCompositor::requiresCompositingForWillChange(RenderLayerModelObj
     if (!renderer.style().willChange().canTriggerCompositing())
         return false;
 
+    if (m_ignoresWillChangeOverBudget)
+        return false;
+
 #if ENABLE(FULLSCREEN_API)
     // FIXME: does this require layout?
     if (renderer.layer() && isDescendantOfFullScreenLayer(*renderer.layer()) == FullScreenDescendant::No)
@@ -4042,6 +4085,66 @@ bool RenderLayerCompositor::requiresCompositingForWillChange(RenderLayerModelObj
     return renderer.style().willChange().canTriggerCompositingOnInline();
 }
 
+// Will-change is only a hint, so stop honoring it when pages use it for far more area than they can display.
+void RenderLayerCompositor::beginWillChangeAreaEstimate()
+{
+    m_willChangeAreaEstimate = std::nullopt;
+
+    if (m_ignoresWillChangeOverBudget) {
+        if (MonotonicTime::now() < m_willChangeBudgetBackoffEndTime)
+            return;
+        m_ignoresWillChangeOverBudget = false;
+        rootRenderLayer().setDescendantsNeedCompositingRequirementsTraversal();
+    }
+
+    Ref frameView = m_renderView.frameView();
+    FloatRect visibleRect = frameView->visibleContentRect();
+#if PLATFORM(IOS_FAMILY)
+    FloatRect coverageRect = frameView->exposedContentRect().raw();
+#else
+    FloatRect coverageRect = visibleRect;
+#endif
+    // Tiled layers only retain tiles near the visible area.
+    if (auto* backing = rootRenderLayer().backing()) {
+        if (CheckedPtr tiledBacking = backing->tiledBacking())
+            coverageRect.unite(tiledBacking->coverageRect());
+    }
+
+    m_willChangeAreaEstimate = WillChangeAreaEstimate { visibleRect.area() * willChangeBudgetViewportAreaMultiplier, coverageRect };
+}
+
+void RenderLayerCompositor::addToWillChangeAreaEstimate(const LayerOverlapMap& overlapMap, const RenderLayer& layer)
+{
+    if (!m_willChangeAreaEstimate)
+        return;
+
+    if (!requiresCompositingForWillChange(rendererForCompositingTests(layer)))
+        return;
+
+    // Not the OverlapExtent bounds, which inflate fixed and sticky layers to cover every scroll position.
+    auto bounds = overlapMap.geometryMap().absoluteRect(layer.overlapBounds());
+    m_willChangeAreaEstimate->area += intersection(bounds, m_willChangeAreaEstimate->coverageRect).area();
+}
+
+bool RenderLayerCompositor::willChangeAreaEstimateExceedsBudget()
+{
+    auto estimate = std::exchange(m_willChangeAreaEstimate, std::nullopt);
+    if (!estimate)
+        return false;
+
+    if (estimate->area <= estimate->budget) {
+        if (estimate->area < estimate->budget / 2)
+            m_willChangeBudgetBackoffDuration = initialWillChangeBudgetBackoff;
+        return false;
+    }
+
+    RELEASE_LOG(Compositing, "RenderLayerCompositor %p will-change area %.0f exceeds budget %.0f, ignoring will-change for %.0fs", this, estimate->area, estimate->budget, m_willChangeBudgetBackoffDuration.seconds());
+    m_ignoresWillChangeOverBudget = true;
+    m_willChangeBudgetBackoffEndTime = MonotonicTime::now() + m_willChangeBudgetBackoffDuration;
+    m_willChangeBudgetBackoffDuration = std::min(m_willChangeBudgetBackoffDuration * 2, maximumWillChangeBudgetBackoff);
+    return true;
+}
+
 bool RenderLayerCompositor::requiresCompositingForModel(RenderLayerModelObject& renderer) const
 {
 #if ENABLE(MODEL_ELEMENT)
@@ -4054,12 +4157,32 @@ bool RenderLayerCompositor::requiresCompositingForModel(RenderLayerModelObject& 
     return false;
 }
 
+bool RenderLayerCompositor::requiresCompositingForScreenCaptureProtection(RenderLayerModelObject& renderer) const
+{
+    CheckedPtr innerBlock = dynamicDowncast<RenderTextControlInnerBlock>(renderer);
+    return innerBlock && innerBlock->requiresLayerForScreenCaptureProtection();
+}
+
 bool RenderLayerCompositor::requiresCompositingForSpatialPortal(RenderLayerModelObject& renderer) const
 {
 #if ENABLE(SPATIAL_PORTAL)
     return isSpatialPortal(renderer);
 #else
     UNUSED_PARAM(renderer);
+    return false;
+#endif
+}
+
+bool RenderLayerCompositor::requiresCompositingForSpatialPortalHosting(const RenderLayer& layer) const
+{
+#if ENABLE(SPATIAL_PORTAL)
+    if (!layer.preserves3D())
+        return false;
+
+    CheckedPtr parent = layer.parent();
+    return parent && isSpatialPortal(parent->renderer()) && layer.ancestorLayerIsDOMParent(parent.get());
+#else
+    UNUSED_PARAM(layer);
     return false;
 #endif
 }
@@ -4357,8 +4480,7 @@ bool RenderLayerCompositor::fixedLayerIntersectsViewport(const RenderLayer& laye
     LayoutRect layerBounds = layer.calculateLayerBounds(&layer, LayoutSize(), { RenderLayer::UseLocalClipRectIfPossible, RenderLayer::IncludeFilterOutsets, RenderLayer::UseFragmentBoxesExcludingCompositing,
         RenderLayer::ExcludeHiddenDescendants, RenderLayer::DontConstrainForMask, RenderLayer::IncludeCompositedDescendants });
     // Map to m_renderView to ignore page scale.
-    // FIXME: Remove suppression once rdar://189998444 is fixed.
-    SUPPRESS_MEMORY_UNSAFE_CAST FloatRect absoluteBounds = layer.renderer().localToContainerQuad(FloatRect(layerBounds), &m_renderView).boundingBox();
+    FloatRect absoluteBounds = layer.renderer().localToContainerQuad(FloatRect(layerBounds), &m_renderView).boundingBox();
     return viewBounds.intersects(enclosingIntRect(absoluteBounds));
 }
 

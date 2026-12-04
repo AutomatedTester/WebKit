@@ -150,6 +150,7 @@ class HistoryItem;
 class HistoryItemClient;
 class OpportunisticTaskScheduler;
 class ImageAnalysisQueue;
+class ImageAnimationTimeline;
 class ImageOverlayController;
 class InspectorBackendClient;
 class IntSize;
@@ -909,13 +910,15 @@ public:
     WEBCORE_EXPORT void resumeScriptedAnimations();
     bool scriptedAnimationsSuspended() const { return m_scriptedAnimationsSuspended; }
 
-#if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
+    bool systemImageAnimationEnabled() const { return m_systemImageAnimationEnabled; }
+    void setSystemImageAnimationEnabled(bool enabled) { m_systemImageAnimationEnabled = enabled; }
+
     void updatePlayStateForAllAnimations();
     WEBCORE_EXPORT void setImageAnimationEnabled(bool);
     void addIndividuallyPlayingAnimationElement(HTMLImageElement&);
     void removeIndividuallyPlayingAnimationElement(HTMLImageElement&);
-#endif
-    bool imageAnimationEnabled() const { return m_imageAnimationEnabled; }
+    NODELETE WEBCORE_EXPORT bool imageAnimationEnabled() const;
+    ImageAnimationTimeline& imageAnimationTimeline() const { return m_imageAnimationTimeline; }
 
 #if ENABLE(ACCESSIBILITY_VIDEO_AUTOPLAY_CONTROL)
     NODELETE WEBCORE_EXPORT void setVideoAutoplayPreviewsEnabled(bool);
@@ -1194,8 +1197,8 @@ public:
     OptionSet<ThrottlingReason> throttlingReasons() const { return m_throttlingReasons; }
 
     WEBCORE_EXPORT void applicationWillResignActive();
-    NODELETE WEBCORE_EXPORT void applicationDidEnterBackground();
-    NODELETE WEBCORE_EXPORT void applicationWillEnterForeground();
+    WEBCORE_EXPORT void applicationDidEnterBackground();
+    WEBCORE_EXPORT void applicationWillEnterForeground();
     WEBCORE_EXPORT void applicationDidBecomeActive();
 
     PerformanceLogging& performanceLogging() const LIFETIME_BOUND { return m_performanceLogging; }
@@ -1676,9 +1679,10 @@ private:
     JSC::Debugger* m_debugger { nullptr }; // FIXME: Use a smart pointer.
 
     bool m_canStartMedia { true };
-    bool m_imageAnimationEnabled { true };
+    bool m_systemImageAnimationEnabled { true };
+    Ref<ImageAnimationTimeline> m_imageAnimationTimeline;
     bool m_videoAutoplayPreviewsEnabled { true };
-    // Elements containing animations that are individually playing (potentially overriding the page-wide m_imageAnimationEnabled state).
+    // Elements containing animations that are individually playing (potentially overriding the page-wide imageAnimationEnabled() state).
     WeakHashSet<HTMLImageElement, WeakPtrImplWithEventTargetData> m_individuallyPlayingAnimationElements;
 #if ENABLE(ACCESSIBILITY_NON_BLINKING_CURSOR)
     bool m_prefersNonBlinkingCursor { false };

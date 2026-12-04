@@ -934,7 +934,7 @@ void Collector::checkIsConductor(GCConductor conn)
         heap.checkConn(conn == GCConductor::Mutator && &heap == m_conductingHeap ? GCConductor::Mutator : GCConductor::Collector);
     });
     if (conn == GCConductor::Mutator)
-        m_conductingHeap->assertIsAccessHolder();
+        ASSERT(m_conductingHeap->currentThreadAcquiredAccess());
     else
         assertIsCollectorThread();
 }
@@ -957,10 +957,21 @@ void Collector::assertIsCollectorThread() const
     ASSERT(m_collectorThreadUID.loadRelaxed() == Thread::currentSingleton().uid());
 }
 
+void Collector::assertIsConductorOrHelper() const
+{
+    ASSERT(currentThreadIsConductor() || Thread::currentSingleton().gcThreadType() == GCThreadType::Helper);
+}
+
+void Collector::assertIsMarkerWithWorldStopped() const
+{
+    ASSERT(m_worldIsStopped);
+    assertIsConductorOrHelper();
+}
+
 bool Collector::currentThreadIsConductor() const
 {
     if (m_conductingHeap)
-        return m_conductingHeap->currentThreadIsAccessHolder();
+        return m_conductingHeap->currentThreadAcquiredAccess();
     return m_collectorThreadUID.loadRelaxed() == Thread::currentSingleton().uid();
 }
 #endif

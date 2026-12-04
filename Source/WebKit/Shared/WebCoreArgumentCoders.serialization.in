@@ -404,6 +404,7 @@ enum class WebCore::IndexedDB::RequestType : uint8_t {
     double initialVelocity()
 };
 
+header: <WebCore/ResourceLoadStatistics.h>
 [OptionSet] enum class WebCore::NavigatorAPIsAccessed : uint64_t {
     AppVersion,
     UserAgent,
@@ -499,12 +500,14 @@ header: <WebCore/ElementTargetingTypes.h>
     WebCore::FloatRect boundsInClientCoordinates
     WebCore::PositionType positionType
     Vector<WebCore::FrameIdentifier> childFrameIdentifiers
+    Vector<WebCore::FrameIdentifier> remoteFrameIdentifiers
     HashSet<URL> mediaAndLinkURLs;
     bool isNearbyTarget
     bool isPseudoElement
     bool isInShadowTree
     bool isInVisibilityAdjustmentSubtree
     bool hasLargeReplacedDescendant
+    WebCore::FloatSize sizeInDocument
     bool hasAudibleMedia
 };
 
@@ -519,6 +522,12 @@ header: <WebCore/ElementTargetingTypes.h>
 [CustomHeader] struct WebCore::TargetedTextSearchResult {
     HashMap<WebCore::FrameIdentifier, Vector<WebCore::TargetedTextSearchItem>> itemsByFrame
     HashMap<WebCore::FrameIdentifier, Vector<WebCore::TargetedElementInfo>> targetsBySubframe
+};
+
+header: <WebCore/ElementTargetingTypes.h>
+[CustomHeader] struct WebCore::TargetedFrameContent {
+    bool hasAudibleMedia
+    Vector<WebCore::IntSize> largestReplacedContentSizes
 };
 
 header: <WebCore/RenderStyleConstants.h>
@@ -1375,7 +1384,7 @@ using WebCore::ScrollPosition = WebCore::IntPoint;
     bool ownerIsFullyClipped();
     WebCore::TransformationMatrix childFrameOwnerToRootContentTransform();
     WebCore::TransformationMatrix absoluteToChildFrameOwnerLocalTransform();
-    float frameScaleFactor();
+    float frameOwnerZoomFactor();
     WebCore::LayoutPoint contentBoxLocation();
     OptionSet<WebCore::FrameOwnerElementAppearance> ownerElementAppearance();
 };
@@ -1712,10 +1721,6 @@ header: <WebCore/TextIndicator.h>
 
 header: <WebCore/FocusControllerTypes.h>
 [CustomHeader] enum class WebCore::ShouldFocusElement : bool;
-
-#if USE(SOUP)
-header: "ArgumentCodersGLib.h"
-#endif
 
 [Nested] struct WebCore::PasteboardCustomData::Entry {
     String type;
@@ -2397,6 +2402,7 @@ enum class WebCore::StyleAppearance : uint8_t {
 };
 
 header: <WebCore/ControlPart.h>
+header: <WebCore/ApplePayButtonPart.h>
 [RefCounted, AdditionalEncoder=StreamConnectionEncoder] class WebCore::ControlPart subclasses {
     WebCore::ButtonPart,
     WebCore::ColorWellPart,
@@ -4328,6 +4334,7 @@ struct WebCore::WorkerInitializationData {
     std::optional<WebCore::ScriptExecutionContextIdentifier> clientIdentifier;
     OptionSet<WebCore::AdvancedPrivacyProtections> advancedPrivacyProtections;
     String userAgent;
+    String navigatorPlatform;
     std::optional<bool> globalPrivacyControlEnabled;
 };
 
@@ -5814,7 +5821,7 @@ struct WebCore::NowPlayingInfo {
     bool allowsNowPlayingControlsVisibility;
     bool isVideo;
 #if ENABLE(VIDEO)
-    WebCore::MediaPlayer::VideoFullscreenMode fullscreenMode;
+    WebCore::MediaPlayerEnums::VideoFullscreenMode fullscreenMode;
 #endif
 }
 
@@ -5876,12 +5883,12 @@ struct WebCore::DragItem {
     std::optional<WebCore::DragSourceAction> sourceAction;
     std::optional<WebCore::FrameIdentifier> rootFrameID;
     WebCore::IntPoint eventPositionInContentCoordinates;
-    WebCore::IntPoint eventPositionInRootViewCoordinates;
+    WebCore::IntPoint eventPositionInMainFrameViewCoordinates;
     WebCore::IntPoint dragLocationInContentCoordinates;
     WebCore::IntPoint dragLocationInWindowCoordinates;
     String title;
     URL url;
-    WebCore::IntRect dragPreviewFrameInRootViewCoordinates;
+    WebCore::IntRect dragPreviewFrameInMainFrameViewCoordinates;
     bool containsSelection;
     WebCore::PromisedAttachmentInfo promisedAttachmentInfo;
 #if ENABLE(MODEL_PROCESS)
@@ -6112,6 +6119,7 @@ enum class WebCore::InspectorBackendClientDeveloperPreference : uint8_t {
     NeedsSiteSpecificQuirks,
 };
 
+header: <WebCore/ApplePayLogoSystemImage.h>
 [AdditionalEncoder=StreamConnectionEncoder, RefCounted] class WebCore::SystemImage subclasses {
 #if ENABLE(APPLE_PAY)
     WebCore::ApplePayLogoSystemImage
@@ -7245,6 +7253,7 @@ header: <WebCore/MediaSamplesBlock.h>
     MediaTime duration;
     std::pair<MediaTime, MediaTime> trimInterval;
     RefPtr<WebCore::FragmentedSharedBuffer> data;
+    RefPtr<WebCore::SharedBuffer> alphaData;
     RefPtr<WebCore::SharedBuffer> hdrMetadata;
     std::optional<WebCore::PlatformMediaCapabilitiesHdrMetadataType> hdrMetadataType;
     uint32_t flags;

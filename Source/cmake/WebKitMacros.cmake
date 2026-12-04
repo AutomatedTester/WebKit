@@ -876,11 +876,12 @@ function(_WEBKIT_ADD_CODE_SIGN _target)
             VERBATIM
             COMMENT "Code signing ${_target}")
         # A POST_BUILD command only re-runs when the target relinks, so make a
-        # change to the entitlements force a relink; otherwise editing the
-        # entitlements would leave the binary signed with the stale set.
-        if (_entitlements_path)
+        # change to any signing input, like the entitlements or the
+        # ${_target}_CODE_SIGN_INPUTS, force a relink; otherwise the binary
+        # would stay signed with the stale inputs.
+        if (_arg_DEPENDS)
             set_property(TARGET ${_target} APPEND PROPERTY
-                LINK_DEPENDS ${_entitlements_path})
+                LINK_DEPENDS ${_arg_DEPENDS})
         endif ()
         # Preserve a named ${_target}_CodeSign target so ordering edges elsewhere
         # (e.g. WebKit.framework signing after its XPC services) keep resolving.
@@ -1061,7 +1062,7 @@ function(WEBKIT_COPY_FILES target_name)
         if (opt_COMMAND)
             set(command ${opt_COMMAND})
         elseif (APPLE AND NOT opt_NO_SYMLINK)
-            set(command ${CMAKE_COMMAND} -E create_symlink)
+            set(command ln -sfn)
         else ()
             set(command ${CMAKE_COMMAND} -E copy_if_different)
         endif ()
@@ -1098,14 +1099,75 @@ function(WEBKIT_SYMLINK_FILES target_name)
             file(MAKE_DIRECTORY ${opt_DESTINATION}/${file_dir})
             set(dst_file ${opt_DESTINATION}/${file})
         endif ()
+        if (CMAKE_HOST_UNIX)
+            set(command ln -sfn)
+        else ()
+            set(command ${CMAKE_COMMAND} -E create_symlink)
+        endif ()
         add_custom_command(OUTPUT ${dst_file}
-            COMMAND ${CMAKE_COMMAND} -E create_symlink ${src_file} ${dst_file}
+            COMMAND ${command} ${src_file} ${dst_file}
             MAIN_DEPENDENCY ${src_file}
             VERBATIM
         )
         list(APPEND dst_files ${dst_file})
     endforeach ()
     add_custom_target(${target_name} ALL DEPENDS ${dst_files})
+endfunction()
+
+# Copies the contents of SOURCE into DESTINATION, merging with what's already
+# there. A depfile listing every file and directory in SOURCE re-runs the copy
+# when anything in the tree is edited, added or removed, without globbing at
+# configure time. EXCLUDE patterns skip matching SOURCE-relative paths;
+# DELETE_DESTINATION removes DESTINATION first.
+function(WEBKIT_COPY_DIRECTORY target_name)
+    set(options DELETE_DESTINATION)
+    set(oneValueArgs SOURCE DESTINATION)
+    set(multiValueArgs EXCLUDE)
+    cmake_parse_arguments(opt "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
+    if (opt_UNPARSED_ARGUMENTS)
+        message(FATAL_ERROR "WEBKIT_COPY_DIRECTORY(${target_name}): unknown arguments: ${opt_UNPARSED_ARGUMENTS}")
+    endif ()
+
+    set(script "${CMAKE_SOURCE_DIR}/Source/cmake/copy-tree-with-depfile.py")
+    set(stamp "${CMAKE_CURRENT_BINARY_DIR}/${target_name}.stamp")
+    set(args --source "${opt_SOURCE}" --dest "${opt_DESTINATION}" --stamp "${stamp}" --depfile "${stamp}.d")
+    foreach (pattern IN LISTS opt_EXCLUDE)
+        list(APPEND args --exclude "${pattern}")
+    endforeach ()
+    if (opt_DELETE_DESTINATION)
+        list(APPEND args --delete-destination)
+    endif ()
+
+    add_custom_command(OUTPUT "${stamp}"
+        COMMAND ${Python_EXECUTABLE} "${script}" ${args}
+        DEPFILE "${stamp}.d"
+        DEPENDS "${script}"
+        COMMENT "Copying ${opt_SOURCE}"
+        VERBATIM
+    )
+    add_custom_target(${target_name} ALL DEPENDS "${stamp}")
+    set_property(TARGET ${target_name} APPEND PROPERTY ADDITIONAL_CLEAN_FILES "${opt_DESTINATION}")
+endfunction()
+
+# Sets out_var to a COMMAND that writes DEPFILE, listing every file and
+# directory under DIRECTORIES as dependencies of OUTPUT. Append it to an
+# add_custom_command whose tool reads those directories itself, and pass the
+# same DEPFILE there. The tool's command line must not depend on what's in the
+# directories, since only the depfile sees them change.
+function(webkit_get_directory_depfile_command out_var)
+    set(oneValueArgs OUTPUT DEPFILE)
+    set(multiValueArgs DIRECTORIES)
+    cmake_parse_arguments(opt "" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
+    if (opt_UNPARSED_ARGUMENTS)
+        message(FATAL_ERROR "webkit_get_directory_depfile_command: unknown arguments: ${opt_UNPARSED_ARGUMENTS}")
+    endif ()
+
+    set(command ${Python_EXECUTABLE} "${CMAKE_SOURCE_DIR}/Source/cmake/copy-tree-with-depfile.py")
+    foreach (directory IN LISTS opt_DIRECTORIES)
+        list(APPEND command --source "${directory}")
+    endforeach ()
+    list(APPEND command --depfile "${opt_DEPFILE}" --depfile-target "${opt_OUTPUT}")
+    set(${out_var} ${command} PARENT_SCOPE)
 endfunction()
 
 # Helper macros for debugging CMake problems.
@@ -1333,9 +1395,7 @@ function(_WEBKIT_COMPUTE_SWIFT_SHARED_CLANG_FLAGS _outvar)
         -DWTF_EXPORT_PRIVATE=${_dllimport_decl}
         -D__WEBGPU__
     )
-    # iOS WebKit_Internal headers gate textual #imports behind this macro that
-    # trip strict cross-module-import-visibility checks (bug 312083).
-    if (WEBKIT_SDK_IS_MACOS)
+    if (APPLE)
         list(APPEND _flags -DWK_SUPPORTS_SWIFT_OBJCXX_INTEROP=1)
     endif ()
     # -fexperimental-bounds-safety-attributes belongs to this hash-normalizing

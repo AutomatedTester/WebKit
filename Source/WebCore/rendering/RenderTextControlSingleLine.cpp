@@ -268,7 +268,7 @@ void RenderTextControlSingleLine::layout()
         // The placeholder gets layout last, after the parent text control and its other children,
         // so in order to get the correct overflow from the placeholder we need to recompute it now.
         if (neededLayout) {
-            computeInFlowOverflow(flippedContentBoxRect());
+            computeInFlowOverflow(blockStartRelativeContentBoxRect());
             addOverflowFromOutOfFlowBoxes();
         } else if (auto* placeholderLayer = placeholderBox->layer(); placeholderLayer && placeholderBox->location() != oldPlaceholderLocation)
             placeholderLayer->setNeedsPositionUpdate();
@@ -529,6 +529,18 @@ RenderTextControlInnerBlock::RenderTextControlInnerBlock(Element& element, Style
 }
 
 RenderTextControlInnerBlock::~RenderTextControlInnerBlock() = default;
+
+bool RenderTextControlInnerBlock::requiresLayerForScreenCaptureProtection() const
+{
+    RefPtr input = dynamicDowncast<HTMLInputElement>(element()->shadowHost());
+    return input && input->requiresLayerForScreenCaptureProtection();
+}
+
+bool RenderTextControlInnerBlock::shouldHideFromScreenCapture() const
+{
+    RefPtr input = dynamicDowncast<HTMLInputElement>(element()->shadowHost());
+    return input && input->shouldHideFromScreenCapture();
+}
 
 bool RenderTextControlInnerBlock::canBeProgramaticallyScrolled() const
 {

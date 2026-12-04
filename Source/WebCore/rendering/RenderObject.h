@@ -139,7 +139,6 @@ public:
         FlexibleBox,
         Frame,
         FrameSet,
-        Glyph,
         Grid,
         HTMLCanvas,
         IFrame,
@@ -446,7 +445,6 @@ public:
     inline bool isNonReplacedAtomicInlineLevelBox() const;
 
     bool isRenderCounter() const { return type() == Type::Counter; }
-    bool isRenderGlyph() const { return type() == Type::Glyph; }
 
     bool isRenderEmbeddedObject() const { return type() == Type::EmbeddedObject; }
     NODELETE bool isFieldset() const;
@@ -769,7 +767,13 @@ public:
     inline void setNeedsLayout(MarkingBehavior = MarkingBehavior::ContainingBlockChain);
     enum class HadSkippedLayout { No, Yes };
     void clearNeedsLayout(HadSkippedLayout = HadSkippedLayout::No);
-    void invalidateContentLogicalWidths(MarkingBehavior = MarkingBehavior::ContainingBlockChain, const RenderBlock* ancestorUpdateBoundary = nullptr);
+
+    // The bits that tell what kind of layout this renderer needs, for code that puts off a layout.
+    class NeedsLayoutState;
+    NeedsLayoutState needsLayoutState() const;
+    // Adds the bits without marking ancestors.
+    void restoreNeedsLayoutState(NeedsLayoutState);
+    void invalidateContentLogicalWidths(MarkingBehavior = MarkingBehavior::ContainingBlockChain, const RenderBoxModelObject* ancestorUpdateBoundary = nullptr);
     void clearContentLogicalWidthsInvalidation() { m_stateBitfields.setFlag(StateFlag::ContentLogicalWidthsInvalidated, { }); }
 
     void notifyInspectorOfLayoutInvalidate();
@@ -956,7 +960,7 @@ public:
                 outlineBoundsRect->unite(*other.outlineBoundsRect);
         }
 
-        void flipForWritingMode(LayoutSize containerSize, bool isHorizontalWritingMode)
+        void blockStartRelativeToPhysical(LayoutSize containerSize, bool isHorizontalWritingMode)
         {
             if (isHorizontalWritingMode) {
                 clippedOverflowRect.setY(containerSize.height() - clippedOverflowRect.maxY());
@@ -1185,7 +1189,7 @@ private:
     NODELETE void setLayerNeedsFullRepaint();
     NODELETE void setLayerNeedsFullRepaintForOutOfFlowMovementLayout();
 
-    void invalidateContainerContentLogicalWidths(const RenderBlock* ancestorUpdateBoundary = nullptr);
+    void invalidateContainerContentLogicalWidths(const RenderBoxModelObject* ancestorUpdateBoundary = nullptr);
 
     struct SelectionGeometriesInternal {
         Vector<SelectionGeometry> geometries;
@@ -1233,6 +1237,30 @@ private:
         CapturedInViewTransition                            = 1 << 22
     };
 
+public:
+    static constexpr OptionSet<StateFlag> needsLayoutStateFlags {
+        StateFlag::NeedsLayout,
+        StateFlag::NeedsOutOfFlowMovementLayout,
+        StateFlag::NormalChildNeedsLayout,
+        StateFlag::OutOfFlowChildNeedsLayout,
+        StateFlag::NeedsSimplifiedNormalFlowLayout,
+        StateFlag::OutOfFlowChildNeedsStaticPositionLayout,
+    };
+
+    class NeedsLayoutState {
+    public:
+        NeedsLayoutState() = default;
+
+    private:
+        friend class RenderObject;
+        explicit NeedsLayoutState(OptionSet<StateFlag> flags)
+            : m_flags(flags)
+        {
+        }
+        OptionSet<StateFlag> m_flags;
+    };
+
+private:
     class StateBitfields {
         enum PositionedState {
             IsStaticallyPositioned = 0,
@@ -1260,6 +1288,8 @@ private:
             ASSERT(flags() == newFlags);
         }
         void clearFlag(StateFlag flag) { setFlag(flag, false); }
+        void addFlags(OptionSet<StateFlag> flags) { m_flags = (this->flags() | flags).toRaw(); }
+        void clearFlags(OptionSet<StateFlag> flags) { m_flags = (this->flags() - flags).toRaw(); }
 
         bool isOutOfFlowPositioned() const { return m_positionedState == IsOutOfFlowPositioned; }
         bool isRelativelyPositioned() const { return m_positionedState == IsRelativelyPositioned; }

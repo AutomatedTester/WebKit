@@ -58,6 +58,13 @@ enum class IsSyntheticClick : bool;
 enum class StorageAccessWasGranted : uint8_t;
 enum class UserAgentType;
 
+enum class ConsistentQueryParameterFilteringLevel : uint8_t {
+    Disabled,
+    Low,
+    Medium,
+    High,
+};
+
 namespace Style {
 class ComputedStyle;
 }
@@ -165,7 +172,8 @@ public:
 
     bool needsPopupFromMicrosoftOfficeToOneDrive(const String& targetURLString) const;
 
-    WEBCORE_EXPORT bool needsConsistentQueryParameterFilteringQuirk(const URL&) const;
+    bool needsConsistentQueryParameterFilteringQuirk(const URL&) const;
+    WEBCORE_EXPORT ConsistentQueryParameterFilteringLevel consistentQueryParameterFilteringLevel(const URL& sourceURL, const URL& destinationURL) const;
     bool mayBenefitFromFingerprintingProtectionQuirk(const URL&) const;
     static String standardUserAgentWithApplicationNameIncludingCompatOverrides(const String&, const String&, UserAgentType);
 
@@ -178,8 +186,14 @@ public:
     WEBCORE_EXPORT bool needsPointerTouchCompatibility(const Element&) const;
 #endif
 
+    bool shouldNotMoveFocusWhenMutatingSelectionRange() const;
+
     bool needsAmazonDesignMenuViewportUnitQuirk(const Style::ComputedStyle&, const Style::ComputedStyle& parentStyle) const;
     bool needsClaudeSidebarViewportUnitQuirk(Element&, const Style::ComputedStyle&) const;
+    struct OpenRiceAdPopupHeight {
+        std::optional<float> clampedHeight;
+    };
+    std::optional<OpenRiceAdPopupHeight> needsOpenRiceAdPopupHeightQuirk(Element&, const Style::ComputedStyle&) const;
     bool needsChromeOSNavigatorUserAgentQuirk(const Document&) const;
 
     NODELETE WEBCORE_EXPORT bool shouldAvoidStartingSelectionOnMouseDownOverPointerCursor(const Node&) const;

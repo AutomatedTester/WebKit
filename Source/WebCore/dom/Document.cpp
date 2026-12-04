@@ -856,6 +856,7 @@ Document::~Document()
     ASSERT(m_backForwardCacheState != InBackForwardCache);
     ASSERT(!m_parentTreeScope);
     ASSERT(!m_disabledFieldsetElementsCount);
+    ASSERT(!m_connectedDisabledFieldsetElementsCount);
     ASSERT(m_ranges.isEmpty());
     ASSERT(m_inDocumentShadowRoots.isEmptyIgnoringNullReferences());
 
@@ -1267,18 +1268,17 @@ void Document::setMarkupUnsafe(const String& markup, OptionSet<ParserContentPoli
     auto policy = OptionSet<ParserContentPolicy> { ParserContentPolicy::AllowScriptingContent } | parserContentPolicy;
     setParserContentPolicy(policy);
     if (this->contentType() == textHTMLContentTypeAtom()) {
-        auto html = HTMLHtmlElement::create(*this);
-        appendChild(html);
-        auto body = HTMLBodyElement::create(*this);
+        Ref html = HTMLHtmlElement::create(*this);
+        Ref body = HTMLBodyElement::create(*this);
         html->appendChild(body);
         body->beginParsingChildren();
         if (tryFastParsingHTMLFragment(StringView { markup }.substring(markup.find(isNotASCIIWhitespace<char16_t>)), *this, body, body, policy)) [[likely]] {
             body->finishParsingChildren();
-            auto head = HTMLHeadElement::create(*this);
+            Ref head = HTMLHeadElement::create(*this);
             html->insertBefore(head, body.ptr());
+            appendChild(html);
             return;
         }
-        html->remove();
     }
     open();
     protect(parser())->appendSynchronously(markup.impl());
@@ -1456,6 +1456,13 @@ void Document::invalidateQuerySelectorResultsForClassAttributeChange(Node& start
             currentNode->setHasValidQuerySelectorResults(false);
         }
     }
+}
+
+void Document::removeQuerySelectorResults(Node& node)
+{
+    ASSERT(m_querySelectorResults.contains(node));
+    m_querySelectorResults.remove(node);
+    node.setHasValidQuerySelectorResults(false);
 }
 
 void Document::clearQuerySelectorResults()
@@ -1896,13 +1903,6 @@ NODELETE static inline bool operator<(char32_t a, const UnicodeCodePointRange& b
 {
     ASSERT(b.minimum <= b.maximum);
     return a < b.minimum;
-}
-
-RefPtr<CustomElementRegistry> Document::customElementRegistryForBindings()
-{
-    if (RefPtr window = document().window())
-        return &window->ensureCustomElementRegistry();
-    return customElementRegistry();
 }
 
 CustomElementRegistry* Document::effectiveGlobalCustomElementRegistry()
@@ -3165,9 +3165,9 @@ static RenderElement* rootForSkippedLayout(RenderElement& rootCandidate)
     auto skippedSubtreeRoot = [&] (auto& skippedRootOrSkippedContent) -> RenderElement* {
         if (auto* renderBox = dynamicDowncast<RenderBox>(skippedRootOrSkippedContent); renderBox && isSkippedContentRoot(*renderBox))
             return renderBox;
-        for (auto* ancestor = skippedRootOrSkippedContent.containingBlock(); ancestor; ancestor = ancestor->containingBlock()) {
-            if (isSkippedContentRoot(*ancestor))
-                return ancestor;
+        for (RenderBoxModelObject* ancestor = skippedRootOrSkippedContent.containingBlock(); ancestor; ancestor = ancestor->containingBlock()) {
+            if (auto* renderBox = dynamicDowncast<RenderBox>(*ancestor); renderBox && isSkippedContentRoot(*renderBox))
+                return renderBox;
         }
         return &skippedRootOrSkippedContent.view();
     };
@@ -4027,8 +4027,7 @@ AXObjectCache* Document::axObjectCache() const
 void Document::setVisuallyOrdered()
 {
     m_visuallyOrdered = true;
-    if (auto* renderView = this->renderView())
-        renderView->mutableStyle().setRTLOrdering(Order::Visual);
+    scheduleFullStyleRebuild();
 }
 
 Ref<DocumentParser> Document::createParser()
@@ -5178,6 +5177,12 @@ String Document::userAgent(const URL& url) const
     return frame ? frame->loader().userAgent(url) : String();
 }
 
+String Document::navigatorPlatform() const
+{
+    RefPtr frame = this->frame();
+    return frame ? frame->loader().navigatorPlatform() : String();
+}
+
 void Document::disableEval(const String& errorMessage)
 {
     RefPtr frame = this->frame();
@@ -5902,7 +5907,7 @@ void Document::processApplicationManifest(const ApplicationManifest& application
 
 #endif // ENABLE(APPLICATION_MANIFEST)
 
-MouseEventWithHitTestResults Document::prepareMouseEvent(const HitTestRequest& request, const DoublePoint& documentPoint, const PlatformMouseEvent& event)
+MouseEventWithHitTestResults Document::prepareMouseEvent(const HitTestRequest& request, const DoublePoint& documentPoint, const PlatformMouseEvent& event, HoverFollowsMouseCapture hoverFollowsMouseCapture)
 {
     if (renderTreeState() != RenderTreeState::Built)
         return MouseEventWithHitTestResults(event, HitTestResult(DoublePoint()));
@@ -5928,6 +5933,16 @@ MouseEventWithHitTestResults Document::prepareMouseEvent(const HitTestRequest& r
             // If we have a capture element, we must target it instead of what would normally hit-test for this event.
             if (captureElement)
                 targetElement = WTF::move(captureElement);
+            // Likewise for an element capturing the mouse for the duration of a drag (e.g. a slider thumb): the
+            // :hover chain follows it rather than whatever is under the pointer, so that containers of the control
+            // stay hovered until the drag ends.
+            else if (hoverFollowsMouseCapture == HoverFollowsMouseCapture::Yes && request.active()) {
+                // If the captured element is inside a frame, don't latch hover in this document to that frame.
+                if (RefPtr frame = this->frame()) {
+                    if (RefPtr mouseCaptureElement = frame->eventHandler().capturingMouseEventsElement(); mouseCaptureElement && !is<HTMLFrameOwnerElement>(*mouseCaptureElement))
+                        targetElement = WTF::move(mouseCaptureElement);
+                }
+            }
         }
         updateHoverActiveState(request, targetElement.get(), captureElementChanged);
     }
@@ -8778,11 +8793,10 @@ void Document::initSecurityContext()
         applyContentDispositionAttachmentSandbox();
 
     RefPtr documentLoader = m_frame->loader().documentLoader();
-    bool isSecurityOriginUnique = isSandboxed(SandboxFlag::Origin);
-    if (!isSecurityOriginUnique)
-        isSecurityOriginUnique = documentLoader && documentLoader->response().tainting() == ResourceResponse::Tainting::Opaque;
+    bool isOpaqueResponse = documentLoader && documentLoader->response().tainting() == ResourceResponse::Tainting::Opaque;
 
-    setSecurityOriginPolicy(SecurityOriginPolicy::create(isSecurityOriginUnique ? SecurityOrigin::createOpaque() : SecurityOrigin::create(m_url)));
+    // FIXME: Only ContentFilter's blocked page has an opaque response. Give it an opaque origin some other way, so that determineOrigin() alone decides.
+    setSecurityOriginPolicy(SecurityOriginPolicy::create(isOpaqueResponse ? SecurityOrigin::createOpaque() : SecurityPolicy::determineOrigin(m_url, sandboxFlags(), nullptr)));
     setContentSecurityPolicy(makeUnique<ContentSecurityPolicy>(URL { m_url }, *this));
 
     String overrideContentSecurityPolicy = m_frame->loader().client().overrideContentSecurityPolicy();
@@ -8881,7 +8895,7 @@ void Document::initSecurityContext()
     setCookieURL(ownerDocument->cookieURL());
     // We alias the SecurityOrigins to match Firefox, see Bug 15313
     // https://bugs.webkit.org/show_bug.cgi?id=15313
-    setSecurityOriginPolicy(ownerDocument->securityOriginPolicy());
+    setSecurityOriginPolicy(SecurityOriginPolicy::create(SecurityPolicy::determineOrigin(m_url, sandboxFlags(), &ownerDocument->securityOrigin())));
 }
 
 void Document::initContentSecurityPolicy()
@@ -12374,6 +12388,7 @@ void Document::prepareCanvasesForDisplayOrFlushIfNeeded()
             continue;
 
         context->setIsInPreparationForDisplayOrFlush(false);
+        context->canvasBase().clearPendingEntireContentsUpdate();
 
         // Some canvas contexts hold memory that should be periodically freed.
         if (context->hasDeferredOperations())
@@ -12402,6 +12417,7 @@ void Document::removeCanvasNeedingPreparationForDisplayOrFlush(CanvasRenderingCo
 {
     m_canvasContextsToPrepare.remove(context);
     context.setIsInPreparationForDisplayOrFlush(false);
+    context.canvasBase().clearPendingEntireContentsUpdate();
 }
 
 void Document::serviceCanvasPaintEvents()

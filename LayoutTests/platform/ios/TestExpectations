@@ -40,45 +40,11 @@ fast/events/ios/single-tap-verify-user-gesture.html [ Skip ]
 fast/events/ios/ipad [ Skip ]
 fast/forms/ios [ Pass ]
 fast/forms/ios/ipad [ Skip ]
-http/tests/site-isolation/select-in-cross-origin-iframe.html [ Pass ]
-http/tests/site-isolation/autofill-credentials-in-cross-origin-iframe.html [ Pass ]
-http/tests/site-isolation/open-panel-in-cross-origin-iframe.html [ Pass ]
-http/tests/site-isolation/focus-navigation-cross-origin-iframe.html [ Pass ]
-http/tests/site-isolation/ios/dblclick-in-cross-site-grandchild-of-scrolled-middle-frame.html [ Pass ]
-http/tests/site-isolation/ios/dblclick-with-element-document-window-listener-in-cross-origin-iframe.html [ Pass ]
-http/tests/site-isolation/ios/drag-selection-grabber-extends-selection-in-cross-origin-iframe.html [ Pass ]
-http/tests/site-isolation/ios/drag-selection-grabber-in-scrolled-cross-origin-iframe.html [ Pass ]
-http/tests/site-isolation/ios/drag-selection-grabber-in-same-site-frame-nested-in-cross-origin-iframe.html [ Pass ]
-http/tests/site-isolation/ios/drag-selection-grabber-in-same-site-grandchild-of-cross-origin-iframe.html [ Pass ]
-http/tests/site-isolation/ios/drag-selection-grabber-in-same-site-nested-frame.html [ Pass ]
-http/tests/site-isolation/ios/autoscroll-selection-back-up-in-cross-origin-iframe.html [ Pass ]
-http/tests/site-isolation/ios/autoscroll-selection-in-cross-origin-iframe.html [ Pass ]
-http/tests/site-isolation/ios/exposed-content-rect.html [ Pass ]
-http/tests/site-isolation/ios/exposed-content-rect-nested.html [ Pass ]
-http/tests/site-isolation/ios/exposed-content-rect-same-site-nested.html [ Pass ]
-http/tests/site-isolation/ios/exposed-content-rect-scrolled-cross-site-parent.html [ Pass ]
-http/tests/site-isolation/ios/exposed-content-rect-scrolled-cross-site-parent-cross-site-child.html [ Pass ]
-http/tests/site-isolation/ios/exposed-content-rect-programmatic-scroll-in-cross-site-frame.html [ Pass ]
-http/tests/site-isolation/ios/exposed-content-rect-same-site-then-cross-site-nested.html [ Pass ]
-http/tests/site-isolation/ios/exposed-content-rect-3d-transformed.html [ Pass ]
-http/tests/site-isolation/ios/exposed-content-rect-scrolled-same-site-parent.html [ Pass ]
-http/tests/site-isolation/ios/exposed-content-rect-scrolled-same-site-parent-paint.html [ Pass ]
-http/tests/site-isolation/ios/text-indicator-in-scrolled-cross-site-frame.html [ Pass ]
-http/tests/site-isolation/ios/select-and-drag-in-transformed-cross-origin-iframe.html [ Pass ]
-http/tests/site-isolation/ios/long-press-in-cross-origin-iframe-in-scrolled-main-frame.html [ Pass ]
-http/tests/site-isolation/ios/long-press-in-cross-site-grandchild-of-scrolled-middle-frame.html [ Pass ]
-http/tests/site-isolation/ios/long-press-moves-caret-in-editable-cross-origin-iframe.html [ Pass ]
-http/tests/site-isolation/ios/tap-highlight-in-cross-origin-iframe.html [ Pass ]
-http/tests/site-isolation/ios/tap-highlight-in-scrolled-cross-origin-iframe.html [ Pass ]
-http/tests/site-isolation/ios/tap-highlight-in-transformed-cross-origin-iframe.html [ Pass ]
-http/tests/site-isolation/ios/tap-highlight-with-two-same-site-cross-origin-iframes.html [ Pass ]
-http/tests/site-isolation/touch-events/content-observation.html [ Pass ]
-http/tests/site-isolation/touch-events/dblclick-nested-cross-origin-frame-in-offset-subframe.html [ Pass ]
-http/tests/site-isolation/touch-events/tap-nested-cross-origin-frame-in-offset-subframe.html [ Pass ]
-http/tests/site-isolation/touch-events/tap-cross-origin-iframe-border.html [ Pass ]
-http/tests/site-isolation/touch-events/tap-near-cross-origin-iframe.html [ Pass ]
-http/tests/site-isolation/touch-events/tap-screen-coordinates-in-cross-origin-iframe.html [ Pass ]
-http/tests/site-isolation/touch-events/touch-click-coordinates.html [ Pass ]
+http/tests/site-isolation [ Pass ]
+
+# These tests rely on UIScriptController.dateTimePickerRect, which is not implemented on iOS
+http/tests/site-isolation/date-time-picker-in-cross-origin-iframe-001.html [ Skip ]
+http/tests/site-isolation/date-time-picker-in-cross-origin-iframe-002.html [ Skip ]
 
 fast/forms/switch [ Pass ]
 fast/snapshot [ Skip ]
@@ -89,6 +55,9 @@ fast/forms/switch/pointer-tracking-there-and-back-again.html [ Skip ]
 fast/forms/switch/pointer-tracking.html [ Skip ]
 fast/forms/switch/pointer-tracking-vertical-lr.html [ Skip ]
 fast/forms/switch/pointer-tracking-transform.html [ Skip ]
+http/tests/site-isolation/magnify-gesture-coordinates.html [ Skip ]
+http/tests/site-isolation/touch-events/tap-after-adding-listener-in-idle-cross-origin-iframe.html [ Skip ]
+http/tests/site-isolation/touch-events/tap-pointer-event-screen-coordinates-in-cross-origin-iframe.html [ Skip ]
 
 # Shadow of Liquid Glass switches is different between transform and zoom.
 fast/forms/switch/zoom-approximates-transform.html [ Skip ]
@@ -433,6 +402,10 @@ http/tests/site-isolation/scrolling/latching-stays-on-cross-origin-iframe-when-m
 http/tests/site-isolation/scrolling/latching-stays-on-mainframe-when-mouse-moves-to-cross-origin-iframe.html [ Skip ]
 http/tests/site-isolation/scrolling/dynamically-add-remove-wheel-listener-in-cross-origin-iframe.html [ Skip ]
 http/tests/site-isolation/scrolling/latching-with-synchronous-wheel-listener-across-processes.html [ Skip ]
+http/tests/site-isolation/scrolling/mouse-wheel-scroll-chains-from-listbox-at-its-end-in-cross-site-iframe.html [ Skip ]
+http/tests/site-isolation/scrolling/wheel-scroll-chains-from-cross-site-iframe-with-wheel-event-listener.html [ Skip ]
+http/tests/site-isolation/scrolling/wheel-scroll-listbox-in-cross-site-iframe.html [ Skip ]
+http/tests/site-isolation/scrolling/wheel-scroll-listbox-in-multiple-root-frames.html [ Skip ]
 
 # This test requires alpha-channel video support.
 compositing/video/video-background-color.html [ WontFix ]
@@ -515,6 +488,7 @@ webkit.org/b/318843 http/wpt/identity/formats/ISO18013/mobiledocument.https.html
 fast/events/touch [ Skip ]
 fast/forms/range/sideways-lr-dragging.html [ Skip ]
 fast/forms/range/slider-repaint-vertical-rl.html [ Skip ]
+fast/events/range-input-drag-keeps-container-hovered.html [ Skip ]
 fast/shadow-dom/touch-event-ios.html [ Skip ]
 fast/shadow-dom/touch-event-on-text-assigned-to-slot.html [ Skip ]
 http/tests/frame-throttling/timer-throttle-in-cross-origin-subframe.html [ Skip ]
@@ -565,6 +539,9 @@ media/video-element-fullscreen-not-in-dom-accelerated-iphone.html [ Pass ]
 media/media-source
 http/tests/media/media-source [ Skip ]
 imported/w3c/web-platform-tests/media-source/ [ Skip ]
+# ManagedMediaSource is supported on iOS.
+imported/w3c/web-platform-tests/media-source/managed [ Pass ]
+imported/w3c/web-platform-tests/media-source/dedicated-worker/managed [ Pass ]
 fast/history/page-cache-media-source-closed-2.html [ Skip ]
 fast/history/page-cache-media-source-closed.html [ Skip ]
 fast/history/page-cache-media-source-opened.html [ Skip ]
@@ -4536,8 +4513,29 @@ imported/w3c/web-platform-tests/css/css-writing-modes/forms/range-input-vertical
 webkit.org/b/203451 imported/w3c/web-platform-tests/css/css-position/static-position/htb-ltr-ltr.html [ ImageOnlyFailure ]
 webkit.org/b/203451 imported/w3c/web-platform-tests/css/css-position/static-position/vlr-ltr-ltr.html [ ImageOnlyFailure ]
 
-webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-no-sink.https.html [ Pass Failure Timeout Crash ] # rdar://179387419
-webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html [ Pass Failure Crash Slow ] # rdar://178676324
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection-no-sink.https.html [ Pass Failure Timeout Crash ] # rdar://179387419
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html?kinds=video&mimeType='' [ Pass Failure Crash Slow ] # rdar://178676324
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html?kinds=audio&mimeType='' [ Pass Failure Crash Slow ] # rdar://178676324
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType='' [ Pass Failure Crash Slow ] # rdar://178676324
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html?kinds=audio&mimeType=audio/webm;codecs=opus [ Pass Failure Crash Slow ] # rdar://178676324
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html?kinds=video&mimeType=video/webm;codecs=vp8 [ Pass Failure Crash Slow ] # rdar://178676324
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/webm;codecs=vp8,opus [ Pass Failure Crash Slow ] # rdar://178676324
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html?kinds=video&mimeType=video/webm;codecs=vp9 [ Pass Failure Crash Slow ] # rdar://178676324
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/webm;codecs=vp9,opus [ Pass Failure Crash Slow ] # rdar://178676324
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/mp4;codecs=avc1.64003E,mp4a.40.2 [ Pass Failure Crash Slow ] # rdar://178676324
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/mp4;codecs=avc3.64003E,mp4a.40.2 [ Pass Failure Crash Slow ] # rdar://178676324
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html?kinds=video&mimeType=video/mp4;codecs=vp9 [ Pass Failure Crash Slow ] # rdar://178676324
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html?kinds=audio&mimeType=audio/mp4;codecs=opus [ Pass Failure Crash Slow ] # rdar://178676324
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/mp4;codecs=vp9,opus [ Pass Failure Crash Slow ] # rdar://178676324
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/mp4;codecs=av01,opus [ Pass Failure Crash Slow ] # rdar://178676324
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/mp4;codecs=av01,mp4a.40.2 [ Pass Failure Crash Slow ] # rdar://178676324
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/mp4;codecs=hvc1.1.6.L186.B0,opus [ Pass Failure Crash Slow ] # rdar://178676324
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/mp4;codecs=hev1.1.6.L186.B0,opus [ Pass Failure Crash Slow ] # rdar://178676324
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/mp4;codecs=hvc1.1.6.L186.B0,mp4a.40.2 [ Pass Failure Crash Slow ] # rdar://178676324
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/mp4;codecs=hev1.1.6.L186.B0,mp4a.40.2 [ Pass Failure Crash Slow ] # rdar://178676324
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/x-matroska;codecs=hvc1.1.6.L186.B0,opus [ Pass Failure Crash Slow ] # rdar://178676324
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/x-matroska;codecs=hev1.1.6.L186.B0,opus [ Pass Failure Crash Slow ] # rdar://178676324
+webkit.org/b/244208 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-peerconnection.https.html?kinds=video,audio&mimeType=video/mp4 [ Pass Failure Crash Slow ] # rdar://178676324
 
 webkit.org/b/244501 [ Debug ] webgl/2.0.y/conformance2/state/gl-object-get-calls.html [ Pass Timeout ]
 
@@ -5072,11 +5070,6 @@ webkit.org/b/259160 http/tests/privateClickMeasurement/triggering-event-with-att
 webkit.org/b/259157 imported/w3c/web-platform-tests/html/dom/elements/global-attributes/dir_auto-textarea-script-mixed.html [ Pass ImageOnlyFailure ]
 webkit.org/b/259157 imported/w3c/web-platform-tests/html/dom/elements/global-attributes/dir_auto-textarea-mixed.html [ Pass ImageOnlyFailure ]
 
-# These tests require compile-time flags in WebKit that are only enabled in iOS17. They were marked as Skip in
-# https://bugs.webkit.org/show_bug.cgi?id=248545 — re-enable them here.
-fast/images/animations-resume-from-last-displayed-frame.html [ Pass ]
-fast/images/pagewide-play-pause-animateTransform-svg-animation.html [ Pass ]
-fast/images/pagewide-play-pause-svg-image-sources.html [ Pass ]
 fast/images/pagewide-play-pause-offscreen-animations.html [ Pass Failure ] # rdar://178676128
 
 # Only applicable on platforms with HDR support
@@ -6917,7 +6910,6 @@ webkit.org/b/231299 [ Debug ] imported/w3c/web-platform-tests/selection/extend-0
 webkit.org/b/231299 [ Debug ] imported/w3c/web-platform-tests/selection/collapse-15.html [ Slow ]
 webkit.org/b/231299 [ Debug ] imported/w3c/web-platform-tests/selection/collapse-45.html [ Slow ]
 
-webkit.org/b/196403 imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-stop.html [ Pass Failure Slow ]
 
 webkit.org/b/219438 [ Release ] fast/canvas/canvas-overflow-hidden-animation.html [ Pass ImageOnlyFailure ]
 
@@ -7101,6 +7093,7 @@ imported/w3c/web-platform-tests/html/editing/focus/sequential-focus-navigation-a
 # Drag-and-drop testdriver automation is not supported on iOS.
 webkit.org/b/66547 imported/w3c/web-platform-tests/html/editing/dnd/events/dragenter-dragleave-related-target.html [ Skip ]
 imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-clear-read-only.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-dragstart-after-dispatch.html [ Skip ]
 
 ######################################################
 # Test failures from turning GPU Process on by default
@@ -7983,6 +7976,8 @@ imported/w3c/web-platform-tests/css/css-scroll-anchoring/fullscreen-crash.html [
 
 webkit.org/b/307861 fast/scrolling/scroll-anchoring/scroll-anchoring-with-page-scale.html [ Failure ]
 
+fast/scrolling/scroll-anchoring/scroll-anchoring-during-running-smooth-scroll.html [ Failure ]
+
 # webkit.org/b/277908 [ iOS ] imported/w3c/web-platform-tests/mediacapture-insertable-streams/VideoTrackGenerator-with-window-tracks.https.html is a flaky text failure
 imported/w3c/web-platform-tests/mediacapture-insertable-streams/VideoTrackGenerator-with-window-tracks.https.html [ Pass Failure ]
 
@@ -8222,6 +8217,10 @@ webkit.org/b/290855 imported/w3c/web-platform-tests/css/css-anchor-position/posi
 
 webkit.org/b/290856 imported/w3c/web-platform-tests/css/css-view-transitions/navigation/navigation-auto-excludes-reload.html [ Pass Timeout ]
 webkit.org/b/290856 imported/w3c/web-platform-tests/css/css-viewport/zoom/background-image.html [ Pass Timeout ]
+imported/w3c/web-platform-tests/css/css-viewport/zoom/matrix-zoom-anim.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-viewport/zoom/translate-matrix-zoom-anim-accumulate.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-viewport/zoom/translate-zoom-anim-calc.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-viewport/zoom/translate-zoom-anim.html [ ImageOnlyFailure ]
 
 webkit.org/b/290888 fast/loader/redirect-to-invalid-url-using-meta-refresh-calls-policy-delegate.html [ Pass Failure ]
 
@@ -8792,6 +8791,7 @@ webkit.org/b/309621 [ Debug ] imported/w3c/web-platform-tests/css/cssom-view/int
 imported/w3c/web-platform-tests/css/cssom-view/overflow-hidden-smooth-scroll-crash.html [ Pass Failure ]
 imported/w3c/web-platform-tests/css/cssom-view/scroll-behavior-smooth-navigation.html [ Failure ]
 imported/w3c/web-platform-tests/css/cssom-view/smooth-scrollIntoView-with-unrelated-gesture-scroll.html [ Skip ]
+imported/w3c/web-platform-tests/css/cssom-view/user-scroll-interrupts-smooth-scroll.html [ Skip ] # Timeout
 imported/w3c/web-platform-tests/css/cssom-view/window-scrollBy-display-change.html [ ImageOnlyFailure ]
 webkit.org/b/260310 imported/w3c/web-platform-tests/css/cssom-view/scrollIntoView-sideways-rl-writing-mode.html [ Failure ]
 webkit.org/b/260310 imported/w3c/web-platform-tests/css/cssom-view/scrollIntoView-sideways-rl-writing-mode-and-rtl-direction.html [ Failure ]
@@ -10209,6 +10209,7 @@ imported/w3c/web-platform-tests/css/css-anchor-position/scroll-to-anchored-fixed
 
 imported/w3c/web-platform-tests/css/css-contain/content-visibility/scrollIntoView-with-focus-target-with-contents-hidden.html [ Pass ImageOnlyFailure ] # rdar://178676904
 imported/w3c/web-platform-tests/css/css-contain/content-visibility/content-visibility-076.html [ Pass ImageOnlyFailure ] # rdar://178676904
+imported/w3c/web-platform-tests/css/css-contain/content-visibility/content-visibility-auto-img-001.html [ Skip ]
 
 imported/w3c/web-platform-tests/html/semantics/selectors/pseudo-classes/indeterminate-radio-group.html [ Pass ImageOnlyFailure ] # rdar://178676934
 
@@ -10496,3 +10497,24 @@ webkit.org/b/329531 imported/w3c/web-platform-tests/html/canvas/element/manual/d
 webkit.org/b/329821 imported/w3c/web-platform-tests/css/CSS2/tables/fixed-table-layout-027.xht [ Pass ]
 
 webkit.org/b/328390 fast/filter-image/filter-image-blur.html [ ImageOnlyFailure ]
+
+# New test in the css/css-page import. Fails on iOS, passes on macOS.
+webkit.org/b/328881 imported/w3c/web-platform-tests/css/css-page/page-background-003-print.html [ ImageOnlyFailure ]
+
+imported/w3c/web-platform-tests/event-timing/first-input-retrievable-from-timeline.html [ Skip ]
+imported/w3c/web-platform-tests/event-timing/interactionid-label-click.html [ Skip ]
+imported/w3c/web-platform-tests/event-timing/keydown-without-paint.tentative.html [ Skip ]
+imported/w3c/web-platform-tests/event-timing/pointerdown-pointerup-no-overlap.html [ Skip ]
+
+imported/w3c/web-platform-tests/service-workers/cache-storage/cache-add.https.any.html [ Skip ]
+imported/w3c/web-platform-tests/service-workers/cache-storage/cache-add.https.any.serviceworker.html [ Skip ]
+imported/w3c/web-platform-tests/service-workers/cache-storage/cache-add.https.any.sharedworker.html [ Skip ]
+imported/w3c/web-platform-tests/service-workers/cache-storage/cache-add.https.any.worker.html [ Skip ]
+
+imported/w3c/web-platform-tests/css/css-overscroll-behavior/overscroll-behavior-keyboard-scroll.html [ Skip ]
+imported/w3c/web-platform-tests/css/css-overscroll-behavior/overscroll-behavior-keyboard-scroll-child-frame.html [ Skip ]
+imported/w3c/web-platform-tests/css/css-overscroll-behavior/overscroll-behavior-root.html [ Skip ]
+imported/w3c/web-platform-tests/css/css-overscroll-behavior/overscroll-behavior-single-axis-keyboard.html [ Skip ]
+imported/w3c/web-platform-tests/css/css-overscroll-behavior/overscroll-behavior-without-overflow.html [ Skip ]
+imported/w3c/web-platform-tests/css/css-borders/corner-shape/render-corner-shape.html?corner-shape=2.3&border-radius=40% [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-borders/corner-shape/render-corner-shape.html?corner-shape=squircle&border-radius=50% [ ImageOnlyFailure ]

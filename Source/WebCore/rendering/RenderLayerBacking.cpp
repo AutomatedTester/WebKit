@@ -93,6 +93,7 @@
 #include "RenderModel.h"
 #include "RenderSVGHiddenContainer.h"
 #include "RenderSVGModelObject.h"
+#include "RenderTextControlSingleLine.h"
 #include "RenderTheme.h"
 #include "RenderVideo.h"
 #include "RenderView.h"
@@ -709,6 +710,7 @@ void RenderLayerBacking::createPrimaryGraphicsLayer()
     updateAppleVisualEffect(style);
 #endif
     updateBackdropRoot();
+    updateScreenCaptureProtection();
     updateBlendMode(style);
 #if ENABLE(VIDEO)
     updateVideoGravity(style);
@@ -1087,6 +1089,12 @@ bool RenderLayerBacking::updateBackdropRoot()
     return true;
 }
 
+void RenderLayerBacking::updateScreenCaptureProtection()
+{
+    CheckedPtr innerBlock = dynamicDowncast<RenderTextControlInnerBlock>(renderer());
+    m_graphicsLayer->setHidesFromScreenCapture(innerBlock && innerBlock->shouldHideFromScreenCapture());
+}
+
 void RenderLayerBacking::updateBlendMode(const Style::ComputedStyle& style)
 {
     // FIXME: where is the blend mode updated when m_ancestorClippingStacks come and go?
@@ -1370,6 +1378,7 @@ void RenderLayerBacking::updateConfigurationAfterStyleChange()
     updateAppleVisualEffect(style);
 #endif
     updateBackdropRoot();
+    updateScreenCaptureProtection();
     updateBlendMode(style);
     updateContentsScalingFilters(style);
 
@@ -1585,6 +1594,8 @@ bool RenderLayerBacking::updateConfiguration(const RenderLayer* compositingAnces
     if (updateBackdropRoot())
         layerConfigChanged = true;
 
+    updateScreenCaptureProtection();
+
     if (layerConfigChanged)
         updatePaintingPhases();
 
@@ -1771,10 +1782,8 @@ void RenderLayerBacking::updateAnimationExtent()
         if (!styleable || !styleable->isRunningOrAboutToRunAcceleratedTransformRelatedAnimation())
             return { };
         LayoutRect animatedBounds;
-        if (m_owningLayer.getOverlapBoundsIncludingChildrenAccountingForTransformAnimations(animatedBounds, RenderLayer::IncludeCompositedDescendants)) {
-            // FIXME: Remove suppression once rdar://189998444 is fixed.
-            SUPPRESS_MEMORY_UNSAFE_CAST return FloatRect(animatedBounds);
-        }
+        if (m_owningLayer.getOverlapBoundsIncludingChildrenAccountingForTransformAnimations(animatedBounds, RenderLayer::IncludeCompositedDescendants))
+            return FloatRect(animatedBounds);
         return { };
     };
     m_graphicsLayer->setAnimationExtent(computeAnimationExtent());
@@ -1798,6 +1807,7 @@ void RenderLayerBacking::updateGeometry(const RenderLayer* compositedAncestor)
     updateAppleVisualEffect(style);
 #endif
     updateBackdropRoot();
+    updateScreenCaptureProtection();
     updateBlendMode(style);
     updateContentsScalingFilters(style);
 
@@ -2000,8 +2010,7 @@ void RenderLayerBacking::updateGeometry(const RenderLayer* compositedAncestor)
         } else if (hasClippingLayer()) {
             // If we have a clipping layer (which clips descendants), then the foreground layer is a child of it,
             // so that it gets correctly sorted with children. In that case, position relative to the clipping layer.
-            // FIXME: Remove suppression once rdar://189998444 is fixed.
-            SUPPRESS_MEMORY_UNSAFE_CAST outSize = FloatSize(clippingBox.size());
+            outSize = FloatSize(clippingBox.size());
             outOffset = toFloatSize(clippingBox.location());
         } else {
             outSize = primaryGraphicsLayerRect.size();
@@ -2477,7 +2486,7 @@ bool RenderLayerBacking::maintainsEventRegion() const
         return true;
 #endif
 #if ENABLE(WHEEL_EVENT_REGIONS)
-    if (renderer().document().hasWheelEventHandlers())
+    if (renderer().document().hasWheelEventHandlers() || renderer().document().mayHaveListBoxes())
         return true;
 #endif
 #if ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
@@ -3882,7 +3891,8 @@ bool RenderLayerBacking::isSimpleContainerCompositingLayer(PaintedContentsInfo& 
     if (contentsInfo.paintsBoxDecorations() || contentsInfo.paintsContent())
         return false;
 
-    if (renderer().style().backgroundLayers().usedFirst().clip() == FillBox::Text)
+    if (renderer().style().backgroundLayers().usedFirst().clip() == FillBox::Text
+        || renderer().style().backgroundLayers().usedFirst().clip() == FillBox::BorderAreaText)
         return false;
     
     if (renderer().isDocumentElementRenderer() && m_owningLayer.isolatesCompositedBlending())

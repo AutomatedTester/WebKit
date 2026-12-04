@@ -1111,6 +1111,19 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
     protect(_page->configuration().processPool())->setPrintProcessIdleTimeoutForTesting(Seconds { timeout });
 }
 
+- (void)_setAlwaysUsePrintProcessForRemoteSnapshottingForTesting:(BOOL)alwaysUse
+{
+    _page->setAlwaysUsePrintProcessForRemoteSnapshottingForTesting(alwaysUse);
+}
+
+- (void)_printProcessDrawingCountsForTesting:(void(^)(NSUInteger, NSUInteger))completionHandler
+{
+    Ref gpuProcess = WebKit::GPUProcessProxy::getOrCreate();
+    gpuProcess->printProcessDrawingCountsForTesting([completionHandler = makeBlockPtr(completionHandler)](uint64_t drawnInPrintProcess, uint64_t drawnAfterPrintProcessFailed) {
+        completionHandler(drawnInPrintProcess, drawnAfterPrintProcessFailed);
+    });
+}
+
 - (void)_endPrintingForTesting:(void(^)(void))completionHandler
 {
     _page->endPrinting([completionHandler = makeBlockPtr(completionHandler)] {
@@ -1662,8 +1675,8 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
     Ref connection = process->connection();
 
 #if HAVE(LIBPROC)
-    // This approach should work on macOS outside of Apple Internal builds.
-    if (auto pid = connection->remoteProcessID()) {
+    // The connection's peer pid is unavailable for ExtensionKit processes.
+    if (auto pid = process->processID()) {
         char path[PROC_PIDPATHINFO_MAXSIZE] = "\0";
         int length = proc_pidpath(pid, path, sizeof(path));
         if (length > 0) {
@@ -1795,6 +1808,34 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse)
     auto completionHandlerCopy = makeBlockPtr(completionHandler);
     protect(protect(_page->websiteDataStore())->networkProcess())->lastPageLoadNetworkActivityCompletionCodeForTesting(_page->sessionID(), _page->webPageIDInMainFrameProcess(), [completionHandlerCopy = WTF::move(completionHandlerCopy)](std::optional<WebKit::NetworkActivityTracker::CompletionCode> code) {
         completionHandlerCopy(code ? @(static_cast<uint8_t>(*code)) : nil);
+    });
+}
+
+- (void)_setNavigationResponseProcessSwapReplyHandlerForTesting:(void (^)(_WKNavigationResponseProcessSwapDecision, void (^)(void)))handler
+{
+    RefPtr pageForTesting = _page->pageForTesting();
+    if (!pageForTesting)
+        return;
+
+    if (!handler) {
+        pageForTesting->setNavigationResponseProcessSwapReplyHandler(nullptr);
+        return;
+    }
+
+    pageForTesting->setNavigationResponseProcessSwapReplyHandler([handler = makeBlockPtr(handler)](const WebKit::NavigationResponseProcessSwapResult& result, CompletionHandler<void()>&& sendReply) {
+        // Keeps the block alive if it clears the handler.
+        auto protectedHandler = handler;
+        auto decision = WTF::switchOn(result,
+            [](WebCore::ProcessIdentifier) {
+                return _WKNavigationResponseProcessSwapDecisionSwap;
+            }, [](WebKit::NavigationResponseWithoutProcessSwap withoutProcessSwap) {
+                return withoutProcessSwap == WebKit::NavigationResponseWithoutProcessSwap::ResumeLoad ? _WKNavigationResponseProcessSwapDecisionResumeLoad : _WKNavigationResponseProcessSwapDecisionCancelLoad;
+            }
+        );
+        protectedHandler(decision, makeBlockPtr([sendReply = WTF::move(sendReply)] mutable {
+            if (sendReply)
+                sendReply();
+        }).get());
     });
 }
 
