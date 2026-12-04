@@ -2734,6 +2734,22 @@ void WebPage::loadURLInFrame(URL&& url, const String& referrer, FrameIdentifier 
     coreLocalFrame->loader().load(FrameLoadRequest(*coreLocalFrame, ResourceRequest(URL { url }, referrer)));
 }
 
+void WebPage::navigateFrameToFragment(URL&& url, FrameIdentifier frameID)
+{
+    RefPtr frame = WebProcess::singleton().webFrame(frameID);
+    if (!frame)
+        return;
+
+    RefPtr coreLocalFrame = frame->coreLocalFrame();
+    if (!coreLocalFrame || !coreLocalFrame->document())
+        return;
+
+    // FrameLoader::load() reloads the document when it is asked for the URL the document is already at. A navigation
+    // that starts like one requested by the document itself navigates to the fragment instead, whether or not the
+    // fragment changes (https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate-fragid).
+    coreLocalFrame->loader().changeLocation(url, selfTargetFrameName(), nullptr, ReferrerPolicy::EmptyString, ShouldOpenExternalURLsPolicy::ShouldNotAllow);
+}
+
 void WebPage::loadDataInFrame(std::span<const uint8_t> data, String&& type, String&& encodingName, URL&& baseURL, FrameIdentifier frameID, const AgentClusterAssignment& agentClusterAssignment)
 {
     RefPtr frame = WebProcess::singleton().webFrame(frameID);

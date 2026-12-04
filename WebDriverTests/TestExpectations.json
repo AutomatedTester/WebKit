@@ -2626,7 +2626,7 @@
                 "expected": { "all": { "status": ["PASS"], "bug": "webkit.org/b/288338"}}
             },
             "test_browsing_context_navigate[#foo-#foo]": {
-                "expected": { "all": { "status": ["TIMEOUT"], "bug": "webkit.org/b/330783"}}
+                "expected": { "all": { "status": ["PASS"]}}
             },
             "test_iframe": {
                 "expected": { "all": { "status": ["PASS"], "bug": "webkit.org/b/288339"}}
@@ -2903,13 +2903,13 @@
                 "expected": { "all": { "status": ["PASS"]}}
             },
             "test_navigate_in_iframe_to_current_fragment[none]": {
-                "expected": { "all": { "status": ["FAIL"], "bug": "webkit.org/b/330783"}}
+                "expected": { "all": { "status": ["PASS"]}}
             },
             "test_navigate_in_iframe_to_current_fragment[interactive]": {
-                "expected": { "all": { "status": ["FAIL"], "bug": "webkit.org/b/330783"}}
+                "expected": { "all": { "status": ["PASS"]}}
             },
             "test_navigate_in_iframe_to_current_fragment[complete]": {
-                "expected": { "all": { "status": ["FAIL"], "bug": "webkit.org/b/330783"}}
+                "expected": { "all": { "status": ["PASS"]}}
             }
         }
     },

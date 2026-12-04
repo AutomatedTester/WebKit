@@ -325,6 +325,12 @@ void WebFrameProxy::loadURL(const URL& url, const String& referrer)
         page->sendToProcessContainingFrame(m_frameID, Messages::WebPage::LoadURLInFrame(url, referrer, m_frameID));
 }
 
+void WebFrameProxy::navigateToFragment(const URL& url)
+{
+    if (RefPtr page = m_page)
+        page->sendToProcessContainingFrame(m_frameID, Messages::WebPage::NavigateFrameToFragment(url, m_frameID));
+}
+
 void WebFrameProxy::loadData(std::span<const uint8_t> data, const String& type, const String& encodingName, const URL& baseURL)
 {
     ASSERT(!isMainFrame());

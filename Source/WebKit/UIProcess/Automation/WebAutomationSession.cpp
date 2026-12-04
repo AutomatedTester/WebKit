@@ -1555,11 +1555,11 @@ void WebAutomationSession::navigateBrowsingContextForBidi(const Inspector::Proto
     RefPtr<API::Navigation> awaitedNavigation;
     // A fragment navigation stays in the current document, and WebCore reports it with that document's navigation
     // rather than the new one, so only navigations to another document are awaited. WebCore tells the two apart by
-    // the committed document's URL, not by the URL of a load that is still in flight. A navigation to the fragment
-    // the document is already at is reported only as a pop, which completes the command (see
-    // sameDocumentNavigationOccurredForFrame()). WebFrameProxy::loadURL() currently reloads a child frame for such a
-    // URL instead (https://webkit.org/b/330783), but its command is marked the same way, so that it does not wait out
-    // the page load timeout if only the pop is reported.
+    // the committed document's URL, not by the URL of a load that is still in flight. A navigation to the URL the
+    // document is already at, fragment included, is a fragment navigation too, but WebPageProxy::loadRequest() and
+    // WebFrameProxy::loadURL() reload the document for it, so it is started the way a navigation requested by the
+    // document is. It has no API::Navigation, and is reported as a pop, which completes the command (see
+    // sameDocumentNavigationOccurredForFrame()).
     URL committedURL = frame->url();
     if (frame->isMainFrame()) {
         Ref pageLoadState = page->pageLoadState();
@@ -1567,7 +1567,9 @@ void WebAutomationSession::navigateBrowsingContextForBidi(const Inspector::Proto
     }
     bool isFragmentNavigation = targetURL.hasFragmentIdentifier() && equalIgnoringFragmentIdentifier(targetURL, committedURL);
     pending->isFragmentNavigation = isFragmentNavigation;
-    if (frame->isMainFrame()) {
+    if (isFragmentNavigation && targetURL == committedURL)
+        frame->navigateToFragment(targetURL);
+    else if (frame->isMainFrame()) {
         if (RefPtr navigation = page->loadRequest(WTF::move(targetURL))) {
             pending->navigationID = navigation->navigationID();
             if (!isFragmentNavigation)
@@ -2058,6 +2060,9 @@ bool WebAutomationSession::reportSameDocumentNavigationForFrame(const WebFramePr
         // says that it is one. Any other same-document traversal is a history update, which is what the web
         // platform tests expect for history.back() across pushState entries.
         if (isNavigationToCurrentFragment) {
+            // Only a main frame's pop comes with a navigation.
+            if (!navigationID)
+                navigationID = WebCore::NavigationIdentifier::generate();
             reportFragmentNavigation();
             return true;
         }
