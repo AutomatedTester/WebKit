@@ -492,6 +492,17 @@ void RemoteGraphicsContextProxy::drawDotsForDocumentMarker(const FloatRect& rect
     send(Messages::RemoteGraphicsContext::DrawDotsForDocumentMarker(rect, style));
 }
 
+void RemoteGraphicsContextProxy::drawFreeformGradient(FreeformGradient& gradient, const FloatRect& destination)
+{
+    auto identifier = recordResourceUse(gradient);
+    if (!identifier)
+        return;
+
+    sendPendingDrawsIfNecessary();
+    appendStateChangeItemIfNecessary();
+    send(Messages::RemoteGraphicsContext::DrawFreeformGradient(*identifier, destination));
+}
+
 void RemoteGraphicsContextProxy::drawMeshGradient(MeshGradient& gradient, const FloatRect& destination)
 {
     auto identifier = recordResourceUse(gradient);
@@ -887,6 +898,17 @@ std::optional<RemoteGradientIdentifier> RemoteGraphicsContextProxy::recordResour
     return renderingBackend->remoteResourceCacheProxy().recordGradientUse(gradient);
 }
 
+std::optional<RemoteFreeformGradientIdentifier> RemoteGraphicsContextProxy::recordResourceUse(FreeformGradient& gradient)
+{
+    RefPtr renderingBackend = m_renderingBackend;
+    if (!renderingBackend) [[unlikely]] {
+        ASSERT_NOT_REACHED();
+        return std::nullopt;
+    }
+
+    return renderingBackend->remoteResourceCacheProxy().recordFreeformGradientUse(gradient);
+}
+
 std::optional<RemoteMeshGradientIdentifier> RemoteGraphicsContextProxy::recordResourceUse(MeshGradient& gradient)
 {
     RefPtr renderingBackend = m_renderingBackend.get();
@@ -1085,6 +1107,7 @@ void RemoteGraphicsContextProxy::abandon()
 
 // Instantiate the send() helper for the few subclass messages here to avoid listing it in the header.
 template void RemoteGraphicsContextProxy::send<Messages::RemoteSnapshotRecorder::DrawSnapshotFrame>(Messages::RemoteSnapshotRecorder::DrawSnapshotFrame&&);
+template void RemoteGraphicsContextProxy::send<Messages::RemoteSnapshotRecorder::DrawPDFPage>(Messages::RemoteSnapshotRecorder::DrawPDFPage&&);
 
 }
 

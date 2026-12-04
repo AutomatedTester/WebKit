@@ -31,6 +31,7 @@
 
 #include <JavaScriptCore/CallFrameInlines.h>
 #include <JavaScriptCore/CodeBlockHash.h>
+#include <JavaScriptCore/DFGCommon.h>
 #include <JavaScriptCore/DirectEvalCodeCache.h>
 #include <JavaScriptCore/ICStatusMap.h>
 #include <JavaScriptCore/JSCell.h>
@@ -804,7 +805,12 @@ public:
     mutable ConcurrentJSLock m_lock;
 
 #if ENABLE(JIT)
-    unsigned m_capabilityLevelState : 2; // DFG::CapabilityLevel
+    unsigned m_capabilityLevelState : 2 { DFG::CapabilityLevelNotSet }; // DFG::CapabilityLevel
+    static constexpr unsigned uncountedReoptimizationsBits = 2;
+    unsigned m_uncountedCoverageReoptimizations : uncountedReoptimizationsBits { 0 };
+    unsigned m_uncountedWatchpointReoptimizations : uncountedReoptimizationsBits { 0 };
+    static constexpr unsigned maxUncountedReoptimizations = 3;
+    static_assert(maxUncountedReoptimizations < (1u << uncountedReoptimizationsBits));
 #endif
 
     bool m_didFailJITCompilation : 1;
@@ -881,6 +887,7 @@ protected:
 #endif
 #if ENABLE(DFG_JIT)
     void tallyFrequentExitSites();
+    bool hasOnlyExitedForInadequateCoverage();
 #else
     void tallyFrequentExitSites() { }
 #endif
@@ -988,7 +995,7 @@ public:
     void* m_jitData { nullptr };
 private:
 #endif
-    RefPtr<MetadataTable> m_metadata;
+    const RefPtr<MetadataTable> m_metadata;
 #if ENABLE(DFG_JIT)
     // This is relevant to non-DFG code blocks that serve as the profiled code block
     // for DFG code blocks.

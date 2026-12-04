@@ -37,7 +37,13 @@ using CVPixelBufferPoolRef = struct __CVPixelBufferPool*;
 typedef struct CF_BRIDGED_TYPE(id) __CVBuffer *CVPixelBufferRef;
 
 namespace WebCore {
+class ColorSpace;
 class ProcessIdentity;
+enum class VideoPixelFormat;
+struct PlatformVideoColorSpace;
+namespace PlanarImageConverter {
+struct SampleFormat;
+}
 
 // Creates CVPixelBufferPool that creates CVPixelBuffers backed by IOSurfaces.
 // These buffers can be for example sent through IPC.
@@ -54,18 +60,26 @@ WEBCORE_EXPORT std::expected<RetainPtr<CVPixelBufferRef>, CVReturn> createCVPixe
 WEBCORE_EXPORT RetainPtr<CGColorSpaceRef> createCGColorSpaceForCVPixelBuffer(CVPixelBufferRef);
 
 WEBCORE_EXPORT CGImageAlphaInfo alphaInfoForCVPixelBuffer(CVPixelBufferRef);
+
+// Returns the color space of a video frame of 8-bit RGB contents in the color space, or nullopt when
+// a video frame cannot describe it.
+WEBCORE_EXPORT std::optional<PlatformVideoColorSpace> videoColorSpaceForRGBContents(const ColorSpace&);
+// Attaches the color space of a video frame of RGB contents, which the readers of the frame take it from.
 void setAlphaInfoForCVPixelBuffer(CVPixelBufferRef, CGImageAlphaInfo);
 
 std::span<const OSType> pixelFormatsWithAlphaPlane();
-bool isPixelFormatWithAlphaPlane(OSType);
+WEBCORE_EXPORT bool isPixelFormatWithAlphaPlane(OSType);
 std::optional<int> bitDepthOfPixelFormatWithAlphaPlane(OSType);
-std::optional<OSType> pixelFormatWithAlpha(OSType colorFormat);
 std::expected<RetainPtr<CVPixelBufferRef>, CVReturn> createPixelBufferWithAlpha(CVPixelBufferRef colorBuffer, CVPixelBufferRef alphaBuffer, CVPixelBufferPoolRef);
 bool copyAlphaIntoAlphaPlane(CVPixelBufferRef destination, CVPixelBufferRef alphaBuffer);
-bool copyAlphaFromLumaPlane(CVPixelBufferRef alphaBuffer, std::span<uint8_t> destination, size_t destinationBytesPerRow);
-bool copyI420ToPixelBuffer(std::span<const uint8_t> source, size_t width, size_t height, CVPixelBufferRef destination);
-RetainPtr<CVPixelBufferRef> createBiPlanarPixelBufferFromColorPlanes(CVPixelBufferRef);
-bool copyAlphaPlaneToBGRAPixelBuffer(CVPixelBufferRef source, CVPixelBufferRef destination);
+bool copyAlphaFromLumaPlane(CVPixelBufferRef alphaBuffer, std::span<uint8_t> destination, PlanarImageConverter::SampleFormat);
+bool copyPlanarYUVToPixelBuffer(std::span<const uint8_t> source, VideoPixelFormat sourceFormat, bool isFullRange, CVPixelBufferRef destination);
+// The color planes of a pixel buffer with an alpha plane, in the bi-planar format with the same layout.
+WEBCORE_EXPORT RetainPtr<CVPixelBufferRef> createPixelBufferWithoutAlphaPlane(CVPixelBufferRef);
+// VideoToolbox doesn't support the pixel formats WebKit registers: those are replaced by their color planes, without alpha.
+// Returns null when the buffer is null or the copy fails.
+RetainPtr<CVPixelBufferRef> pixelBufferForVideoToolbox(CVPixelBufferRef);
+bool copyAlphaPlaneToAlphaChannel(CVPixelBufferRef source, CVPixelBufferRef destination);
 
 // Should be called with non-empty ProcessIdentity.
 WEBCORE_EXPORT void setOwnershipIdentityForCVPixelBuffer(CVPixelBufferRef, const ProcessIdentity&);

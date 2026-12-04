@@ -513,7 +513,12 @@ bool ScrollableArea::hasOverlayScrollbars() const
 
 bool ScrollableArea::canShowNonOverlayScrollbars() const
 {
-    return canHaveScrollbars() && !ScrollbarTheme::theme().usesOverlayScrollbars();
+    return canHaveScrollbars() && !usesOverlayScrollbars();
+}
+
+ScrollbarStyle ScrollableArea::scrollbarStyle() const
+{
+    return scrollbarStyleOverride().value_or(ScrollbarTheme::theme().scrollbarStyle());
 }
 
 void ScrollableArea::setScrollbarOverlayStyle(ScrollbarOverlayStyle overlayStyle)
@@ -726,7 +731,11 @@ void ScrollableArea::resnapAfterLayout()
         auto position = scrollPositionFromOffset(correctedOffset);
         if (scrollAnimationStatus() == ScrollAnimationStatus::NotAnimating) {
             auto scrollTypeScope = ScrollTypeScope(*this, ScrollType::Programmatic);
-            scrollToOffsetWithoutAnimation(correctedOffset);
+            if (prefersSmoothScrolling()) {
+                registerScrollableAreaForAnimatedScroll();
+                scrollToPositionWithAnimation(position, ScrollPositionChangeOptions::createProgrammaticWithOptions(ScrollClamping::Clamped, ScrollIsAnimated::Yes, ScrollSnapPointSelectionMethod::Closest));
+            } else
+                scrollToOffsetWithoutAnimation(correctedOffset);
         } else {
             // Resnapping corrects the position rather than scrolling to an edge of the document, so it uses the default curve.
             scrollAnimator->retargetRunningAnimation(position, ScrollAnimationCurve::Default);

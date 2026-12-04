@@ -30,7 +30,7 @@
 #include "BackgroundPainter.h"
 #include "BitmapImage.h"
 #include "BlendingKeyframes.h"
-#include "BorderShape.h"
+#include "BorderShapePainter.h"
 #include "CSSPropertyNames.h"
 #include "CachedImage.h"
 #include "CanvasRenderingContext2DBase.h"
@@ -560,11 +560,8 @@ static TiledBacking::TileCoverage computeOverflowTiledBackingCoverage(const Rend
 void RenderLayerBacking::adjustTiledBackingCoverage()
 {
     CheckedRef owningLayer = m_owningLayer;
-    if (m_isFrameLayerWithTiledBacking) {
-        auto tileCoverage = computePageTiledBackingCoverage(owningLayer);
-        if (CheckedPtr tiledBacking = this->tiledBacking())
-            tiledBacking->setTileCoverage(tileCoverage);
-    }
+    if (m_isFrameLayerWithTiledBacking)
+        protect(m_graphicsLayer)->setTileCoverage(computePageTiledBackingCoverage(owningLayer));
 
     if (owningLayer->hasCompositedScrollableOverflow() && m_scrolledContentsLayer) {
         auto tileCoverage = computeOverflowTiledBackingCoverage(owningLayer);
@@ -742,7 +739,7 @@ bool RenderLayerBacking::shouldSetContentsDisplayDelegate() const
 
 bool RenderLayerBacking::hasContentsDisplayDelegate() const
 {
-    return m_graphicsLayer && m_graphicsLayer->hasContentsDisplayDelegate();
+    return m_graphicsLayer && protect(m_graphicsLayer)->hasContentsDisplayDelegate();
 }
 
 #if PLATFORM(IOS_FAMILY)
@@ -1069,7 +1066,7 @@ void RenderLayerBacking::updateBackdropFiltersGeometry()
     Ref graphicsLayer = *m_graphicsLayer;
     FloatRoundedRect backdropFiltersRect;
     if (renderBox->style().border().hasBorderRadius() && !renderBox->hasClip()) {
-        auto borderShape = BorderShape::shapeForBorderRect(renderBox->usedStyle(), renderBox->borderBoxRect());
+        auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(renderBox->usedStyle(), renderBox->borderBoxRect());
         auto roundedBoxRect = borderShape.deprecatedRoundedRect();
         roundedBoxRect.move(contentOffsetInCompositingLayer());
         backdropFiltersRect = roundedBoxRect.pixelSnappedRoundedRectForPainting(pixelSnappingScaleFactor());
@@ -1115,7 +1112,7 @@ bool RenderLayerBacking::updateBackdropRoot()
 void RenderLayerBacking::updateScreenCaptureProtection()
 {
     CheckedPtr innerBlock = dynamicDowncast<RenderTextControlInnerBlock>(renderer());
-    m_graphicsLayer->setHidesFromScreenCapture(innerBlock && innerBlock->shouldHideFromScreenCapture());
+    protect(m_graphicsLayer)->setHidesFromScreenCapture(innerBlock && innerBlock->shouldHideFromScreenCapture());
 }
 
 void RenderLayerBacking::updateBlendMode(const Style::ComputedStyle& style)
@@ -1195,7 +1192,7 @@ void RenderLayerBacking::updateAppleVisualEffect(const Style::ComputedStyle& sty
     if (appleVisualEffectIsHostedMaterial(style.appleVisualEffect())) {
         if (CheckedPtr renderBox = dynamicDowncast<RenderBox>(renderer())) {
             if (renderBox->style().border().hasBorderRadius()) {
-                auto borderShape = BorderShape::shapeForBorderRect(renderBox->usedStyle(), renderBox->borderBoxRect());
+                auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(renderBox->usedStyle(), renderBox->borderBoxRect());
                 auto roundedBoxRect = borderShape.deprecatedRoundedRect();
                 roundedBoxRect.move(contentOffsetInCompositingLayer());
                 visualEffectData.borderRect = roundedBoxRect.pixelSnappedRoundedRectForPainting(pixelSnappingScaleFactor());
@@ -1470,7 +1467,7 @@ bool RenderLayerBacking::updateConfiguration(const RenderLayer* compositingAnces
     if (usesCompositedScrolling) {
         // If it's scrollable, it has to be a box.
         CheckedRef renderBox = downcast<RenderBox>(renderer);
-        auto borderShape = BorderShape::shapeForBorderRect(renderBox->usedStyle(), renderBox->borderBoxRect());
+        auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(renderBox->usedStyle(), renderBox->borderBoxRect());
         FloatRoundedRect contentsClippingRect = borderShape.deprecatedPixelSnappedInnerRoundedRect(pixelSnappingScaleFactor());
         needsDescendantsClippingLayer = contentsClippingRect.hasNonZeroRadii();
     } else
@@ -1802,7 +1799,7 @@ static FloatRoundedRect contentsClippingRectForCornerShape(const FloatRoundedRec
     return clippingRect;
 }
 
-static void setContentsClipShapePath(GraphicsLayer& graphicsLayer, const Style::ComputedStyle& style, const BorderShape& borderShape, float pixelSnappingScaleFactor, const FloatSize& offset)
+static void setContentsClipShapePath(GraphicsLayer& graphicsLayer, const Style::ComputedStyle& style, const Paint::BorderShapePainter& borderShape, float pixelSnappingScaleFactor, const FloatSize& offset)
 {
     if (!style.border().hasCornerShapeOutsideRoundedRect()) {
         if (!graphicsLayer.contentsClipShapePath().isEmpty())
@@ -1968,7 +1965,7 @@ void RenderLayerBacking::updateGeometry(const RenderLayer* compositedAncestor)
 
         auto computeMasksToBoundsRect = [&] {
             if ((renderer->hasClipPath() || renderer->usedStyle().hasBorderRadius())) {
-                auto borderShape = BorderShape::shapeForBorderRect(renderer->usedStyle(), owningLayer->rendererBorderBoxRect());
+                auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(renderer->usedStyle(), owningLayer->rendererBorderBoxRect());
                 auto contentsClippingRect = contentsClippingRectForCornerShape(borderShape.deprecatedPixelSnappedInnerRoundedRect(pixelSnappingScaleFactor), style);
                 contentsClippingRect.move(LayoutSize(-clipLayer->offsetFromRenderer()));
                 return contentsClippingRect;
@@ -1980,7 +1977,7 @@ void RenderLayerBacking::updateGeometry(const RenderLayer* compositedAncestor)
         clipLayer->setContentsClippingRect(computeMasksToBoundsRect());
 
         if (CheckedPtr box = dynamicDowncast<RenderBox>(renderer)) {
-            auto borderShape = BorderShape::shapeForBorderRect(box->usedStyle(), owningLayer->rendererBorderBoxRect());
+            auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(box->usedStyle(), owningLayer->rendererBorderBoxRect());
             setContentsClipShapePath(*clipLayer, style, borderShape, pixelSnappingScaleFactor, -clipLayer->offsetFromRenderer());
         }
     }
@@ -2173,15 +2170,16 @@ void RenderLayerBacking::adjustOverflowControlsPositionRelativeToAncestor(const 
 
 void RenderLayerBacking::setLocationOfScrolledContents(ScrollOffset scrollOffset, ScrollingLayerPositionAction setOrSync)
 {
+    Ref scrollContainerLayer = *m_scrollContainerLayer;
     if (setOrSync == ScrollingLayerPositionAction::Sync)
-        m_scrollContainerLayer->syncBoundsOrigin(scrollOffset);
+        scrollContainerLayer->syncBoundsOrigin(scrollOffset);
     else
-        m_scrollContainerLayer->setBoundsOrigin(scrollOffset);
+        scrollContainerLayer->setBoundsOrigin(scrollOffset);
 }
 
 void RenderLayerBacking::updateScrollOffset(ScrollOffset scrollOffset)
 {
-    auto* scrollableArea = m_owningLayer.scrollableArea();
+    CheckedPtr scrollableArea = m_owningLayer.scrollableArea();
     ASSERT(scrollableArea);
 
     if (scrollableArea->currentScrollType() == ScrollType::User) {
@@ -2199,6 +2197,8 @@ void RenderLayerBacking::updateScrollOffset(ScrollOffset scrollOffset)
 
 void RenderLayerBacking::updateAfterDescendants()
 {
+    updateAnimationExtent();
+
     // FIXME: this potentially duplicates work we did in updateConfiguration().
     PaintedContentsInfo contentsInfo(*this);
     Ref graphicsLayer = *m_graphicsLayer;
@@ -2352,7 +2352,12 @@ void RenderLayerBacking::updateHostedPromotedChildren()
 
 void RenderLayerBacking::updateIsHostedInSpatialPortalScene()
 {
-    m_graphicsLayer->setIsHostedInSpatialPortalScene(!!hostingSpatialPortalController());
+    bool isHosted = !!hostingSpatialPortalController();
+    if (m_graphicsLayer->isHostedInSpatialPortalScene() == isHosted)
+        return;
+
+    m_owningLayer.clearClipRectsIncludingDescendants(RootRelativeClipRects);
+    m_graphicsLayer->setIsHostedInSpatialPortalScene(isHosted);
 }
 
 SpatialPortalController* RenderLayerBacking::promotedChildPortalController() const
@@ -2541,7 +2546,7 @@ void RenderLayerBacking::updateContentsRects()
 
 #if HAVE(CORE_ANIMATION_SEPARATED_LAYERS)
         if (RenderLayerCompositor::isSeparated(renderer)) {
-            auto borderShape = BorderShape::shapeForBorderRect(renderVideo->usedStyle(), renderVideo->borderBoxRect());
+            auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(renderVideo->usedStyle(), renderVideo->borderBoxRect());
             auto contentsClippingRect = contentsClippingRectForCornerShape(borderShape.deprecatedPixelSnappedInnerRoundedRect(pixelSnappingScaleFactor()), renderVideo->style());
             contentsClippingRect.move(contentOffsetInCompositingLayer());
             graphicsLayer->setContentsClippingRect(contentsClippingRect);
@@ -2586,7 +2591,7 @@ void RenderLayerBacking::updateContentsRects()
 
     if (needsContentsClippingRectUpdate) {
         if (CheckedPtr renderBox = dynamicDowncast<RenderBox>(renderer)) {
-            auto borderShape = BorderShape::shapeForBorderRect(renderBox->usedStyle(), renderBox->borderBoxRect());
+            auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(renderBox->usedStyle(), renderBox->borderBoxRect());
             auto contentsClippingRect = contentsClippingRectForCornerShape(borderShape.deprecatedPixelSnappedInnerRoundedRect(pixelSnappingScaleFactor()), renderBox->style());
             contentsClippingRect.move(contentOffsetInCompositingLayer());
             graphicsLayer->setContentsClippingRect(contentsClippingRect);
@@ -2673,7 +2678,8 @@ void RenderLayerBacking::updateDrawsContent(PaintedContentsInfo& contentsInfo)
 #if ENABLE(ASYNC_SCROLLING)
 bool RenderLayerBacking::maintainsEventRegion() const
 {
-    if (!m_owningLayer.page().scrollingCoordinator())
+    RefPtr scrollingCoordinator = protect(m_owningLayer.page())->scrollingCoordinator();
+    if (!scrollingCoordinator)
         return false;
 
     if (paintsIntoCompositedAncestor())
@@ -2688,7 +2694,7 @@ bool RenderLayerBacking::maintainsEventRegion() const
 #endif
 #if ENABLE(EDITABLE_REGION)
     LOG_WITH_STREAM(EventRegions, stream << "RenderLayerBacking: " << this << " maintainsEventRegion - mayHaveEditableElements: " << renderer().document().mayHaveEditableElements() << " shouldBuildEditableRegion: " << renderer().page().shouldBuildEditableRegion());
-    if (renderer().document().mayHaveEditableElements() && renderer().page().shouldBuildEditableRegion())
+    if (renderer().document().mayHaveEditableElements() && protect(renderer().page())->shouldBuildEditableRegion())
         return true;
 #endif
 #if ENABLE(WHEEL_EVENT_REGIONS)
@@ -2701,7 +2707,7 @@ bool RenderLayerBacking::maintainsEventRegion() const
 #endif
 #if ENABLE(TOUCH_EVENT_REGIONS)
     if (renderer().document().shouldUseTouchEventRegions()) {
-        if (renderer().document().hasTouchEventHandlers())
+        if (protect(renderer().document())->hasTouchEventHandlers())
             return true;
         if (renderer().document().needsPointerEventHandlingForPopoverOrDialog())
             return true;
@@ -2715,7 +2721,7 @@ bool RenderLayerBacking::maintainsEventRegion() const
     if (!settings->asyncFrameScrollingEnabled() && !settings->asyncOverflowScrollingEnabled())
         return false;
 
-    if (!m_owningLayer.page().scrollingCoordinator()->hasSubscrollers(renderer().view().frame().rootFrame().frameID()))
+    if (!scrollingCoordinator->hasSubscrollers(renderer().view().frame().rootFrame().frameID()))
         return false;
 
     return true;
@@ -2738,7 +2744,7 @@ void RenderLayerBacking::updateEventRegion()
 
     TraceScope scope(ComputeEventRegionsStart, ComputeEventRegionsEnd);
 
-    auto visibleToHitTesting = renderer().visibleToHitTesting();
+    auto visibleToHitTesting = protect(renderer())->visibleToHitTesting();
 
     auto setEventRegionToLayerBounds = [&](GraphicsLayer* graphicsLayer) {
         if (!graphicsLayer)
@@ -2747,7 +2753,7 @@ void RenderLayerBacking::updateEventRegion()
         EventRegion eventRegion;
         auto eventRegionContext = eventRegion.makeContext();
         if (visibleToHitTesting)
-            eventRegionContext->unite(FloatRoundedRect(FloatRect({ }, graphicsLayer->size())), renderer(), renderer().style());
+            eventRegionContext->unite(FloatRoundedRect(FloatRect({ }, graphicsLayer->size())), protect(renderer()), protect(renderer().style()));
 
 #if ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
         eventRegionContext->copyInteractionRegionsToEventRegion(renderer().document().settings().interactionRegionMinimumCornerRadius());
@@ -2759,7 +2765,7 @@ void RenderLayerBacking::updateEventRegion()
         NullGraphicsContext nullContext;
         EventRegion eventRegion;
 #if ENABLE(EDITABLE_REGION)
-        if (renderer().page().shouldBuildEditableRegion())
+        if (protect(renderer().page())->shouldBuildEditableRegion())
             eventRegion.ensureEditableRegion();
 #endif
         auto eventRegionContext = eventRegion.makeContext();
@@ -2773,13 +2779,13 @@ void RenderLayerBacking::updateEventRegion()
             if (&graphicsLayer == m_scrolledContentsLayer) {
                 // Initialize scrolled contents layer with layer-sized event region as it can all used for scrolling.
                 // This avoids generating unnecessarily complex event regions. We still need to to do the paint to capture touch-action regions.
-                eventRegionContext->unite(layerBounds, renderer(), renderer().style());
+                eventRegionContext->unite(layerBounds, protect(renderer()), protect(renderer().style()));
             }
         }
 
         if (m_owningLayer.isRenderViewLayer() && (&graphicsLayer == m_graphicsLayer || &graphicsLayer == m_foregroundLayer)) {
             // Event handlers on the root cover the entire layer.
-            eventRegionContext->unite(layerBounds, renderer(), renderer().style());
+            eventRegionContext->unite(layerBounds, protect(renderer()), protect(renderer().style()));
         }
 
         auto dirtyRect = enclosingIntRect(FloatRect(FloatPoint(graphicsLayer.offsetFromRenderer()), graphicsLayer.size()));
@@ -2792,7 +2798,7 @@ void RenderLayerBacking::updateEventRegion()
         graphicsLayer.setEventRegion(WTF::move(eventRegion));
     };
 
-    updateEventRegionForLayer(*m_graphicsLayer);
+    updateEventRegionForLayer(Ref { *m_graphicsLayer });
 
     setEventRegionToLayerBounds(m_scrollContainerLayer.get());
     setEventRegionToLayerBounds(m_layerForHorizontalScrollbar.get());
@@ -2800,10 +2806,10 @@ void RenderLayerBacking::updateEventRegion()
     setEventRegionToLayerBounds(m_layerForScrollCorner.get());
 
     if (m_scrolledContentsLayer)
-        updateEventRegionForLayer(*m_scrolledContentsLayer);
+        updateEventRegionForLayer(Ref { *m_scrolledContentsLayer });
 
     if (m_foregroundLayer)
-        updateEventRegionForLayer(*m_foregroundLayer);
+        updateEventRegionForLayer(Ref { *m_foregroundLayer });
 
     forEachSVGSegmentLayer([&](GraphicsLayer& segmentLayer) {
         updateEventRegionForLayer(segmentLayer);
@@ -2906,11 +2912,11 @@ bool RenderLayerBacking::updateAncestorClippingStack(Vector<CompositedClipData>&
         return false;
 
     if (m_ancestorClippingStack && clippingData.isEmpty()) {
-        m_ancestorClippingStack->clear(compositor());
+        m_ancestorClippingStack->clear(protect(compositor()));
         m_ancestorClippingStack = nullptr;
         
         if (m_overflowControlsHostLayerAncestorClippingStack) {
-            m_overflowControlsHostLayerAncestorClippingStack->clear(compositor());
+            m_overflowControlsHostLayerAncestorClippingStack->clear(protect(compositor()));
             m_overflowControlsHostLayerAncestorClippingStack = nullptr;
         }
         return true;
@@ -2927,10 +2933,10 @@ bool RenderLayerBacking::updateAncestorClippingStack(Vector<CompositedClipData>&
         return false;
     }
     
-    m_ancestorClippingStack->updateWithClipData(compositor(), Vector { clippingData });
+    m_ancestorClippingStack->updateWithClipData(protect(compositor()), Vector { clippingData });
     LOG_WITH_STREAM(Compositing, stream << "layer " << &m_owningLayer << " ancestorClippingStack " << *m_ancestorClippingStack);
     if (m_overflowControlsHostLayerAncestorClippingStack)
-        m_overflowControlsHostLayerAncestorClippingStack->updateWithClipData(compositor(), WTF::move(clippingData));
+        m_overflowControlsHostLayerAncestorClippingStack->updateWithClipData(protect(compositor()), WTF::move(clippingData));
     return true;
 }
 
@@ -2939,7 +2945,7 @@ void RenderLayerBacking::ensureOverflowControlsHostLayerAncestorClippingStack(co
     auto clippingData = m_ancestorClippingStack->compositedClipData();
 
     if (m_overflowControlsHostLayerAncestorClippingStack)
-        m_overflowControlsHostLayerAncestorClippingStack->updateWithClipData(compositor(), WTF::move(clippingData));
+        m_overflowControlsHostLayerAncestorClippingStack->updateWithClipData(protect(compositor()), WTF::move(clippingData));
     else
         m_overflowControlsHostLayerAncestorClippingStack = makeUnique<LayerAncestorClippingStack>(WTF::move(clippingData));
 
@@ -2971,18 +2977,19 @@ void RenderLayerBacking::ensureClippingStackLayers(LayerAncestorClippingStack& c
 {
     for (auto& entry : clippingStack.stack()) {
         if (!entry.clippingLayer) {
-            entry.clippingLayer = createGraphicsLayer(entry.clipData.isOverflowScroll ? "clip for scroller"_s : "ancestor clipping"_s);
-            entry.clippingLayer->setMasksToBounds(true);
-            entry.clippingLayer->setPaintingPhase({ });
+            Ref clippingLayer = createGraphicsLayer(entry.clipData.isOverflowScroll ? "clip for scroller"_s : "ancestor clipping"_s);
+            clippingLayer->setMasksToBounds(true);
+            clippingLayer->setPaintingPhase({ });
+            entry.clippingLayer = WTF::move(clippingLayer);
         }
 
         if (boxNeedingShapeMaskForClip(entry.clipData)) {
             if (!entry.shapeMaskLayer) {
                 entry.shapeMaskLayer = createGraphicsLayer("ancestor clip shape mask"_s, GraphicsLayer::Type::Shape);
-                entry.clippingLayer->setMaskLayer(entry.shapeMaskLayer.copyRef());
+                protect(entry.clippingLayer)->setMaskLayer(entry.shapeMaskLayer.copyRef());
             }
         } else if (entry.shapeMaskLayer) {
-            entry.clippingLayer->setMaskLayer(nullptr);
+            protect(entry.clippingLayer)->setMaskLayer(nullptr);
             GraphicsLayer::unparentAndClear(entry.shapeMaskLayer);
         }
 
@@ -2998,7 +3005,7 @@ void RenderLayerBacking::removeClippingStackLayers(LayerAncestorClippingStack& c
 {
     for (auto& entry : clippingStack.stack()) {
         if (entry.clippingLayer && entry.shapeMaskLayer)
-            entry.clippingLayer->setMaskLayer(nullptr);
+            protect(entry.clippingLayer)->setMaskLayer(nullptr);
         GraphicsLayer::unparentAndClear(entry.shapeMaskLayer);
         GraphicsLayer::unparentAndClear(entry.clippingLayer);
         GraphicsLayer::unparentAndClear(entry.scrollingLayer);
@@ -3009,7 +3016,7 @@ void RenderLayerBacking::connectClippingStackLayers(LayerAncestorClippingStack& 
 {
     auto connectEntryLayers = [](LayerAncestorClippingStack::ClippingStackEntry& entry) {
         if (entry.scrollingLayer)
-            entry.clippingLayer->setChildren({ Ref { *entry.scrollingLayer } });
+            protect(entry.clippingLayer)->setChildren({ Ref { *entry.scrollingLayer } });
     };
 
     auto& clippingEntryStack = clippingStack.stack();
@@ -3023,13 +3030,13 @@ void RenderLayerBacking::connectClippingStackLayers(LayerAncestorClippingStack& 
     }
 
     connectEntryLayers(clippingEntryStack.last());
-    clippingEntryStack.last().parentForSublayers()->removeAllChildren();
+    protect(clippingEntryStack.last().parentForSublayers())->removeAllChildren();
 }
 
 void RenderLayerBacking::updateClippingStackLayerGeometry(LayerAncestorClippingStack& clippingStack, const RenderLayer* compositedAncestor, LayoutRect& parentGraphicsLayerRect)
 {
     // All clipRects in the stack are computed relative to m_owningLayer, so convert them back to compositedAncestor.
-    auto offsetFromCompositedAncestor = toLayoutSize(m_owningLayer.convertToLayerCoords(compositedAncestor, { }, RenderLayer::AdjustForColumns));
+    auto offsetFromCompositedAncestor = toLayoutSize(protect(m_owningLayer)->convertToLayerCoords(compositedAncestor, { }, RenderLayer::AdjustForColumns));
     LayoutRect lastClipLayerRect = parentGraphicsLayerRect;
 
     auto pixelSnappingScaleFactor = this->pixelSnappingScaleFactor();
@@ -3040,39 +3047,42 @@ void RenderLayerBacking::updateClippingStackLayerGeometry(LayerAncestorClippingS
         LayoutRect snappedClippingLayerRect = snappedGraphicsLayer(clippingOffset, clipRect.size(), renderer()).m_snappedRect;
         
         auto clippingLayerPosition = toLayoutPoint(snappedClippingLayerRect.location() - lastClipLayerRect.location());
-        entry.clippingLayer->setPosition(clippingLayerPosition);
-        entry.clippingLayer->setSize(snappedClippingLayerRect.size());
+        Ref clippingGraphicsLayer = *entry.clippingLayer;
+        clippingGraphicsLayer->setPosition(clippingLayerPosition);
+        clippingGraphicsLayer->setSize(snappedClippingLayerRect.size());
 
         clipRect.setLocation({ });
         roundedClipRect.setRect(clipRect);
 
         if (CheckedPtr box = boxNeedingShapeMaskForClip(entry.clipData); box && entry.shapeMaskLayer) {
-            entry.clippingLayer->setContentsClippingRect(contentsClippingRectForCornerShape(FloatRoundedRect(roundedClipRect), box->style()));
+            clippingGraphicsLayer->setContentsClippingRect(contentsClippingRectForCornerShape(FloatRoundedRect(roundedClipRect), protect(box->style())));
 
-            auto borderShape = BorderShape::shapeForBorderRect(box->usedStyle(), box->borderBoxRect());
+            auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(box->usedStyle(), box->borderBoxRect());
             auto shapePath = borderShape.pathForInnerShape(pixelSnappingScaleFactor);
-            auto clipOffsetInBox = box->overflowClipRect(LayoutPoint { }).location();
+            // Not overflowClipRect(): it is infinite in the unclipped axis of a single-axis clip.
+            auto clipOffsetInBox = protect(m_owningLayer)->convertToLayerCoords(entry.clipData.clippingLayer.get(), entry.clipData.clipRect.rect().location(), RenderLayer::AdjustForColumns);
             shapePath.translate(FloatSize { -clipOffsetInBox.x().toFloat(), -clipOffsetInBox.y().toFloat() });
 
-            entry.shapeMaskLayer->setSize(snappedClippingLayerRect.size());
-            entry.shapeMaskLayer->setPosition(FloatPoint());
-            entry.shapeMaskLayer->setShapeLayerPath(shapePath);
-            entry.shapeMaskLayer->setShapeLayerWindRule(WindRule::NonZero);
+            Ref shapeMaskLayer = *entry.shapeMaskLayer;
+            shapeMaskLayer->setSize(snappedClippingLayerRect.size());
+            shapeMaskLayer->setPosition(FloatPoint());
+            shapeMaskLayer->setShapeLayerPath(shapePath);
+            shapeMaskLayer->setShapeLayerWindRule(WindRule::NonZero);
         } else if (CheckedPtr clippingLayer = entry.clipData.clippingLayer.get(); clippingLayer && clippingLayer->renderer().style().border().hasNonRoundCornerShape()) {
-            entry.clippingLayer->setContentsClippingRect(contentsClippingRectForCornerShape(FloatRoundedRect(roundedClipRect), clippingLayer->renderer().style()));
+            clippingGraphicsLayer->setContentsClippingRect(contentsClippingRectForCornerShape(FloatRoundedRect(roundedClipRect), protect(clippingLayer->renderer().style())));
         } else
-            entry.clippingLayer->setContentsClippingRect(FloatRoundedRect(roundedClipRect));
-        entry.clippingLayer->setContentsRectClipsDescendants(true);
+            clippingGraphicsLayer->setContentsClippingRect(FloatRoundedRect(roundedClipRect));
+        clippingGraphicsLayer->setContentsRectClipsDescendants(true);
 
         lastClipLayerRect = snappedClippingLayerRect;
 
         if (entry.clipData.isOverflowScroll) {
             ScrollOffset scrollOffset;
-            if (auto* scrollableArea = entry.clipData.clippingLayer ? entry.clipData.clippingLayer->scrollableArea() : nullptr)
+            if (CheckedPtr scrollableArea = entry.clipData.clippingLayer ? entry.clipData.clippingLayer->scrollableArea() : nullptr)
                 scrollOffset = scrollableArea->scrollOffset();
 
             // scrollingLayer size and position are always 0,0.
-            entry.scrollingLayer->setBoundsOrigin(scrollOffset);
+            protect(entry.scrollingLayer)->setBoundsOrigin(scrollOffset);
             lastClipLayerRect.moveBy(-scrollOffset);
         }
     }
@@ -3086,18 +3096,18 @@ bool RenderLayerBacking::updateAncestorClipping(bool needsAncestorClip, const Re
     bool layersChanged = false;
 
     if (needsAncestorClip) {
-        if (compositor().updateAncestorClippingStack(m_owningLayer, compositingAncestor)) {
+        if (protect(compositor())->updateAncestorClippingStack(protect(m_owningLayer), compositingAncestor)) {
             if (m_ancestorClippingStack)
                 ensureClippingStackLayers(*m_ancestorClippingStack);
 
             layersChanged = true;
         }
     } else if (m_ancestorClippingStack) {
-        m_ancestorClippingStack->clear(compositor());
+        m_ancestorClippingStack->clear(protect(compositor()));
         m_ancestorClippingStack = nullptr;
         
         if (m_overflowControlsHostLayerAncestorClippingStack) {
-            m_overflowControlsHostLayerAncestorClippingStack->clear(compositor());
+            m_overflowControlsHostLayerAncestorClippingStack->clear(protect(compositor()));
             m_overflowControlsHostLayerAncestorClippingStack = nullptr;
         }
         
@@ -3137,7 +3147,7 @@ bool RenderLayerBacking::needsRepaintOnCompositedScroll() const
     if (Style::hasImageWithAttachment(renderer().style().backgroundLayers(), FillAttachment::LocalBackground))
         return true;
 
-    if (RefPtr scrollingCoordinator = m_owningLayer.page().scrollingCoordinator())
+    if (RefPtr scrollingCoordinator = protect(m_owningLayer.page())->scrollingCoordinator())
         return scrollingCoordinator->hasSynchronousScrollingReasons(m_scrollingNodeID);
 
     return false;
@@ -3152,7 +3162,8 @@ void RenderLayerBacking::setBackgroundLayerPaintsFixedRootBackground(bool backgr
 
     if (m_backgroundLayerPaintsFixedRootBackground) {
         ASSERT(m_isFrameLayerWithTiledBacking);
-        renderer().view().frameView().removeSlowRepaintObject(*renderer().view().rendererForRootBackground());
+        CheckedRef view = renderer().view();
+        protect(view->frameView())->removeSlowRepaintObject(*protect(view->rendererForRootBackground()));
     }
 }
 
@@ -3176,15 +3187,15 @@ bool RenderLayerBacking::requiresLayerForScrollbar(Scrollbar* scrollbar) const
 
 bool RenderLayerBacking::requiresHorizontalScrollbarLayer() const
 {
-    if (auto* scrollableArea = m_owningLayer.scrollableArea())
-        return requiresLayerForScrollbar(scrollableArea->horizontalScrollbar());
+    if (CheckedPtr scrollableArea = m_owningLayer.scrollableArea())
+        return requiresLayerForScrollbar(protect(scrollableArea->horizontalScrollbar()));
     return false;
 }
 
 bool RenderLayerBacking::requiresVerticalScrollbarLayer() const
 {
-    if (auto* scrollableArea = m_owningLayer.scrollableArea())
-        return requiresLayerForScrollbar(scrollableArea->verticalScrollbar());
+    if (CheckedPtr scrollableArea = m_owningLayer.scrollableArea())
+        return requiresLayerForScrollbar(protect(scrollableArea->verticalScrollbar()));
     return false;
 }
 
@@ -3193,7 +3204,7 @@ bool RenderLayerBacking::requiresScrollCornerLayer() const
     if (!is<RenderBox>(m_owningLayer.renderer()))
         return false;
 
-    auto* scrollableArea = m_owningLayer.scrollableArea();
+    CheckedPtr scrollableArea = m_owningLayer.scrollableArea();
     if (!scrollableArea)
         return false;
 
@@ -3797,12 +3808,12 @@ static inline bool hasVisibleBoxDecorations(const Style::ComputedStyle& style)
 
 static bool canDirectlyCompositeBackgroundBackgroundImage(const RenderElement& renderer)
 {
-    const Style::ComputedStyle& style = renderer.style();
+    CheckedRef style = renderer.style();
 
     if (!GraphicsLayer::supportsContentsTiling())
         return false;
 
-    auto& backgroundLayers = style.backgroundLayers();
+    auto& backgroundLayers = style->backgroundLayers();
     if (backgroundLayers.usedLength() > 1)
         return false;
 
@@ -3816,7 +3827,7 @@ static bool canDirectlyCompositeBackgroundBackgroundImage(const RenderElement& r
 
     // FIXME: Allow color+image compositing when it makes sense.
     // For now bailing out.
-    if (style.visitedDependentUsedBackgroundColorApplyingColorFilter().isVisible())
+    if (style->visitedDependentUsedBackgroundColorApplyingColorFilter().isVisible())
         return false;
 
     // FIXME: support gradients with isGeneratedImage.
@@ -3824,7 +3835,7 @@ static bool canDirectlyCompositeBackgroundBackgroundImage(const RenderElement& r
     if (!styleImage->hasCachedImage())
         return false;
 
-    RefPtr image = styleImage->cachedImage()->image();
+    RefPtr image = protect(styleImage->cachedImage())->image();
     if (!image->isBitmapImage())
         return false;
 
@@ -3913,28 +3924,30 @@ void RenderLayerBacking::updateDirectlyCompositedBackgroundImage(PaintedContents
     if (contentsInfo.isDirectlyCompositedImage())
         return;
 
+    Ref graphicsLayer = *m_graphicsLayer;
     if (!contentsInfo.isSimpleContainer()) {
-        m_graphicsLayer->setContentsToNativeImage(nullptr);
+        graphicsLayer->setContentsToNativeImage(nullptr);
         return;
     }
 
     auto& backgroundLayers = renderer().style().backgroundLayers();
     if (!Style::hasImageInAnyLayer(backgroundLayers)) {
-        m_graphicsLayer->setContentsToNativeImage(nullptr);
+        graphicsLayer->setContentsToNativeImage(nullptr);
         return;
     }
 
     auto& backgroundLayer = backgroundLayers.usedFirst();
     auto backgroundBox = LayoutRect { backgroundBoxForSimpleContainerPainting() };
     // FIXME: Absolute paint location is required here.
-    auto geometry = Paint::BackgroundPainter::calculateFillLayerImageGeometry(*renderBox(), renderBox(), backgroundLayer, renderer().style().usedZoomForLength(), { }, backgroundBox);
+    CheckedPtr renderBox = this->renderBox();
+    auto geometry = Paint::BackgroundPainter::calculateFillLayerImageGeometry(*renderBox, renderBox, backgroundLayer, renderer().style().usedZoomForLength(), { }, backgroundBox);
 
-    m_graphicsLayer->setContentsTileSize(geometry.tileSize);
-    m_graphicsLayer->setContentsTilePhase(geometry.phase);
-    m_graphicsLayer->setContentsRect(geometry.destinationRect);
-    m_graphicsLayer->setContentsClippingRect(FloatRoundedRect(geometry.destinationRect));
-    if (RefPtr nativeImage = nativeImageForDirectlyCompositedImage(Ref { *backgroundLayer.image().tryStyleImage()->cachedImage()->image() }))
-        m_graphicsLayer->setContentsToNativeImage(nativeImage.get());
+    graphicsLayer->setContentsTileSize(geometry.tileSize);
+    graphicsLayer->setContentsTilePhase(geometry.phase);
+    graphicsLayer->setContentsRect(geometry.destinationRect);
+    graphicsLayer->setContentsClippingRect(FloatRoundedRect(geometry.destinationRect));
+    if (RefPtr nativeImage = nativeImageForDirectlyCompositedImage(Ref { *protect(backgroundLayer.image().tryStyleImage()->cachedImage())->image() }))
+        graphicsLayer->setContentsToNativeImage(nativeImage.get());
 
     didUpdateContentsRect = true;
 }
@@ -3945,19 +3958,21 @@ void RenderLayerBacking::updateRootLayerConfiguration()
         return;
 
     Color backgroundColor;
-    bool viewIsTransparent = compositor().viewHasTransparentBackground(&backgroundColor);
+    bool viewIsTransparent = protect(compositor())->viewHasTransparentBackground(&backgroundColor);
 
+    RefPtr graphicsLayer = m_graphicsLayer;
     if (m_backgroundLayerPaintsFixedRootBackground && m_backgroundLayer) {
         if (m_isMainFrameRenderViewLayer) {
-            m_backgroundLayer->setBackgroundColor(backgroundColor);
-            m_backgroundLayer->setContentsOpaque(!viewIsTransparent);
+            RefPtr backgroundLayer = m_backgroundLayer;
+            backgroundLayer->setBackgroundColor(backgroundColor);
+            backgroundLayer->setContentsOpaque(!viewIsTransparent);
         }
 
-        m_graphicsLayer->setBackgroundColor(Color());
-        m_graphicsLayer->setContentsOpaque(false);
+        graphicsLayer->setBackgroundColor(Color());
+        graphicsLayer->setContentsOpaque(false);
     } else if (m_isMainFrameRenderViewLayer) {
-        m_graphicsLayer->setBackgroundColor(backgroundColor);
-        m_graphicsLayer->setContentsOpaque(!viewIsTransparent);
+        graphicsLayer->setBackgroundColor(backgroundColor);
+        graphicsLayer->setContentsOpaque(!viewIsTransparent);
     }
 }
 
@@ -4271,7 +4286,7 @@ bool RenderLayerBacking::isDirectlyCompositedImage() const
 {
     // Cannot be painted, so it is composited whatever else the layer has.
     // FIXME: A clip, corner shape, or filter that has to be painted is not applied to it.
-    if (auto* viewTransitionCapture = dynamicDowncast<RenderViewTransitionCapture>(renderer()); viewTransitionCapture && viewTransitionCapture->displayOnlyImage())
+    if (CheckedPtr viewTransitionCapture = dynamicDowncast<RenderViewTransitionCapture>(renderer()); viewTransitionCapture && viewTransitionCapture->displayOnlyImage())
         return true;
 
 #if ENABLE(SPATIAL_PORTAL)
@@ -4279,7 +4294,8 @@ bool RenderLayerBacking::isDirectlyCompositedImage() const
         return false;
 #endif
 
-    if (m_owningLayer.hasVisibleBoxDecorationsOrBackground() || m_owningLayer.shouldPaintWithFilters() || renderer().hasClip())
+    CheckedRef owningLayer = m_owningLayer;
+    if (owningLayer->hasVisibleBoxDecorationsOrBackground() || owningLayer->shouldPaintWithFilters() || renderer().hasClip())
         return false;
 
     if (renderer().style().border().hasNonRoundCornerShape())
@@ -4287,14 +4303,14 @@ bool RenderLayerBacking::isDirectlyCompositedImage() const
 
     // Fixed layers that allow detaching won't have a backing store,
     // so using a directly composited image doesn't help (and has non-zero cost)
-    if (m_owningLayer.behavesAsFixed() && m_graphicsLayer->allowsBackingStoreDetaching())
+    if (m_owningLayer.behavesAsFixed() && protect(m_graphicsLayer)->allowsBackingStoreDetaching())
         return false;
 
-    if (auto* viewTransitionCapture = dynamicDowncast<RenderViewTransitionCapture>(renderer())) {
+    if (CheckedPtr viewTransitionCapture = dynamicDowncast<RenderViewTransitionCapture>(renderer())) {
         auto image = viewTransitionCapture->image();
         if (!image)
             return false;
-        return m_graphicsLayer->shouldDirectlyCompositeImageBuffer(image.get());
+        return protect(m_graphicsLayer)->shouldDirectlyCompositeImageBuffer(image.get());
     }
 
     CheckedPtr imageRenderer = dynamicDowncast<RenderImage>(renderer());
@@ -4323,7 +4339,7 @@ bool RenderLayerBacking::isDirectlyCompositedImage() const
         if (image->currentFrameOrientation() != ImageOrientation::Orientation::None)
             return false;
 
-        return m_graphicsLayer->canDirectlyCompositeNativeImage();
+        return protect(m_graphicsLayer)->canDirectlyCompositeNativeImage();
     }
 
     return false;
@@ -4331,7 +4347,7 @@ bool RenderLayerBacking::isDirectlyCompositedImage() const
 
 bool RenderLayerBacking::isBitmapOnly() const
 {
-    return m_owningLayer.isBitmapOnly();
+    return protect(m_owningLayer)->isBitmapOnly();
 }
 
 #if ENABLE(RE_DYNAMIC_CONTENT_SCALING)
@@ -4351,7 +4367,7 @@ bool RenderLayerBacking::isUnscaledBitmapOnly() const
         return false;
 #endif
 
-    if (m_owningLayer.hasVisibleBoxDecorationsOrBackground())
+    if (protect(m_owningLayer)->hasVisibleBoxDecorationsOrBackground())
         return false;
 
     if (pageScaleFactor() < 1.0f)
@@ -4381,8 +4397,8 @@ bool RenderLayerBacking::isUnscaledBitmapOnly() const
     if (renderer().style().imageRendering() == ImageRendering::CrispEdges || renderer().style().imageRendering() == ImageRendering::Pixelated)
         return false;
 
-    auto& canvasRenderer = downcast<RenderHTMLCanvas>(renderer());
-    if (snappedIntRect(contents).size() == canvasRenderer.canvasElement().size())
+    CheckedRef canvasRenderer = downcast<RenderHTMLCanvas>(renderer());
+    if (snappedIntRect(contents).size() == canvasRenderer->canvasElement().size())
         return true;
     return false;
 }
@@ -4390,7 +4406,7 @@ bool RenderLayerBacking::isUnscaledBitmapOnly() const
 #if HAVE(SUPPORT_HDR_DISPLAY)
 bool RenderLayerBacking::rendererHasHDRContent() const
 {
-    return m_owningLayer.rendererHasHDRContent();
+    return protect(m_owningLayer)->rendererHasHDRContent();
 }
 #endif
 
@@ -4448,15 +4464,15 @@ void RenderLayerBacking::contentChanged(ContentChangeType changeType, const std:
 
 void RenderLayerBacking::updateImageContents(PaintedContentsInfo& contentsInfo)
 {
-    if (auto* viewTransitionCapture = dynamicDowncast<RenderViewTransitionCapture>(renderer())) {
+    if (CheckedPtr viewTransitionCapture = dynamicDowncast<RenderViewTransitionCapture>(renderer())) {
         if (RefPtr image = viewTransitionCapture->displayOnlyImage())
-            m_graphicsLayer->setContentsToNativeImage(image.get());
+            protect(m_graphicsLayer)->setContentsToNativeImage(image.get());
         else if (auto image = viewTransitionCapture->image())
-            m_graphicsLayer->setContentsToImageBuffer(image.get());
+            protect(m_graphicsLayer)->setContentsToImageBuffer(image.get());
     } else {
-        auto& imageRenderer = downcast<RenderImage>(renderer());
+        CheckedRef imageRenderer = downcast<RenderImage>(renderer());
 
-        RefPtr cachedImage = imageRenderer.cachedImage();
+        RefPtr cachedImage = imageRenderer->cachedImage();
         if (!cachedImage)
             return;
 
@@ -4469,7 +4485,7 @@ void RenderLayerBacking::updateImageContents(PaintedContentsInfo& contentsInfo)
             return;
 
         if (RefPtr nativeImage = nativeImageForDirectlyCompositedImage(*image))
-            m_graphicsLayer->setContentsToNativeImage(nativeImage.get());
+            protect(m_graphicsLayer)->setContentsToNativeImage(nativeImage.get());
 
         // Image animation is "lazy", in that it automatically stops unless someone is drawing
         // the image. So we have to kick the animation each time; this has the downside that the
@@ -4521,7 +4537,7 @@ LayoutRect RenderLayerBacking::contentsBox() const
 LayoutRect RenderLayerBacking::inlineVideoContentsBox() const
 {
 #if ENABLE(VIDEO)
-    if (auto* renderVideo = dynamicDowncast<RenderVideo>(renderer())) {
+    if (CheckedPtr renderVideo = dynamicDowncast<RenderVideo>(renderer())) {
         auto contentsRect = renderVideo->inlineVideoBox();
         contentsRect.move(contentOffsetInCompositingLayer());
         return contentsRect;
@@ -4587,8 +4603,8 @@ GraphicsLayer* RenderLayerBacking::childForSuperlayersExcludingViewTransitions()
     if (m_ancestorClippingStack)
         return m_ancestorClippingStack->firstLayer();
 
-    if (RefPtr viewportConstrainedLayer = viewportClippingOrAnchorLayer())
-        return viewportConstrainedLayer.unsafeGet();
+    if (auto* viewportConstrainedLayer = viewportClippingOrAnchorLayer())
+        return viewportConstrainedLayer;
 
 #if USE(SYSTEM_PREVIEW) && ENABLE(MODEL_PROCESS)
     if (m_systemPreviewWrapperLayer)
@@ -4646,13 +4662,14 @@ void RenderLayerBacking::setRequiresOwnBackingStore(bool requiresOwnBacking)
 
     // This affects the answer to paintsIntoCompositedAncestor(), which in turn affects
     // cached clip rects, so we have to notify the layer.
-    m_owningLayer.compositingStatusChanged(LayoutUpToDate::Yes);
+    CheckedRef owningLayer = m_owningLayer;
+    owningLayer->compositingStatusChanged(LayoutUpToDate::Yes);
 
-    compositor().repaintInCompositedAncestor(m_owningLayer, compositedBounds());
+    protect(compositor())->repaintInCompositedAncestor(owningLayer, compositedBounds());
 
     // This change can make m_owningLayer start or stop being a segment anchor in its enclosing SVG
     // container, so re-run that container's segmentation.
-    m_owningLayer.invalidateEnclosingSVGContainerSegmentation();
+    owningLayer->invalidateEnclosingSVGContainerSegmentation();
 
 #if ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
     if (!requiresOwnBacking)
@@ -5275,7 +5292,7 @@ float RenderLayerBacking::pageScaleFactor() const
 
 float RenderLayerBacking::zoomedOutPageScaleFactor() const
 {
-    return compositor().zoomedOutPageScaleFactor();
+    return protect(compositor())->zoomedOutPageScaleFactor();
 }
 
 bool RenderLayerBacking::delegatesScaling() const
@@ -5285,7 +5302,7 @@ bool RenderLayerBacking::delegatesScaling() const
 
 FloatSize RenderLayerBacking::enclosingFrameViewVisibleSize() const
 {
-    return compositor().enclosingFrameViewVisibleSize();
+    return protect(compositor())->enclosingFrameViewVisibleSize();
 }
 
 float RenderLayerBacking::deviceScaleFactor() const
@@ -5300,7 +5317,7 @@ float RenderLayerBacking::pixelSnappingScaleFactor() const
 
 float RenderLayerBacking::contentsScaleMultiplierForNewTiles(const GraphicsLayer* layer) const
 {
-    return compositor().contentsScaleMultiplierForNewTiles(layer);
+    return protect(compositor())->contentsScaleMultiplierForNewTiles(layer);
 }
 
 bool RenderLayerBacking::paintsOpaquelyAtNonIntegralScales(const GraphicsLayer*) const
@@ -5310,7 +5327,7 @@ bool RenderLayerBacking::paintsOpaquelyAtNonIntegralScales(const GraphicsLayer*)
 
 void RenderLayerBacking::didChangePlatformLayerForLayer(const GraphicsLayer* layer)
 {
-    compositor().didChangePlatformLayerForLayer(m_owningLayer, layer);
+    protect(compositor())->didChangePlatformLayerForLayer(protect(m_owningLayer), layer);
 }
 
 bool RenderLayerBacking::getCurrentTransform(const GraphicsLayer* graphicsLayer, TransformationMatrix& transform) const
@@ -5434,7 +5451,8 @@ bool RenderLayerBacking::startAnimation(double timeOffset, const GraphicsLayerAn
     if (!hasOpacity && !hasRotate && !hasScale && !hasTranslate && !hasTransform && !hasFilter && !hasBackdropFilter)
         return false;
 
-    auto referenceBoxRect = renderer().transformReferenceBoxRect(renderer().style());
+    CheckedRef rendererStyle = renderer().style();
+    auto referenceBoxRect = protect(renderer())->transformReferenceBoxRect(rendererStyle);
     if (!renderer().isSVGLayerAwareRenderer())
         referenceBoxRect = snappedIntRect(LayoutRect(referenceBoxRect));
 
@@ -5447,7 +5465,7 @@ bool RenderLayerBacking::startAnimation(double timeOffset, const GraphicsLayerAn
     GraphicsLayerKeyframeValueList backdropFilterVector(AnimatedProperty::WebkitBackdropFilter);
 
     for (auto& currentKeyframe : keyframes) {
-        const Style::ComputedStyle* keyframeStyle = currentKeyframe.style();
+        CheckedPtr keyframeStyle = currentKeyframe.style();
         if (!keyframeStyle)
             continue;
 
@@ -5472,34 +5490,35 @@ bool RenderLayerBacking::startAnimation(double timeOffset, const GraphicsLayerAn
             opacityVector.insert(makeUnique<GraphicsLayerFloatAnimationValue>(offset, Style::evaluate<float>(keyframeStyle->opacity()), timingFunction));
 
         if (currentKeyframe.animatesProperty(CSSPropertyID::Filter))
-            filterVector.insert(makeUnique<GraphicsLayerFilterAnimationValue>(offset, Style::toPlatform(keyframeStyle->filter(), renderer().style()), timingFunction));
+            filterVector.insert(makeUnique<GraphicsLayerFilterAnimationValue>(offset, Style::toPlatform(keyframeStyle->filter(), rendererStyle.get()), timingFunction));
 
         if (currentKeyframe.animatesProperty(CSSPropertyID::WebkitBackdropFilter) || currentKeyframe.animatesProperty(CSSPropertyID::BackdropFilter))
-            backdropFilterVector.insert(makeUnique<GraphicsLayerFilterAnimationValue>(offset, Style::toPlatform(keyframeStyle->backdropFilter(), renderer().style()), timingFunction));
+            backdropFilterVector.insert(makeUnique<GraphicsLayerFilterAnimationValue>(offset, Style::toPlatform(keyframeStyle->backdropFilter(), rendererStyle.get()), timingFunction));
     }
 
     bool didAnimate = false;
+    RefPtr graphicsLayer = m_graphicsLayer;
 
-    if (hasRotate && m_graphicsLayer->addAnimation(rotateVector, &animation, keyframes.acceleratedAnimationName(), timeOffset))
+    if (hasRotate && graphicsLayer->addAnimation(rotateVector, &animation, keyframes.acceleratedAnimationName(), timeOffset))
         didAnimate = true;
 
-    if (hasScale && m_graphicsLayer->addAnimation(scaleVector, &animation, keyframes.acceleratedAnimationName(), timeOffset))
+    if (hasScale && graphicsLayer->addAnimation(scaleVector, &animation, keyframes.acceleratedAnimationName(), timeOffset))
         didAnimate = true;
 
-    if (hasTranslate && m_graphicsLayer->addAnimation(translateVector, &animation, keyframes.acceleratedAnimationName(), timeOffset))
+    if (hasTranslate && graphicsLayer->addAnimation(translateVector, &animation, keyframes.acceleratedAnimationName(), timeOffset))
         didAnimate = true;
 
-    if (hasTransform && m_graphicsLayer->addAnimation(transformVector, &animation, keyframes.acceleratedAnimationName(), timeOffset))
+    if (hasTransform && graphicsLayer->addAnimation(transformVector, &animation, keyframes.acceleratedAnimationName(), timeOffset))
         didAnimate = true;
 
-    if (hasOpacity && m_graphicsLayer->addAnimation(opacityVector, &animation, keyframes.acceleratedAnimationName(), timeOffset))
+    if (hasOpacity && graphicsLayer->addAnimation(opacityVector, &animation, keyframes.acceleratedAnimationName(), timeOffset))
         didAnimate = true;
 
-    bool didAnimateFilter = hasFilter && m_graphicsLayer->addAnimation(filterVector, &animation, keyframes.acceleratedAnimationName(), timeOffset);
+    bool didAnimateFilter = hasFilter && graphicsLayer->addAnimation(filterVector, &animation, keyframes.acceleratedAnimationName(), timeOffset);
     if (didAnimateFilter)
         didAnimate = true;
 
-    if (hasBackdropFilter && m_graphicsLayer->addAnimation(backdropFilterVector, &animation, keyframes.acceleratedAnimationName(), timeOffset))
+    if (hasBackdropFilter && graphicsLayer->addAnimation(backdropFilterVector, &animation, keyframes.acceleratedAnimationName(), timeOffset))
         didAnimate = true;
 
     if (didAnimate) {
@@ -5524,10 +5543,10 @@ const AcceleratedEffectStack* RenderLayerBacking::acceleratedEffectStack() const
 
 void RenderLayerBacking::updateAcceleratedEffectsAndBaseValues(HashSet<Ref<AcceleratedTimeline>>& timelines)
 {
-    auto& renderer = this->renderer();
+    CheckedRef renderer = this->renderer();
     OptionSet<AcceleratedEffectProperty> disallowedAcceleratedProperties;
 
-    auto rendererAllowsTransform = renderer.isRenderBox() || renderer.isSVGLayerAwareRenderer();
+    auto rendererAllowsTransform = renderer->isRenderBox() || renderer->isSVGLayerAwareRenderer();
     if (!rendererAllowsTransform)
         disallowedAcceleratedProperties.add(transformRelatedAcceleratedProperties);
 
@@ -5538,10 +5557,10 @@ void RenderLayerBacking::updateAcceleratedEffectsAndBaseValues(HashSet<Ref<Accel
     bool hasEffectAffectingBackdropFilter = false;
     auto borderBoxRect = snappedIntRect(m_owningLayer.rendererBorderBoxRect());
 
-    auto* style = target->lastStyleChangeEventStyle();
+    CheckedPtr style = target->lastStyleChangeEventStyle();
     auto baseValues = [&]() -> AcceleratedEffectValues {
         if (style)
-            return { *style, borderBoxRect, &renderer };
+            return { *style, borderBoxRect, renderer.ptr() };
         return { };
     }();
 
@@ -5573,7 +5592,8 @@ void RenderLayerBacking::updateAcceleratedEffectsAndBaseValues(HashSet<Ref<Accel
             if (animatesOffsetPath && style->offsetDistance().isPercentOrCalculated())
                 disallowedAcceleratedProperties.add(transformRelatedAcceleratedProperties);
 
-            for (const auto& effect : effectStack->sortedEffects() | std::views::reverse) {
+            for (const auto& weakEffect : effectStack->sortedEffects() | std::views::reverse) {
+                RefPtr effect = weakEffect;
                 if (!effect || !effect->canHaveAcceleratedRepresentation() || !effect->canBeAccelerated())
                     continue;
                 if (!disallowedAcceleratedProperties.containsAll(transformRelatedAcceleratedProperties)) {
@@ -5697,12 +5717,12 @@ void RenderLayerBacking::updateAcceleratedEffectsAndBaseValues(HashSet<Ref<Accel
             filterAnimationOutsetsFromAcceleratedEffects = max(filterAnimationOutsetsFromAcceleratedEffects, effect->computeExtentOfFilterAnimation());
     }
 
-    m_graphicsLayer->setAcceleratedEffectsAndBaseValues(WTF::move(acceleratedEffects), WTF::move(baseValues));
+    protect(m_graphicsLayer)->setAcceleratedEffectsAndBaseValues(WTF::move(acceleratedEffects), WTF::move(baseValues));
 
     m_filterAnimationOutsetsFromAcceleratedEffects = filterAnimationOutsetsFromAcceleratedEffects;
     updateFilterAnimationOutsets();
 
-    if (!renderer.view().needsLayout() && !m_owningLayer.normalFlowListDirty() && !m_owningLayer.zOrderListsDirty())
+    if (!renderer->view().needsLayout() && !m_owningLayer.normalFlowListDirty() && !m_owningLayer.zOrderListsDirty())
         updateAnimationExtent();
 
     m_owningLayer.setNeedsPostLayoutCompositingUpdate();
@@ -5712,12 +5732,12 @@ void RenderLayerBacking::updateAcceleratedEffectsAndBaseValues(HashSet<Ref<Accel
 
 void RenderLayerBacking::animationPaused(double timeOffset, const String& animationName)
 {
-    m_graphicsLayer->pauseAnimation(animationName, timeOffset);
+    protect(m_graphicsLayer)->pauseAnimation(animationName, timeOffset);
 }
 
 void RenderLayerBacking::animationFinished(const String& animationName)
 {
-    m_graphicsLayer->removeAnimation(animationName, std::nullopt);
+    protect(m_graphicsLayer)->removeAnimation(animationName, std::nullopt);
     m_owningLayer.setNeedsPostLayoutCompositingUpdate();
     m_owningLayer.setNeedsCompositingGeometryUpdate();
     if (m_filterAnimationOutsetsByName.remove(animationName))
@@ -5853,28 +5873,28 @@ double RenderLayerBacking::backingStoreMemoryEstimate() const
     double backingMemory;
     
     // Layers in m_ancestorClippingStack, m_contentsContainmentLayer and m_childContainmentLayer are just used for masking or containment, so have no backing.
-    backingMemory = m_graphicsLayer->backingStoreMemoryEstimate();
+    backingMemory = protect(m_graphicsLayer)->backingStoreMemoryEstimate();
     if (m_foregroundLayer)
-        backingMemory += m_foregroundLayer->backingStoreMemoryEstimate();
+        backingMemory += protect(m_foregroundLayer)->backingStoreMemoryEstimate();
     forEachSVGSegmentLayer([&](GraphicsLayer& segmentLayer) {
         backingMemory += segmentLayer.backingStoreMemoryEstimate();
     });
     if (m_backgroundLayer)
-        backingMemory += m_backgroundLayer->backingStoreMemoryEstimate();
+        backingMemory += protect(m_backgroundLayer)->backingStoreMemoryEstimate();
     if (m_maskLayer)
-        backingMemory += m_maskLayer->backingStoreMemoryEstimate();
+        backingMemory += protect(m_maskLayer)->backingStoreMemoryEstimate();
 
     if (m_scrolledContentsLayer)
-        backingMemory += m_scrolledContentsLayer->backingStoreMemoryEstimate();
+        backingMemory += protect(m_scrolledContentsLayer)->backingStoreMemoryEstimate();
 
     if (m_layerForHorizontalScrollbar)
-        backingMemory += m_layerForHorizontalScrollbar->backingStoreMemoryEstimate();
+        backingMemory += protect(m_layerForHorizontalScrollbar)->backingStoreMemoryEstimate();
 
     if (m_layerForVerticalScrollbar)
-        backingMemory += m_layerForVerticalScrollbar->backingStoreMemoryEstimate();
+        backingMemory += protect(m_layerForVerticalScrollbar)->backingStoreMemoryEstimate();
 
     if (m_layerForScrollCorner)
-        backingMemory += m_layerForScrollCorner->backingStoreMemoryEstimate();
+        backingMemory += protect(m_layerForScrollCorner)->backingStoreMemoryEstimate();
     
     return backingMemory;
 }
@@ -5977,7 +5997,7 @@ OptionSet<ContentsFormat> RenderLayerBacking::screenContentsFormats() const
 #endif
 
 #if PLATFORM(MAC) || PLATFORM(IOS_FAMILY)
-    return WebCore::screenContentsFormats(&renderer().view().frameView());
+    return WebCore::screenContentsFormats(protect(renderer().view().frameView()).ptr());
 #else
     return { };
 #endif

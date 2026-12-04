@@ -63,9 +63,7 @@
 #include "PaymentMethod.h"
 #include "PaymentRequestUtilities.h"
 #include "PaymentRequestValidator.h"
-#include "ScriptTrackingPrivacyCategory.h"
 #include "SecurityOrigin.h"
-#include "Settings.h"
 #include "UserGestureIndicator.h"
 #include <wtf/Borrow.h>
 #include <wtf/RunLoop.h>
@@ -356,18 +354,6 @@ static ExceptionOr<ApplePaySessionPaymentRequest> convertAndValidate(Document& d
     return WTF::move(result);
 }
 
-#if HAVE(APPLE_PAY_PAYMENT_ORDER_DETAILS)
-
-static ExceptionOr<ApplePayPaymentOrderDetails> convertAndValidate(ApplePayPaymentOrderDetails&& orderDetails)
-{
-    if (auto& webServiceURL = orderDetails.webServiceURL; !URL { webServiceURL }.isValid())
-        return Exception(ExceptionCode::TypeError, makeString('"', webServiceURL, "\" is not a valid URL."_s));
-
-    return WTF::move(orderDetails);
-}
-
-#endif // HAVE(APPLE_PAY_PAYMENT_ORDER_DETAILS)
-
 static ExceptionOr<ApplePayPaymentAuthorizationResult> convertAndValidate(ApplePayPaymentAuthorizationResult&& result)
 {
     switch (result.status) {
@@ -397,7 +383,7 @@ static ExceptionOr<ApplePayPaymentAuthorizationResult> convertAndValidate(AppleP
         return Exception { ExceptionCode::InvalidAccessError };
     }
 
-#if HAVE(APPLE_PAY_PAYMENT_ORDER_DETAILS)
+#if ENABLE(APPLE_PAY_PAYMENT_ORDER_DETAILS)
     if (auto orderDetails = WTF::move(result.orderDetails)) {
         auto convertedOrderDetails = convertAndValidate(WTF::move(*orderDetails));
         if (convertedOrderDetails.hasException())
@@ -530,15 +516,6 @@ ExceptionOr<bool> ApplePaySession::supportsVersion(Document& document, unsigned 
     return protect(page->paymentCoordinator())->supportsVersion(document, version);
 }
 
-static bool shouldDiscloseApplePayCapability(Document& document)
-{
-    RefPtr page = document.page();
-    if (!page || page->usesEphemeralSession() || document.requiresScriptTrackingPrivacyProtection(ScriptTrackingPrivacyCategory::Payments))
-        return false;
-
-    return document.settings().applePayCapabilityDisclosureAllowed();
-}
-
 ExceptionOr<bool> ApplePaySession::canMakePayments(Document& document)
 {
     auto canCall = canCreateSession(document);
@@ -643,7 +620,7 @@ ExceptionOr<void> ApplePaySession::completeMerchantValidation(JSC::JSGlobalObjec
     String errorMessage;
     auto merchantSession = PaymentMerchantSession::fromJS(state, asObject(merchantSessionValue), errorMessage);
     if (!merchantSession) {
-        window->printErrorMessage(errorMessage);
+        window->printErrorMessage(errorMessage, MessageSource::PaymentRequest);
         return Exception { ExceptionCode::InvalidAccessError };
     }
 

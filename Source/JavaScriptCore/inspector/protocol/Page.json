@@ -229,7 +229,7 @@
             "name": "setBootstrapScript",
             "targetTypes": ["page", "web-page"],
             "parameters": [
-                { "name": "source", "type": "string", "optional": true, "description": "If `source` is provided (and not empty), it will be injected into all future global objects as soon as they're created. Omitting `source` will stop this from happening." }
+                { "name": "source", "type": "string", "optional": true, "description": "If `source` is provided (and not empty), it will be injected into all future page, sub-frame, and dedicated worker global objects before their scripts run. Omitting `source` will stop this from happening." }
             ]
         },
         {
@@ -266,7 +266,6 @@
         {
             "name": "setShowRulers",
             "description": "Requests that backend draw rulers in the inspector overlay",
-            "condition": "!(defined(WTF_PLATFORM_IOS_FAMILY) && WTF_PLATFORM_IOS_FAMILY)",
             "targetTypes": ["page"],
             "parameters": [
                 { "name": "result", "type": "boolean", "description": "True for showing rulers" }
@@ -283,7 +282,7 @@
         {
             "name": "setEmulatedMedia",
             "description": "Emulates the given media for CSS media queries.",
-            "targetTypes": ["page"],
+            "targetTypes": ["page", "web-page"],
             "parameters": [
                 { "name": "media", "type": "string", "description": "Media type to emulate. Empty string disables the override." }
             ]

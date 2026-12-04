@@ -363,7 +363,6 @@ workers:
       - {template: mac-sequoia-aircloud, prefix: ews, first: 2011, count: 5}
       - {template: mac-tahoe-aws, prefix: ews, first: 3000, count: 5}
       - {template: mac-golden-gate-aws, prefix: ews, first: 3005, count: 37}
-      - {template: mac-golden-gate-aws, prefix: ews, first: 3042, count: 2, tag: webdriver}
     each(w):
       $if: "'template' in w"
       then:
@@ -513,7 +512,7 @@ builders:
     configuration: debug
     triggered_by: [macos-golden-gate-debug-build-ews]
     additionalArguments: [--site-isolation]
-    workernames: {$map: {$eval: workers}, each(w): {$if: "w.tag == 'webdriver'", then: {$eval: w.name}}}
+    workernames: {$map: {$eval: "range(0, 2)"}, each(i): {$eval: "pop(workers, \"tag == 'mac-golden-gate-aws'\").name"}}
   - name: macOS-Sequoia-Release-Build-EWS
     shortname: mac
     icon: buildOnly
@@ -608,15 +607,7 @@ builders:
     platform: tvos-27
     configuration: release
     architectures: [arm64]
-    workernames: {$map: {$eval: "range(0, 5)"}, each(i): {$eval: "pop(workers, \"tag == 'mac-golden-gate-aws'\").name"}}
-  - name: tvOS-27-Simulator-Build-EWS
-    shortname: tv-sim
-    icon: buildOnly
-    factory: tvOSBuildFactory
-    platform: tvos-simulator-27
-    configuration: release
-    architectures: [arm64]
-    workernames: {$map: {$eval: "range(0, 5)"}, each(i): {$eval: "pop(workers, \"tag == 'mac-golden-gate-aws'\").name"}}
+    workernames: {$map: {$eval: "range(0, 4)"}, each(i): {$eval: "pop(workers, \"tag == 'mac-golden-gate-aws'\").name"}}
   - name: visionOS-27-Build-EWS
     shortname: vision
     icon: buildOnly
@@ -789,7 +780,7 @@ unusedWorkers:
 schedulers:
   - type: AnyBranchScheduler
     name: pull_request
-    builderNames: [Bindings-Tests-EWS, GTK-Build-EWS, iOS-26-Build-EWS, iOS-27-Simulator-Build-EWS, JSC-Tests-O3-Debug-arm64-EWS, macOS-Golden-Gate-Debug-Build-EWS, macOS-Sequoia-Release-Build-EWS, macOS-Safer-CPP-Checks-EWS, Apple-iOS-26-Safer-CPP-Checks-EWS, Services-EWS, Style-EWS, Style-EWS, tvOS-27-Build-EWS, tvOS-27-Simulator-Build-EWS, visionOS-27-Build-EWS, visionOS-27-Simulator-Build-EWS, watchOS-27-Build-EWS, watchOS-27-Simulator-Build-EWS, WPE-Build-EWS, WebKitPerl-Tests-EWS, WebKitPy-Tests-EWS, PlayStation-Build-EWS, Win-Build-EWS, GTK-GTK3-GCC-Build-EWS]
+    builderNames: [Bindings-Tests-EWS, GTK-Build-EWS, iOS-26-Build-EWS, iOS-27-Simulator-Build-EWS, JSC-Tests-O3-Debug-arm64-EWS, macOS-Golden-Gate-Debug-Build-EWS, macOS-Sequoia-Release-Build-EWS, macOS-Safer-CPP-Checks-EWS, Apple-iOS-26-Safer-CPP-Checks-EWS, Services-EWS, Style-EWS, Style-EWS, tvOS-27-Build-EWS, visionOS-27-Build-EWS, visionOS-27-Simulator-Build-EWS, watchOS-27-Build-EWS, watchOS-27-Simulator-Build-EWS, WPE-Build-EWS, WebKitPerl-Tests-EWS, WebKitPy-Tests-EWS, PlayStation-Build-EWS, Win-Build-EWS, GTK-GTK3-GCC-Build-EWS]
   - type: AnyBranchScheduler
     name: merge_queue
     builderNames: [Merge-Queue]

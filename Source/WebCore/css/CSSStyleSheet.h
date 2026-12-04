@@ -152,7 +152,7 @@ public:
     void clearChildRuleCSSOMWrappers();
     void reattachChildRuleCSSOMWrappers();
 
-    StyleSheetContents& contents() { return m_contents; }
+    StyleSheetContents& contents() LIFETIME_BOUND { return m_contents; }
 
     bool isInline() const { return m_isInlineStylesheet; }
     TextPosition startPosition() const { return m_startPosition; }
@@ -202,7 +202,7 @@ private:
 
     TextPosition m_startPosition;
 
-    mutable RefPtr<MediaList> m_mediaCSSOMWrapper;
+    const RefPtr<MediaList> m_mediaCSSOMWrapper;
     mutable Vector<RefPtr<CSSRule>> m_childRuleCSSOMWrappers;
     mutable std::unique_ptr<CSSRuleList> m_ruleListCSSOMWrapper;
 };

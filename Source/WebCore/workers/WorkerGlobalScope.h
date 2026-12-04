@@ -140,18 +140,18 @@ public:
     bool isSecureContext() const final;
     NODELETE bool crossOriginIsolated() const final;
 
-    WorkerNavigator* optionalNavigator() const { return m_navigator.get(); }
-    WorkerLocation* optionalLocation() const { return m_location.get(); }
+    WorkerNavigator* optionalNavigator() const LIFETIME_BOUND { return m_navigator.get(); }
+    WorkerLocation* optionalLocation() const LIFETIME_BOUND { return m_location.get(); }
 
     void addConsoleMessage(std::unique_ptr<Inspector::ConsoleMessage>&&) final;
 
-    SecurityOrigin& topOrigin() const final { return m_topOrigin.get(); }
+    SecurityOrigin& topOrigin() const LIFETIME_BOUND final { return m_topOrigin.get(); }
     bool hasUnpartitionedStorageAccess() const final { return m_hasUnpartitionedStorageAccess; }
 
     Crypto& crypto();
     NODELETE Performance& performance() const;
     Scheduler& scheduler();
-    ReportingScope& reportingScope() const { return m_reportingScope.get(); }
+    ReportingScope& reportingScope() const LIFETIME_BOUND { return m_reportingScope.get(); }
 
     void prepareForDestruction() override;
 
@@ -163,7 +163,7 @@ public:
     CSSValuePool& cssValuePool() final;
     CSSFontSelector* cssFontSelector() final;
     Ref<FontFaceSet> fonts();
-    RefPtr<FontLoadRequest> fontLoadRequest(const String& url, bool isSVG, bool isInitiatingElementInUserAgentShadowTree, const CSS::URLModifiers&) final;
+    RefPtr<FontLoadRequest> fontLoadRequest(const CSS::URL&, bool isSVG, bool isInitiatingElementInUserAgentShadowTree) final;
     void beginLoadingFontSoon(FontLoadRequest&) final;
 
     NODELETE const SettingsValues& settingsValues() const LIFETIME_BOUND final { return m_settingsValues; }

@@ -29,8 +29,7 @@
 #include "StyleKeyword+Logging.h"
 #include "StylePrimitiveNumericTypes+Logging.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(BackgroundData);
 
@@ -62,7 +61,7 @@ bool BackgroundData::operator==(const BackgroundData& other) const
         && outline == other.outline;
 }
 
-Color BackgroundData::usedBackgroundColor() const
+const Color& BackgroundData::usedBackgroundColor() const
 {
     if (overrideBackgroundColor) [[unlikely]]
         return *overrideBackgroundColor;
@@ -113,5 +112,4 @@ TextStream& operator<<(TextStream& ts, const BackgroundData& backgroundData)
     return ts;
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

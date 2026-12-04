@@ -104,6 +104,7 @@ static WorkerParameters generateWorkerParameters(const ServiceWorkerContextData&
         URL(), // FIXME: Should pass owner URL.
         emptyString(),
         makeString("serviceworker:"_s, generateInspectorObjectIdentifierString()),
+        { }, // inspectorBootstrapScript
         WTF::move(userAgent),
         { },
         platformStrategies()->loaderStrategy()->isOnLine(),
@@ -229,7 +230,7 @@ void ServiceWorkerThread::queueTaskToPostMessage(MessageWithMessagePorts&& messa
                         addMismatch("host"_s);
                     if (serviceWorkerGlobalScope.url().port() != sourceClient->url().port())
                         addMismatch("port"_s);
-                    RELEASE_LOG_FAULT(ServiceWorker, "ServiceWorkerThread::queueTaskToPostMessage service worker and client mismatch: %s", mismatchParts.toString().utf8());
+                    RELEASE_LOG_FAULT(ServiceWorker, "ServiceWorkerThread::queueTaskToPostMessage service worker and client mismatch: %s", makeUTF8CString(mismatchParts.toString()));
                     ASSERT_NOT_REACHED();
                     return ExtendableMessageEventSource { WTF::move(sourceClient) };
                 }
@@ -519,7 +520,7 @@ void ServiceWorkerThread::queueTaskToFireBackgroundFetchClickEvent(BackgroundFet
 
 void ServiceWorkerThread::finishedEvaluatingScript()
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(globalScope()->isContextThread());
+    RELEASE_ASSERT(protect(globalScope())->isContextThread());
 
     Ref scope = *dynamicDowncast<ServiceWorkerGlobalScope>(globalScope());
 

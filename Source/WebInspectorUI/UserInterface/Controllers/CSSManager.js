@@ -66,6 +66,13 @@ WI.CSSManager = class CSSManager extends WI.Object
         }
     }
 
+    initializeBackendTargetForSiteIsolation(target)
+    {
+        // A Print Styles toggle made before the first frame target was set on the page targets only.
+        if (WI.printStylesEnabled && target.hasCommand("Page.setEmulatedMedia"))
+            target.PageAgent.setEmulatedMedia("print");
+    }
+
     initializeCSSPropertyNameCompletions(target)
     {
         console.assert(target.hasDomain("CSS"));
@@ -87,7 +94,9 @@ WI.CSSManager = class CSSManager extends WI.Object
                 return;
 
             let propertyNamesForCodeMirror = {};
-            let valueKeywordsForCodeMirror = {"inherit": true, "initial": true, "unset": true, "revert": true, "revert-layer": true, "var": true, "env": true};
+            let valueKeywordsForCodeMirror = {"inherit": true, "var": true, "env": true};
+            for (let keyword of WI.CSSKeywordCompletions.UniversalKeywords)
+                valueKeywordsForCodeMirror[keyword] = true;
             let colorKeywordsForCodeMirror = {};
 
             function nameForCodeMirror(name) {
@@ -502,6 +511,18 @@ WI.CSSManager = class CSSManager extends WI.Object
         });
     }
 
+    setEmulatedMediaForPrintStyles(mediaType)
+    {
+        // With frame targets, the WebPage target sends the media type to every process hosting a frame of the page.
+        // COMPATIBILITY (macOS 27.3, iOS 27.3): Page.setEmulatedMedia did not support the WebPage target yet.
+        if (WI.networkManager.enabledPageForSiteIsolation && WI.backendTarget?.hasCommand("Page.setEmulatedMedia")) {
+            WI.backendTarget.PageAgent.setEmulatedMedia(mediaType);
+            return;
+        }
+
+        this._setEmulatedMediaForPrintStylesWithoutFrameTargets(mediaType);
+    }
+
     mediaTypeChanged()
     {
         // Act the same as if media queries changed.
@@ -626,6 +647,7 @@ WI.CSSManager = class CSSManager extends WI.Object
             return;
 
         this._styleSheetIdentifierMap.delete(key);
+        styleSheet.releaseDisplayName();
 
         this.dispatchEventToListeners(WI.CSSManager.Event.StyleSheetRemoved, {styleSheet});
     }
@@ -637,6 +659,15 @@ WI.CSSManager = class CSSManager extends WI.Object
         if (target instanceof WI.FrameTarget)
             return `${target.identifier}:${rawId}`;
         return rawId;
+    }
+
+    _setEmulatedMediaForPrintStylesWithoutFrameTargets(mediaType)
+    {
+        // Each page target applies the media type in its own process. Remove this once every page has frame targets.
+        for (let target of WI.targets) {
+            if (target.hasCommand("Page.setEmulatedMedia"))
+                target.PageAgent.setEmulatedMedia(mediaType);
+        }
     }
 
     _setLayoutContextTypeChangedModeForTarget(target, mode)
@@ -670,6 +701,7 @@ WI.CSSManager = class CSSManager extends WI.Object
         for (let key of removedKeys) {
             let styleSheet = this._styleSheetIdentifierMap.get(key);
             this._styleSheetIdentifierMap.delete(key);
+            styleSheet.releaseDisplayName();
             this.dispatchEventToListeners(WI.CSSManager.Event.StyleSheetRemoved, {styleSheet});
         }
     }
@@ -706,6 +738,9 @@ WI.CSSManager = class CSSManager extends WI.Object
             return;
 
         // Clear our maps when the main frame navigates.
+
+        for (let styleSheet of this._styleSheetIdentifierMap.values())
+            styleSheet.releaseDisplayName();
 
         this._styleSheetIdentifierMap.clear();
         this._styleSheetFrameURLMap.clear();
@@ -879,15 +914,16 @@ WI.CSSManager = class CSSManager extends WI.Object
                 return;
             }
 
-            this._ignoreResourceContentDidChangeEventForResource = representedObject;
-
-            let revision = representedObject.editableRevision;
             if (styleSheet.isInspectorStyleSheet()) {
-                revision.updateRevisionContent(representedObject.content);
+                // `requestContent` already stored the fetched text in the current revision. Updating the revision
+                // again would make `handleCurrentRevisionContentChange` send that text back to the backend, where
+                // it can land after a later edit, undo, or redo and silently revert it.
                 styleSheet.dispatchEventToListeners(WI.SourceCode.Event.ContentDidChange);
-            } else
-                revision.updateRevisionContent(parameters.content);
+                return;
+            }
 
+            this._ignoreResourceContentDidChangeEventForResource = representedObject;
+            representedObject.editableRevision.updateRevisionContent(parameters.content);
             this._ignoreResourceContentDidChangeEventForResource = null;
         }
 

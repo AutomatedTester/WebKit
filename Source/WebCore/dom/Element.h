@@ -413,6 +413,8 @@ public:
 
     Ref<Element> cloneElementWithChildren(Document&, CustomElementRegistry*) const;
     Ref<Element> cloneElementWithoutChildren(Document&, CustomElementRegistry*) const;
+    void cloneShadowTreeIfPossible(Element& newHost, ShouldCloneChild = nullptr) const;
+    template<typename ShadowRoot> std::optional<ShadowRoot> serializeShadowRoot() const;
 
     void normalizeAttributes();
 
@@ -440,7 +442,7 @@ public:
     // Remove attributes that might introduce scripting from the vector leaving the element unchanged.
     void stripScriptingAttributes(Vector<Attribute>&) const;
 
-    const ElementData* elementData() const { return m_elementData.get(); }
+    const ElementData* elementData() const LIFETIME_BOUND { return m_elementData.get(); }
     static constexpr ptrdiff_t elementDataMemoryOffset() { return OBJECT_OFFSETOF(Element, m_elementData); }
     inline UniqueElementData& ensureUniqueElementData();
 
@@ -488,6 +490,12 @@ public:
     void enqueueToUpgrade(JSCustomElementInterface&);
     NODELETE CustomElementReactionQueue* reactionQueue() const;
     CustomElementRegistry* customElementRegistry() const;
+    bool keepsCustomElementRegistryNull() const { return hasStateFlag(StateFlag::KeepsCustomElementRegistryNull); }
+    void setKeepsCustomElementRegistryNull()
+    {
+        ASSERT(usesNullCustomElementRegistry());
+        setStateFlag(StateFlag::KeepsCustomElementRegistryNull);
+    }
 
     CustomElementDefaultARIA& customElementDefaultARIA();
     NODELETE CustomElementDefaultARIA* customElementDefaultARIAIfExists() const;
@@ -560,8 +568,6 @@ public:
     bool affectedByHasWithForwardSiblingRelationship() const { return hasStyleFlag(NodeStyleFlag::AffectedByHasWithForwardSiblingRelationship); }
     bool affectedByHasWithAdjacentSiblingRelationship() const { return hasStyleFlag(NodeStyleFlag::AffectedByHasWithAdjacentSiblingRelationship); }
     inline unsigned childIndex() const;
-
-    NODELETE bool hasFlagsSetDuringStylingOfChildren() const;
 
     void setStyleAffectedByEmpty() { setStyleFlag(NodeStyleFlag::StyleAffectedByEmpty); }
     void setDescendantsAffectedByPreviousSibling() { setStyleFlag(NodeStyleFlag::DescendantsAffectedByPreviousSibling); }
@@ -973,13 +979,16 @@ protected:
     NODELETE StylePropertyMap* attributeStyleMap();
     void initializeAttributeStyleMap(Ref<StylePropertyMap>&&);
 
+    // For StyledElement. Null when no attribute has been tracked.
+    NODELETE Vector<QualifiedName>* dirtyPresentationalHintAttributes() const LIFETIME_BOUND;
+    Vector<QualifiedName>& ensureDirtyPresentationalHintAttributes() LIFETIME_BOUND;
+
     NODELETE FormAssociatedCustomElement& formAssociatedCustomElementUnsafe() const;
     void ensureFormAssociatedCustomElement();
 
     void disconnectFromIntersectionObservers();
     static AtomString makeTargetBlankIfHasDanglingMarkup(const AtomString& target);
 
-    template<typename ShadowRoot> std::optional<ShadowRoot> serializeShadowRoot() const;
     template<typename Attribute> Vector<Attribute> serializeAttributes() const;
 
 private:
@@ -1058,7 +1067,6 @@ private:
     // The cloneNode function is private so that non-virtual cloneElementWith/WithoutChildren are used instead.
     Ref<Node> cloneNodeInternal(Document&, CloningOperation, CustomElementRegistry*) const override;
     SerializedNode serializeNode(CloningOperation) const override;
-    void cloneShadowTreeIfPossible(Element& newHost) const;
     virtual Ref<Element> cloneElementWithoutAttributesAndChildren(Document&, CustomElementRegistry*) const;
 
     inline void removeShadowRoot();

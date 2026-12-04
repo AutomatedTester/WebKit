@@ -491,9 +491,11 @@ class JSONCSSPropertiesChecker(JSONChecker):
             'style-builder-custom': self.validate_string,
             'style-builder-requires-system-font-shorthand-check': self.validate_boolean,
             'style-extractor-custom': self.validate_boolean,
+            'style-extractor-initial-value-if': self.validate_string,
             'top-priority-reason': self.validate_string,
             'top-priority': self.validate_boolean,
             'used-style': self.validate_string,
+            'used-style-caller-provided-reference': self.validate_boolean,
             'visited-link-color-support': self.validate_boolean,
         }
 

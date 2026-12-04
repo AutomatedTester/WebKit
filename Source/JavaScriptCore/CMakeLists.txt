@@ -1386,6 +1386,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/NativeCalleeRegistry.h
     runtime/NativeExecutable.h
     runtime/NativeFunction.h
+    runtime/NonLatin1SingleCharacterStringCache.h
     runtime/NullGetterFunction.h
     runtime/NullSetterFunction.h
     runtime/NumberObject.h
@@ -1682,6 +1683,7 @@ if (ENABLE_JAVASCRIPTCORE_TOOLS)
         corpse/CorpseRegion.h
         corpse/CorpseSnapshot.h
         corpse/CorpseSymbol.h
+        corpse/CorpseTaskHandle.h
         corpse/CorpseThread.h
     )
 endif ()

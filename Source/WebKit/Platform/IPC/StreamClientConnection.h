@@ -95,6 +95,11 @@ public:
     Error waitForAndDispatchImmediately(ObjectIdentifierGeneric<U, V> destinationID, OptionSet<WaitForOption> = { });
     template<typename>
     Error waitForAsyncReplyAndDispatchImmediately(AsyncReplyID);
+    // Dispatches one async reply of a message declared with ReplyCanDispatchOutOfOrder, a stream message or not. See
+    // Connection::waitForAnyAsyncReplyAndDispatchImmediately(). The overload without a timeout uses defaultTimeout().
+    // Call on the dispatcher of the connection.
+    Error waitForAnyAsyncReplyAndDispatchImmediately();
+    Error waitForAnyAsyncReplyAndDispatchImmediately(Timeout);
 
     // Ensures batched messages are processed sometime in the future. FIXME: Currently distinct from flushSentMessages().
     void flushBatch() { wakeUpServer(WakeUpServer::No); }
@@ -102,8 +107,8 @@ public:
     void addWorkQueueMessageReceiver(ReceiverName, WorkQueue&, WorkQueueMessageReceiverBase&, uint64_t destinationID = 0);
     void removeWorkQueueMessageReceiver(ReceiverName, uint64_t destinationID = 0);
 
-    NODELETE StreamClientConnectionBuffer& bufferForTesting();
-    NODELETE Connection& connectionForTesting();
+    NODELETE StreamClientConnectionBuffer& bufferForTesting() LIFETIME_BOUND;
+    NODELETE Connection& connectionForTesting() LIFETIME_BOUND;
 
     // Returns the timeout moment for current time.
     Timeout defaultTimeout() const { return m_defaultTimeoutDuration; }

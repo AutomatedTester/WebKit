@@ -40,8 +40,7 @@
 #include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Box::BoxRareData);
 
@@ -308,6 +307,7 @@ bool Box::isBlockContainer() const
         || display == Style::DisplayType::BlockFlowRoot
         || display == Style::DisplayType::BlockFlowListItem
         || display == Style::DisplayType::BlockRuby
+        || display == Style::DisplayType::InlineFlowRoot
         || isTableCell()
         || isTableCaption(); // TODO && !replaced element
 }
@@ -622,15 +622,4 @@ const Style::ComputedStyle& Box::firstLineStyleSlowCase() const
     return &parentFirstLineStyle == &parent->style() ? m_style : parentFirstLineStyle;
 }
 
-UsedStyle Box::usedStyle() const
-{
-    return rendererForIntegration()->usedStyle();
-}
-
-UsedStyle Box::firstLineUsedStyle() const
-{
-    return rendererForIntegration()->firstLineUsedStyle();
-}
-
-}
 }

@@ -27,7 +27,7 @@
 
 #include "AXObjectCache.h"
 #include "AnchorPositionEvaluator.h"
-#include "BorderShape.h"
+#include "BorderShapePainter.h"
 #include "CachedResourceLoader.h"
 #include "ContainerNodeInlines.h"
 #include "ContentVisibilityDocumentState.h"
@@ -59,6 +59,7 @@
 #include "Logging.h"
 #include "OutlinePainter.h"
 #include "Page.h"
+#include "PaintDispatcher.h"
 #include "PathUtilities.h"
 #include "ReferencedSVGResources.h"
 #include "RenderAncestorIterator.h"
@@ -89,6 +90,7 @@
 #include "RenderMultiColumnSpannerPlaceholder.h"
 #include "RenderObjectInlines.h"
 #include "RenderSVGResourceContainer.h"
+#include "RenderSVGText.h"
 #include "RenderSVGViewportContainer.h"
 #include "RenderTableCaption.h"
 #include "RenderTableCell.h"
@@ -316,9 +318,9 @@ Style::Difference RenderElement::adjustStyleDifference(Style::Difference diff) c
     if (diff.result == Style::DifferenceResult::Overflow && !canRecomputeOverflowWithoutLayout())
         diff.result = Style::DifferenceResult::Layout;
 
-    // If transform changed, and we are not composited, need to do a layout.
+    // If transform changed, and we are not composited, need to do a layout. A composited layer only
+    // needs its ancestors' overflow updated (see setNeedsLayoutForStyleDifference()).
     if (diff.contextSensitiveProperties & Style::DifferenceContextSensitiveProperty::Transform) {
-        // FIXME: when transforms are taken into account for overflow, we will need to do a layout.
         if (!hasLayer() || !downcast<RenderLayerModelObject>(*this).layer()->isComposited()) {
             if (!hasLayer())
                 diff.result = std::max(diff.result, Style::DifferenceResult::Layout);
@@ -428,7 +430,7 @@ static void forEachRegisteredImageInStyle(const Style::ComputedStyle& style, NOE
         callFunction(maskLayer.image().tryStyleImage());
     callFunction(style.borderImageSource().tryStyleImage());
     callFunction(style.maskBorderSource().tryStyleImage());
-    callFunction(style.shapeOutside().image());
+    callFunction(style.shapeOutside().tryStyleImage());
 }
 
 void RenderElement::forEachStyleImage(NOESCAPE const ScopedLambda<void(Style::Image&)>& function)
@@ -461,7 +463,7 @@ template<typename FillLayers> void RenderElement::updateFillImages(const FillLay
         if (!newLayers)
             return true;
         for (auto& layer : newLayers->usedValues()) {
-            if (RefPtr image = layer.image().tryStyleImage(); image && !image->hasClient(*this))
+            if (RefPtr image = layer.image().tryStyleImage(); image && !image->hasClient(styleImageClient()))
                 return false;
         }
         return true;
@@ -472,17 +474,28 @@ template<typename FillLayers> void RenderElement::updateFillImages(const FillLay
     if (fillImagesAreIdentical(oldLayers, newLayers) && isRegisteredWithNewFillImages())
         return;
 
+    // A rebuilt style holds new images equal to the old ones.
+    auto oldLayersHaveEqualImage = [&](const Style::Image& image) {
+        return oldLayers && std::ranges::any_of(oldLayers->usedValues(), [&](auto& layer) {
+            RefPtr oldImage = layer.image().tryStyleImage();
+            return oldImage && *oldImage == image;
+        });
+    };
+
     // Add before removing, to avoid removing all clients of an image that is in both sets.
     if (newLayers) {
         for (auto& layer : newLayers->usedValues()) {
-            if (RefPtr image = layer.image().tryStyleImage())
-                image->addClient(*this);
+            if (RefPtr image = layer.image().tryStyleImage()) {
+                image->addClient(styleImageClient());
+                if (!oldLayersHaveEqualImage(*image))
+                    didStartShowingImage(*image);
+            }
         }
     }
     if (oldLayers) {
         for (auto& layer : oldLayers->usedValues()) {
             if (RefPtr image = layer.image().tryStyleImage())
-                image->removeClient(*this);
+                image->removeClient(styleImageClient());
         }
     }
 }
@@ -492,15 +505,23 @@ void RenderElement::updateImage(Style::Image* oldImage, Style::Image* newImage)
     if (oldImage == newImage)
         return;
     if (oldImage)
-        oldImage->removeClient(*this);
-    if (newImage)
-        newImage->addClient(*this);
+        oldImage->removeClient(styleImageClient());
+    if (newImage) {
+        newImage->addClient(styleImageClient());
+        if (!oldImage || *oldImage != *newImage)
+            didStartShowingImage(*newImage);
+    }
+}
+
+void RenderElement::didStartShowingImage(const Style::Image& image)
+{
+    image.sendInitialNotifications(protect(styleImageClient()), image);
 }
 
 void RenderElement::updateShapeImage(const Style::ShapeOutside* oldShapeValue, const Style::ShapeOutside* newShapeValue)
 {
     if (oldShapeValue || newShapeValue)
-        updateImage(oldShapeValue ? oldShapeValue->image().get() : nullptr, newShapeValue ? newShapeValue->image().get() : nullptr);
+        updateImage(oldShapeValue ? oldShapeValue->tryStyleImage().get() : nullptr, newShapeValue ? newShapeValue->tryStyleImage().get() : nullptr);
 }
 
 bool RenderElement::repaintBeforeStyleChange(Style::Difference diff, const Style::ComputedStyle& oldStyle, const Style::ComputedStyle& newStyle)
@@ -536,7 +557,7 @@ bool RenderElement::repaintBeforeStyleChange(Style::Difference diff, const Style
         if (diff == Style::DifferenceResult::Overflow && !diff.contextSensitiveProperties.contains(Style::DifferenceContextSensitiveProperty::Transform))
             return RequiredRepaint::RendererOnly;
 
-        auto deviceScaleFactor = newStyle.deviceScaleFactor();
+        auto deviceScaleFactor = document().deviceScaleFactor();
         if (Style::effectiveOutlineSize(newStyle, newStyle.usedZoomForLength(), deviceScaleFactor) < Style::effectiveOutlineSize(oldStyle, oldStyle.usedZoomForLength(), deviceScaleFactor))
             return RequiredRepaint::RendererOnly;
 
@@ -834,7 +855,7 @@ static RenderLayer* layerNextSiblingRespectingTopLayer(const RenderElement& rend
 
     if (auto* layerModelObject = dynamicDowncast<RenderLayerModelObject>(renderer); layerModelObject && isInTopLayerOrBackdrop(renderer.style(), renderer.element())) {
         ASSERT(layerModelObject->hasLayer());
-        auto topLayerLayers = RenderLayer::topLayerRenderLayers(renderer.view());
+        auto topLayerLayers = RenderLayer::topLayerRenderLayers(protect(renderer.view()));
         auto layerIndex = topLayerLayers.find(layerModelObject->layer());
         if (layerIndex != notFound && layerIndex < topLayerLayers.size() - 1)
             return topLayerLayers[layerIndex + 1];
@@ -1073,7 +1094,7 @@ void RenderElement::styleWillChange(Style::Difference diff, const Style::Compute
 
         if (isFloating() && style().floating() != newStyle.floating()) {
             // For changes in float styles, we need to conceivably remove ourselves
-            // from the floating objects list.
+            // from the float lists.
             downcast<RenderBox>(*this).removeFloatingOrOutOfFlowChildFromBlockLists();
         } else if (isOutOfFlowPositioned() && style().position() != newStyle.position()) {
             // For changes in positioning styles, we need to conceivably remove ourselves
@@ -1118,6 +1139,15 @@ void RenderElement::styleWillChange(Style::Difference diff, const Style::Compute
             view().incrementRendersWithOutline();
         else
             view().decrementRendersWithOutline();
+    }
+
+    bool hadNamedPage = oldStyle && oldStyle->pageName().isCustomIdent();
+    bool hasNamedPage = newStyle.pageName().isCustomIdent();
+    if (hadNamedPage != hasNamedPage) {
+        if (hasNamedPage)
+            view().frameView().layoutContext().incrementRenderersWithNamedPage();
+        else
+            view().frameView().layoutContext().decrementRenderersWithNamedPage();
     }
 
     bool hadPixelMovingFilter = oldStyle && oldStyle->filter().hasFilterThatMovesPixels();
@@ -1216,6 +1246,12 @@ void RenderElement::styleDidChange(Style::Difference diff, const Style::Computed
 
     setNeedsLayoutForStyleDifference(diff, oldStyle);
 
+    // In paginated layout, descendants with page auto use this page value, and their break points are checked when their parent lays out.
+    if (oldStyle && oldStyle->pageName() != style().pageName() && document().paginated()) {
+        for (CheckedRef descendant : descendantsOfType<RenderBox>(*this))
+            descendant->setNeedsLayout(MarkingBehavior::OnlyThis);
+    }
+
     if (isOutOfFlowPositioned() && oldStyle && oldStyle->originalDisplay().isBlockType() != style().originalDisplay().isBlockType()) {
         if (CheckedPtr ancestor = RenderObject::containingBlockForPositionType(PositionType::Static, *this)) {
             ancestor->setNeedsLayout();
@@ -1235,7 +1271,7 @@ void RenderElement::styleDidChange(Style::Difference diff, const Style::Computed
     bool hasOutlineAuto = style().outlineStyle() == OutlineStyle::Auto;
     if (hasOutlineAuto != hadOutlineAuto) {
         updateOutlineAutoAncestor(hasOutlineAuto);
-        issueRepaintForOutlineAuto(hasOutlineAuto ? usedStyle().outlineSize() : Style::effectiveOutlineSize(*oldStyle, oldStyle->usedZoomForLength(), style().deviceScaleFactor()));
+        issueRepaintForOutlineAuto(hasOutlineAuto ? usedStyle().outlineSize() : Style::effectiveOutlineSize(*oldStyle, oldStyle->usedZoomForLength(), document().deviceScaleFactor()));
     }
 
     auto isLayoutDiff = [](Style::Difference diff) {
@@ -1373,10 +1409,10 @@ void RenderElement::willBeDestroyed()
 {
 #if ENABLE(CONTENT_CHANGE_OBSERVER)
     if (!renderTreeBeingDestroyed() && element())
-        protect(document())->contentChangeObserver().rendererWillBeDestroyed(protect(*element()));
+        protect(protect(document())->contentChangeObserver())->rendererWillBeDestroyed(protect(*element()));
 #endif
     if (Style::hasImageWithAttachment(style().backgroundLayers(), FillAttachment::FixedBackground) && !settings().fixedBackgroundsPaintRelativeToDocument())
-        view().frameView().removeSlowRepaintObject(*this);
+        protect(view().frameView())->removeSlowRepaintObject(*this);
 
     unregisterForVisibleInViewportCallback();
 
@@ -1387,22 +1423,25 @@ void RenderElement::willBeDestroyed()
 
     clearSubtreeLayoutRootIfNeeded();
 
-    auto unregisterImages = [&](auto& style) {
+    auto unregisterImages = [&](const Style::ComputedStyle& style) {
         forEachRegisteredImageInStyle(style, [&](Style::Image& image) {
-            image.removeClient(*this);
+            image.removeClient(styleImageClient());
         });
     };
 
     if (hasInitializedStyle()) {
         unregisterImages(style());
 
-        if (style().hasOutline())
+        if (protect(style())->hasOutline())
             view().decrementRendersWithOutline();
 
         if (style().filter().hasFilterThatMovesPixels())
             view().decrementRenderersWithPixelMovingFilter();
 
-        if (auto* firstLineStyle = style().pseudoElementStyle({ PseudoElementType::FirstLine }))
+        if (style().pageName().isCustomIdent())
+            view().frameView().layoutContext().decrementRenderersWithNamedPage();
+
+        if (CheckedPtr firstLineStyle = style().pseudoElementStyle({ PseudoElementType::FirstLine }))
             unregisterImages(*firstLineStyle);
     }
 
@@ -1410,7 +1449,7 @@ void RenderElement::willBeDestroyed()
         protect(view())->removeRendererWithPausedImageAnimations(*this);
 
     if (style().contentVisibility() == ContentVisibility::Auto && element())
-        ContentVisibilityDocumentState::unobserve(*protect(element()));
+        ContentVisibilityDocumentState::rendererWillBeDestroyed(*protect(element()));
 }
 
 void RenderElement::setNeedsOutOfFlowMovementLayout(const Style::ComputedStyle* oldStyle)
@@ -1449,6 +1488,32 @@ void RenderElement::setNeedsLayoutForStyleDifference(Style::Difference diff, con
         setNeedsLayoutForOverflowChange();
     } else if (diff == Style::DifferenceResult::Overflow)
         setNeedsLayoutForOverflowChange();
+    else if (diff < Style::DifferenceResult::LayoutOutOfFlowMovementOnly && diff.contextSensitiveProperties.contains(Style::DifferenceContextSensitiveProperty::Transform))
+        setContainingBlockNeedsLayoutForOverflowChange();
+}
+
+// Recomputes the scrollable overflow this box contributes to, without laying out or repainting the box itself.
+void RenderElement::setContainingBlockNeedsLayoutForOverflowChange()
+{
+    if (!is<RenderBox>(*this) || isRenderSVGBlock())
+        return;
+    // The main thread does not follow an accelerated animation frame by frame, so the overflow would snapshot
+    // an arbitrary point of it. The style change that ends the animation updates the overflow.
+    if (auto styleable = Styleable::fromRenderer(*this); styleable && styleable->isRunningOrAboutToRunAcceleratedTransformRelatedAnimation())
+        return;
+    CheckedPtr<RenderElement> containingBlock = this->containingBlock();
+    if (!containingBlock || containingBlock->isRenderSVGBlock())
+        return;
+    ASSERT(!containingBlock->isSetNeedsLayoutForbidden());
+    if (containingBlock->overflowChangesMayAffectLayout()) {
+        containingBlock->setNeedsLayout();
+        return;
+    }
+    if (containingBlock->needsSimplifiedNormalFlowLayout())
+        return;
+    InspectorInstrumentation::willInvalidateLayout(*containingBlock);
+    containingBlock->setNeedsSimplifiedNormalFlowLayoutBit(true);
+    scheduleLayout(containingBlock->markContainingBlocksForLayout());
 }
 
 void RenderElement::setNeedsLayoutForOverflowChange()
@@ -1484,7 +1549,7 @@ void RenderElement::setOutOfFlowChildNeedsStaticPositionLayout()
 static inline void paintPhase(RenderElement& element, PaintPhase phase, PaintInfo& paintInfo, const LayoutPoint& childPoint)
 {
     paintInfo.phase = phase;
-    element.paint(paintInfo, childPoint);
+    Paint::paint(element, paintInfo, childPoint);
 }
 
 void RenderElement::paintAsInlineBlock(PaintInfo& paintInfo, const LayoutPoint& childPoint)
@@ -1503,7 +1568,7 @@ void RenderElement::paintAsInlineBlock(PaintInfo& paintInfo, const LayoutPoint& 
 #endif
         ;
     if (paintsAllPhasesAtomically)
-        paint(paintInfo, childPoint);
+        Paint::paint(*this, paintInfo, childPoint);
     else if (paintInfo.phase == paintPhaseToUse) {
         paintPhase(*this, PaintPhase::BlockBackground, paintInfo, childPoint);
         paintPhase(*this, PaintPhase::ChildBlockBackgrounds, paintInfo, childPoint);
@@ -1599,8 +1664,8 @@ bool RenderElement::repaintAfterLayoutIfNeeded(SingleThreadWeakPtr<const RenderL
             // If the border radius changed, repaints at style change time will take care of that.
             // This code is attempting to detect whether border-radius constraining based on box size
             // affects the radii, using the outlineBoundsRect as a proxy for the border box.
-            auto oldShapeApproximation = BorderShape::shapeForBorderRect(usedStyle(), oldOutlineBounds);
-            auto newShapeApproximation = BorderShape::shapeForBorderRect(usedStyle(), newOutlineBounds);
+            auto oldShapeApproximation = Paint::BorderShapePainter::shapeForBorderRect(usedStyle(), oldOutlineBounds);
+            auto newShapeApproximation = Paint::BorderShapePainter::shapeForBorderRect(usedStyle(), newOutlineBounds);
             if (oldShapeApproximation.radii() != newShapeApproximation.radii())
                 return true;
         }
@@ -1828,7 +1893,7 @@ bool RenderElement::isVisibleIgnoringGeometry() const
         return false;
     if (usedStyle().visibility() != UsedVisibility::Visible)
         return false;
-    if (view().frameView().isOffscreen())
+    if (protect(view().frameView())->isOffscreen())
         return false;
 
     return true;
@@ -1843,8 +1908,8 @@ bool RenderElement::isVisibleInDocumentRect(const IntRect& documentRect) const
     // FIXME: This is overly conservative as the image may not be a background-image, in which case it will not
     // be propagated to the root. At this point, we unfortunately don't have access to the image anymore so we
     // can no longer check if it is a background image.
-    auto backgroundIsPaintedByRoot = isDocumentElementRenderer() || (isBody() && !rendererHasBackground(document().documentElement()->renderer()));
-    LayoutRect backgroundPaintingRect = backgroundIsPaintedByRoot ? view().backgroundRect() : absoluteClippedOverflowRectForRepaint();
+    auto backgroundIsPaintedByRoot = isDocumentElementRenderer() || (isBody() && !rendererHasBackground(protect(document().documentElement()->renderer())));
+    LayoutRect backgroundPaintingRect = backgroundIsPaintedByRoot ? protect(view())->backgroundRect() : absoluteClippedOverflowRectForRepaint();
     if (!documentRect.intersects(enclosingIntRect(backgroundPaintingRect)))
         return false;
 
@@ -1896,36 +1961,27 @@ bool RenderElement::isVisibleInViewport() const
     return isVisibleInDocumentRect(visibleRect);
 }
 
-VisibleInViewportState RenderElement::imageFrameAvailable(CachedImage& image, ImageAnimatingState animatingState, const IntRect* changeRect)
+void RenderElement::imageFrameAvailable(const Style::Image& image)
 {
-    bool isVisible = isVisibleInViewport();
-
-    if (!isVisible && animatingState == ImageAnimatingState::Yes)
-        protect(view())->addRendererWithPausedImageAnimations(*this);
-
-    // Static images should repaint even if they are outside the viewport rectangle
-    // because they should be inside the TileCoverageRect.
-    if (isVisible || animatingState == ImageAnimatingState::No)
-        imageChanged(&image, changeRect);
-
-    if (element() && protect(image)->image()->isBitmapImage())
-        protect(element())->dispatchWebKitImageReadyEventForTesting();
-
-    return isVisible ? VisibleInViewportState::Yes : VisibleInViewportState::No;
+    if (RefPtr element = this->element()) {
+        if (RefPtr cachedImage = image.cachedImage(); cachedImage && protect(cachedImage->image())->isBitmapImage())
+            element->dispatchWebKitImageReadyEventForTesting();
+    }
 }
 
-VisibleInViewportState RenderElement::imageVisibleInViewport(const Document& document) const
+void RenderElement::imageAnimationPaused(const Style::Image&)
 {
-    if (&this->document() != &document)
-        return VisibleInViewportState::No;
-
-    return isVisibleInViewport() ? VisibleInViewportState::Yes : VisibleInViewportState::No;
+    protect(view())->addRendererWithPausedImageAnimations(*this);
 }
 
-void RenderElement::notifyFinished(CachedResource& resource, const NetworkLoadMetrics&, LoadWillContinueInAnotherProcess)
+bool RenderElement::isShowingImageVisiblyInDocument(const Document& document) const
 {
-    if (auto* cachedImage = dynamicDowncast<CachedImage>(resource))
-        imageContentChanged(*cachedImage);
+    return &this->document() == &document && isVisibleInViewport();
+}
+
+void RenderElement::imageFinishedLoading(const Style::Image& image)
+{
+    imageContentChanged(image);
 }
 
 bool RenderElement::allowsAnimation() const
@@ -1942,54 +1998,50 @@ Ref<ImageAnimationTimeline> RenderElement::imageAnimationTimeline() const
     return page().imageAnimationTimeline();
 }
 
-void RenderElement::didRemoveCachedImageClient(CachedImage& cachedImage)
-{
-    if (!hasPausedImageAnimations())
-        return;
-
-    bool hasAnimation = false;
-    forEachStyleImage([&, cachedImage = protect(cachedImage)](Style::Image& image) {
-        if (image.cachedImage() != cachedImage.ptr() && (image.isAnimated() || image.drawsSVGImage()))
-            hasAnimation = true;
-    });
-
-    if (!hasAnimation)
-        protect(view())->removeRendererWithPausedImageAnimations(*this);
-}
-
-void RenderElement::imageContentChanged(CachedImage& cachedImage)
+void RenderElement::imageContentChanged(const Style::Image& image)
 {
 #if HAVE(SUPPORT_HDR_DISPLAY)
+    bool hasHDRContent = image.hasHDRContent();
+
     if (!document().hasHDRContent()) {
-        if (cachedImage.hasHDRContent())
+        if (hasHDRContent)
             protect(document())->setHasHDRContent();
     }
 
     if (document().hasHDRContent()) {
-        if (cachedImage.hasHDRContent()) {
+        if (hasHDRContent) {
             RefPtr element = this->element();
             if (element)
                 element->invalidateStyleAndLayerComposition();
         }
 
         if (CheckedPtr layer = enclosingLayer()) {
-            auto changeType = cachedImage.hasHDRContent() ? ContentChangeType::HDRImage : ContentChangeType::Image;
+            auto changeType = hasHDRContent ? ContentChangeType::HDRImage : ContentChangeType::Image;
             layer->contentChanged(changeType);
         }
     }
 #else
-    UNUSED_PARAM(cachedImage);
+    UNUSED_PARAM(image);
 #endif
 }
 
-void RenderElement::scheduleRenderingUpdateForImage(CachedImage& cachedImage)
+void RenderElement::scheduleRenderingUpdateForImage(const Style::Image& image)
 {
-    protect(protect(document())->cachedResourceLoader())->scheduleRenderingUpdateForImage(cachedImage);
+    if (RefPtr cachedImage = image.cachedImage())
+        protect(protect(document())->cachedResourceLoader())->scheduleRenderingUpdateForImage(*cachedImage);
 }
 
 bool RenderElement::repaintForPausedImageAnimationsIfNeeded(const IntRect& visibleRect)
 {
     ASSERT(m_hasPausedImageAnimations);
+
+    bool hasAnimation = false;
+    forEachStyleImage([&](Style::Image& image) {
+        hasAnimation = hasAnimation || image.hasAnimation();
+    });
+    if (!hasAnimation)
+        return true;
+
     if (!allowsAnimation() || !isVisibleInDocumentRect(visibleRect))
         return false;
 
@@ -2020,7 +2072,7 @@ const Style::ComputedStyle* RenderElement::lazyPseudoElementStyle(const Style::P
 
     std::unique_ptr<Style::ComputedStyle> result = resolvePseudoElementStyle(pseudoElementIdentifier, parentStyle);
     if (result) {
-        return const_cast<Style::ComputedStyle&>(style()).addPseudoElementStyle(WTF::move(result));
+        return protect(const_cast<Style::ComputedStyle&>(style()))->addPseudoElementStyle(WTF::move(result));
     }
     return nullptr;
 }
@@ -2045,7 +2097,7 @@ std::unique_ptr<Style::ComputedStyle> RenderElement::resolvePseudoElementStyle(c
     if (!resolvedStyle)
         return nullptr;
 
-    Style::loadPendingResources(*resolvedStyle->style, protect(document()), element.ptr());
+    Style::loadPendingResources(protect(*resolvedStyle->style), protect(document()), element.ptr());
 
     return WTF::move(resolvedStyle->style);
 }
@@ -2132,7 +2184,7 @@ Color RenderElement::selectionBackgroundColor() const
     auto styleColorOptions = this->styleColorOptions(StyleColorOptionsPurpose::Rendering);
 
     if (frame().selection().shouldShowBlockCursor() && frame().selection().isCaret())
-        return theme().transformSelectionBackgroundColor(style().visitedDependentColorApplyingColorFilter(), styleColorOptions);
+        return theme().transformSelectionBackgroundColor(protect(style())->visitedDependentColorApplyingColorFilter(), styleColorOptions);
 
     auto pseudoStyleCandidate = this;
     if (pseudoStyleCandidate->isAnonymous())
@@ -2164,10 +2216,25 @@ const Style::ComputedStyle* RenderElement::targetTextPseudoStyle() const
     return textSegmentPseudoStyle(PseudoElementType::TargetText);
 }
 
+FloatRect RenderElement::strokeBoundingBoxInLocalCoordinates() const
+{
+    // Map from SVG user space to the LBSE local coordinate system, anchored at nominalSVGLayoutLocation().
+    // FIXME: RenderSVGInline returns the bounding box of its <text>, not that of the <tspan> itself.
+    auto boundingBox = strokeBoundingBox();
+    if (!document().settings().layerBasedSVGEngineEnabled() || !isSVGLayerAwareDescendantRenderer())
+        return boundingBox;
+
+    if (auto* text = RenderSVGText::locateRenderSVGTextAncestor(*this))
+        boundingBox.moveBy(-text->nominalSVGLayoutLocation());
+    else
+        boundingBox.moveBy(-downcast<RenderLayerModelObject>(*this).nominalSVGLayoutLocation());
+    return boundingBox;
+}
+
 bool RenderElement::getLeadingCorner(FloatPoint& point, bool& insideFixed) const
 {
     if (isSVGRenderer()) {
-        point = localToAbsoluteQuad(strokeBoundingBox(), MapCoordinatesMode::UseTransforms).boundingBox().minXMinYCorner();
+        point = localToAbsoluteQuad(strokeBoundingBoxInLocalCoordinates(), MapCoordinatesMode::UseTransforms).boundingBox().minXMinYCorner();
         return true;
     }
 
@@ -2179,7 +2246,7 @@ bool RenderElement::getLeadingCorner(FloatPoint& point, bool& insideFixed) const
     // find the next text/image child, to get a position
     const RenderObject* o = this;
     while (o) {
-        const RenderObject* p = o;
+        CheckedPtr p = o;
         if (RenderObject* child = o->firstChildSlow())
             o = child;
         else if (o->nextSibling())
@@ -2214,7 +2281,7 @@ bool RenderElement::getLeadingCorner(FloatPoint& point, bool& insideFixed) const
                     point.moveBy(textRenderer->linesBoundingBox().location());
             } else if (auto* box = dynamicDowncast<RenderBox>(*o))
                 point.moveBy(box->location());
-            point = o->container()->localToAbsolute(point, MapCoordinatesMode::UseTransforms, &insideFixed);
+            point = protect(o->container())->localToAbsolute(point, MapCoordinatesMode::UseTransforms, &insideFixed);
             return true;
         }
     }
@@ -2222,7 +2289,7 @@ bool RenderElement::getLeadingCorner(FloatPoint& point, bool& insideFixed) const
     // If the target doesn't have any children or siblings that could be used to calculate the scroll position, we must be
     // at the end of the document. Scroll to the bottom. FIXME: who said anything about scrolling?
     if (!o && document().view()) {
-        point = FloatPoint(0, document().view()->contentsHeight());
+        point = FloatPoint(0, protect(document().view())->contentsHeight());
         return true;
     }
     return false;
@@ -2231,7 +2298,7 @@ bool RenderElement::getLeadingCorner(FloatPoint& point, bool& insideFixed) const
 bool RenderElement::getTrailingCorner(FloatPoint& point, bool& insideFixed) const
 {
     if (isSVGRenderer()) {
-        point = localToAbsoluteQuad(strokeBoundingBox(), MapCoordinatesMode::UseTransforms).boundingBox().maxXMaxYCorner();
+        point = localToAbsoluteQuad(strokeBoundingBoxInLocalCoordinates(), MapCoordinatesMode::UseTransforms).boundingBox().maxXMaxYCorner();
         return true;
     }
 
@@ -2260,12 +2327,12 @@ bool RenderElement::getTrailingCorner(FloatPoint& point, bool& insideFixed) cons
         ASSERT(o);
         if (is<RenderText>(*o) || o->isBlockLevelReplacedOrAtomicInline()) {
             point = FloatPoint();
-            if (auto* textRenderer = dynamicDowncast<RenderText>(*o)) {
+            if (CheckedPtr textRenderer = dynamicDowncast<RenderText>(*o)) {
                 LayoutRect linesBox = textRenderer->linesBoundingBox();
                 if (!linesBox.maxX() && !linesBox.maxY())
                     continue;
                 point.moveBy(linesBox.maxXMaxYCorner());
-                point = o->container()->localToAbsolute(point, MapCoordinatesMode::UseTransforms, &insideFixed);
+                point = protect(o->container())->localToAbsolute(point, MapCoordinatesMode::UseTransforms, &insideFixed);
                 return true;
             }
             // Like the leading corner, map from the box itself, whose location may not be in the coordinate space of its container (e.g. an
@@ -2405,7 +2472,7 @@ const RenderElement* RenderElement::pushMappingToContainer(const RenderLayerMode
 {
     ASSERT_UNUSED(ancestorToStopAt, ancestorToStopAt != this);
 
-    CheckedPtr container = parent();
+    auto* container = parent();
     if (!container)
         return nullptr;
 
@@ -2416,7 +2483,7 @@ const RenderElement* RenderElement::pushMappingToContainer(const RenderLayerMode
 
     geometryMap.push(this, offset, false);
 
-    return container.unsafeGet();
+    return container;
 }
 
 RenderBoxModelObject* RenderElement::offsetParent() const
@@ -2444,7 +2511,7 @@ RenderBoxModelObject* RenderElement::offsetParent() const
 
     bool skipTables = isPositioned();
     float currZoom = style().usedZoom();
-    CheckedPtr current = parent();
+    auto* current = parent();
     while (current && (!current->element() || (!current->isBody() && !(isFixedPositioned() ? current->canContainFixedPositionObjects() : current->canContainAbsolutelyPositionedObjects())))) {
         auto* element = current->element();
         if (!skipTables && isAnyOf<HTMLTableElement, HTMLTableCellElement>(element))
@@ -2457,7 +2524,7 @@ RenderBoxModelObject* RenderElement::offsetParent() const
         current = current->parent();
     }
 
-    return dynamicDowncast<RenderBoxModelObject>(current.unsafeGet());
+    return dynamicDowncast<RenderBoxModelObject>(current);
 }
 
 bool RenderElement::hasViewTransitionName() const
@@ -2585,7 +2652,7 @@ void RenderElement::removeFromRenderFragmentedFlowIncludingDescendants(bool shou
 
         if (enclosingFragmentedFlow->fragmentedFlowState() == FragmentedFlowState::NotInsideFlow)
             break;
-        auto* parent = enclosingFragmentedFlow->parent();
+        CheckedPtr parent = enclosingFragmentedFlow->parent();
         if (!parent)
             break;
         enclosingFragmentedFlow = parent->enclosingFragmentedFlow();
@@ -2634,7 +2701,7 @@ void RenderElement::clearReferencedSVGResources()
 // This needs to run when the entire render tree has been constructed, so can't be called from styleDidChange.
 void RenderElement::updateReferencedSVGResources()
 {
-    auto referencedElementIDs = ReferencedSVGResources::referencedSVGResourceIDs(style(), protect(document()));
+    auto referencedElementIDs = ReferencedSVGResources::referencedSVGResourceIDs(protect(style()), protect(document()));
     if (!referencedElementIDs.isEmpty())
         ensureReferencedSVGResources().updateReferencedResources(protect(treeScopeForSVGReferences()), referencedElementIDs);
     else
@@ -2917,9 +2984,9 @@ void RenderElement::markRendererDirtyAfterTopLayerChange(RenderElement* renderer
     auto* renderBox = dynamicDowncast<RenderBox>(renderer);
     if (!renderBox || !renderBox->parent() || !containingBlockBeforeStyleResolution)
         return;
-    auto* newContainingBlock = renderBox->containingBlock();
+    CheckedPtr newContainingBlock = renderBox->containingBlock();
     ASSERT(newContainingBlock);
-    if (containingBlockBeforeStyleResolution == newContainingBlock)
+    if (containingBlockBeforeStyleResolution == newContainingBlock.get())
         return;
 
     // Let's carry out the same set of tasks we would normally do when containing block changes for out-of-flow content in RenderBox::styleWillChange.
@@ -2928,7 +2995,7 @@ void RenderElement::markRendererDirtyAfterTopLayerChange(RenderElement* renderer
 
     RenderBoxModelObject::removeOutOfFlowBox(*renderBox);
     // This is to make sure we insert the box to the correct containing block list during static position computation.
-    renderBox->parent()->setChildNeedsLayout();
+    protect(renderBox->parent())->setChildNeedsLayout();
     newContainingBlock->setChildNeedsLayout();
     renderBox->setNeedsLayout();
 }

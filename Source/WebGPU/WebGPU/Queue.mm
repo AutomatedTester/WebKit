@@ -38,7 +38,6 @@
 #import "TextureView.h"
 #import <simd/simd.h>
 #import <wtf/Borrow.h>
-#import <wtf/Box.h>
 #import <wtf/CheckedArithmetic.h>
 #import <wtf/StdLibExtras.h>
 #import <wtf/TZoneMallocInlines.h>
@@ -56,9 +55,18 @@ constexpr bool skipMemoryAttribution = true;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Queue);
 
+// Nothing is valid to use with a queue whose device is gone.
+template<typename T>
+static bool isValidToUseWith(const T& object, const Queue& queue)
+{
+    RefPtr device = queue.device();
+    return device && isValidToUseWithDevice(object, *device);
+}
+
 Queue::Queue(id<MTLCommandQueue> commandQueue, Adapter& adapter, Device& device)
     : m_commandQueue(commandQueue)
     , m_device(device)
+    , m_committedNotCompletedBuffers([NSMutableOrderedSet orderedSet])
     , m_instance(adapter.weakInstance())
 {
     m_createdNotCommittedBuffers = [NSMutableOrderedSet orderedSet];
@@ -150,16 +158,6 @@ void Queue::finalizeBlitCommandEncoder()
     // Finalizes the queue-owned staging command buffer, whichever encoder type is
     // currently open on it (blit, or the compute staged-copy encoder).
     if (m_blitCommandEncoder || m_stagedCopyEncoder) {
-        // Hand the command buffer any bytes its copies only alias, before it is committed: Metal
-        // accepts completed handlers on uncommitted command buffers only. Nothing is parked unless a
-        // writeBuffer() staged a copy through a newBufferWithBytesNoCopy MTLBuffer, so this is a
-        // no-op for every other caller. Mirrors the noCopy tail of writeTexture().
-        if (!m_noCopyStagingSource.isEmpty()) {
-            __block Vector<uint8_t> retainedStagingSource = WTF::move(m_noCopyStagingSource);
-            [m_commandBuffer addCompletedHandler:^(id<MTLCommandBuffer>) {
-                retainedStagingSource = { };
-            }];
-        }
         id<MTLCommandEncoder> stagingEncoder = m_blitCommandEncoder;
         if (!stagingEncoder)
             stagingEncoder = m_stagedCopyEncoder;
@@ -295,8 +293,10 @@ void Queue::makeInvalid()
     m_onSubmittedWorkDoneCallbacks.clear();
 
     for (auto& provisionalClear : std::exchange(m_provisionalTextureClears, { })) {
-        if (RefPtr texture = provisionalClear.texture.get())
-            texture->dropProvisionalClear(provisionalClear.mipLevel, provisionalClear.slice);
+        if (!provisionalClear.dropped) {
+            if (RefPtr texture = provisionalClear.texture)
+                texture->dropProvisionalClear(provisionalClear.mipLevel, provisionalClear.slice);
+        }
     }
 
     while (m_createdNotCommittedBuffers.count)
@@ -393,7 +393,7 @@ void Queue::waitForAllCommitedWorkToComplete()
     id<MTLCommandBuffer> commandBuffer = nil;
     do {
         {
-            Locker locker { m_committedNotCompletedBuffersLock };
+            Locker locker { m_inFlightCommandBuffersLock };
             commandBuffer = m_committedNotCompletedBuffers.firstObject;
         }
         [commandBuffer waitUntilCompleted];
@@ -417,6 +417,39 @@ template<unsigned errorCode>
     RELEASE_ASSERT_NOT_REACHED();
 }
 
+static constexpr Seconds commandBufferWatchdogTimeout = 3_s;
+
+void Queue::scheduleCommandBufferWatchdog(Seconds delay)
+{
+    ThreadSafeWeakPtr weakThis { *this };
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay.nanosecondsAs<int64_t>()), globalDispatchQueueSingleton(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        auto protectedThis = weakThis.get();
+        if (!protectedThis)
+            return;
+
+        NSString *label = nil;
+        {
+            Locker locker { protectedThis->m_inFlightCommandBuffersLock };
+            id<MTLCommandBuffer> activeCommandBuffer = protectedThis->m_committedNotCompletedBuffers.firstObject;
+            if (!activeCommandBuffer) {
+                protectedThis->m_commandBufferWatchdogActive = false;
+                return;
+            }
+
+            auto remaining = commandBufferWatchdogTimeout - (MonotonicTime::now() - protectedThis->m_activeCommandBufferStartTime);
+            if (remaining > 0_s) {
+                protectedThis->scheduleCommandBufferWatchdog(remaining);
+                return;
+            }
+
+            label = [activeCommandBuffer.label copy];
+        }
+
+        auto device = protectedThis->m_device.get();
+        crashGPUProcess(device, [NSString stringWithFormat:@"WebGPU: command buffer %@ did not complete within 3s timeout", label]);
+    });
+}
+
 void Queue::commitMTLCommandBuffer(id<MTLCommandBuffer> commandBuffer)
 {
     if (!commandBuffer || commandBuffer.status >= MTLCommandBufferStatusCommitted || !isValid()) {
@@ -432,9 +465,7 @@ void Queue::commitMTLCommandBuffer(id<MTLCommandBuffer> commandBuffer)
                 callback();
         });
     }];
-    auto didComplete = Box<std::atomic<bool>>::create(false);
-    [commandBuffer addCompletedHandler:[protectedThis = protect(*this), didComplete](id<MTLCommandBuffer> mtlCommandBuffer) {
-        didComplete->store(true, std::memory_order_relaxed);
+    [commandBuffer addCompletedHandler:[protectedThis = protect(*this)](id<MTLCommandBuffer> mtlCommandBuffer) {
         MTLCommandBufferStatus status = mtlCommandBuffer.status;
         bool loseTheDevice = false;
         if (NSError *error = mtlCommandBuffer.error; status != MTLCommandBufferStatusCompleted) {
@@ -463,11 +494,17 @@ void Queue::commitMTLCommandBuffer(id<MTLCommandBuffer> commandBuffer)
         }
 
         {
-            Locker locker { protectedThis->m_committedNotCompletedBuffersLock };
+            Locker locker { protectedThis->m_inFlightCommandBuffersLock };
+            id<MTLCommandBuffer> previousActiveBuffer = protectedThis->m_committedNotCompletedBuffers.firstObject;
+            ASSERT([protectedThis->m_committedNotCompletedBuffers containsObject:mtlCommandBuffer]);
             [protectedThis->m_committedNotCompletedBuffers removeObject:mtlCommandBuffer];
+            // Give the next buffer a full timeout without counting time it spent in the queue,
+            // unless a later buffer failed out-of-order while an earlier one is still running.
+            if (mtlCommandBuffer == previousActiveBuffer && protectedThis->m_committedNotCompletedBuffers.count)
+                protectedThis->m_activeCommandBufferStartTime = MonotonicTime::now();
         }
 
-        protectedThis->scheduleWork([loseTheDevice, protectedThis = protectedThis.copyRef()]() {
+        protectedThis->scheduleWork([loseTheDevice, protectedThis = protectedThis.copyRef()] {
             ++(protectedThis->m_completedCommandBufferCount);
             for (auto& callback : protectedThis->m_onSubmittedWorkDoneCallbacks.take(protectedThis->m_completedCommandBufferCount))
                 callback(true);
@@ -479,20 +516,23 @@ void Queue::commitMTLCommandBuffer(id<MTLCommandBuffer> commandBuffer)
         });
     }];
 
-    [commandBuffer commit];
     {
-        Locker locker { m_committedNotCompletedBuffersLock };
+        Locker locker { m_inFlightCommandBuffersLock };
+        ASSERT(m_committedNotCompletedBuffers);
+        ASSERT(![m_committedNotCompletedBuffers containsObject:commandBuffer]);
+        bool wasEmpty = !m_committedNotCompletedBuffers.count;
         [m_committedNotCompletedBuffers addObject:commandBuffer];
+        if (wasEmpty) {
+            m_activeCommandBufferStartTime = MonotonicTime::now();
+            if (!m_commandBufferWatchdogActive) {
+                m_commandBufferWatchdogActive = true;
+                scheduleCommandBufferWatchdog(commandBufferWatchdogTimeout);
+            }
+        }
     }
+    [commandBuffer commit];
     removeMTLCommandBufferInternal(commandBuffer);
     ++m_submittedCommandBufferCount;
-
-    NSString *label = commandBuffer.label;
-    ThreadSafeWeakPtr weakDevice = m_device;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), globalDispatchQueueSingleton(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        if (!didComplete->load(std::memory_order_relaxed))
-            crashGPUProcess(weakDevice.get(), [NSString stringWithFormat:@"WebGPU: command buffer %@ did not complete within 3s timeout", label]);
-    });
 }
 
 static void invalidateCommandBuffers(Vector<Ref<WebGPU::Metal::CommandBuffer>>&& commands, auto&& makeInvalidFunc)
@@ -956,17 +996,9 @@ NSString* Queue::errorValidatingWriteTexture(const WebGPU::TexelCopyTextureInfo&
     return nil;
 }
 
-const Device& Queue::device() const
+RefPtr<WebGPU::Device> Queue::device() const
 {
-    auto device = m_device.get();
-    RELEASE_ASSERT(device);
-    return *device.unsafeGet();
-}
-
-void Queue::generateAValidationError(String&& message)
-{
-    if (RefPtr device = m_device.get())
-        device->generateAValidationError(WTF::move(message));
+    return m_device.get();
 }
 
 void Queue::clearTextureIfNeeded(const WebGPU::TexelCopyTextureInfo& destination, NSUInteger slice)
@@ -1406,7 +1438,7 @@ void Queue::writeTexture(const WebGPU::TexelCopyTextureInfo& destination, std::s
     }
     if (!temporaryBuffer)
         return;
-    ASSERT_WITH_SECURITY_IMPLICATION(temporaryBuffer.length >= newBufferSize);
+    RELEASE_ASSERT(temporaryBuffer.length >= newBufferSize);
 
     switch (texture->dimension()) {
     case WebGPU::TextureDimension::_1d: {
@@ -1533,8 +1565,10 @@ struct CopyExternalImageArguments {
     // arithmetic below would guess right.
     std::array<float, 6> uvRemapMatrix;
     std::array<float, 12> ycbcrMatrix;
+    // What shaderTargetHeadroom() gives, for an HDR video frame.
+    float targetHeadroom;
 };
-static_assert(sizeof(CopyExternalImageArguments) == 144, "CopyExternalImageArguments must match MSL WebKitCopyExternalImageArgs (9 x uint + 27 x float)");
+static_assert(sizeof(CopyExternalImageArguments) == 148, "CopyExternalImageArguments must match MSL WebKitCopyExternalImageArgs (9 x uint + 28 x float)");
 static_assert(!offsetof(CopyExternalImageArguments, sourceOriginX), "sourceOriginX must be at offset 0");
 static_assert(offsetof(CopyExternalImageArguments, sourceOriginY) == 4, "sourceOriginY must be at offset 4");
 static_assert(offsetof(CopyExternalImageArguments, destinationOriginX) == 8, "destinationOriginX must be at offset 8");
@@ -1547,6 +1581,7 @@ static_assert(offsetof(CopyExternalImageArguments, flags) == 32, "flags must be 
 static_assert(offsetof(CopyExternalImageArguments, colorMatrix) == 36, "colorMatrix must be at offset 36");
 static_assert(offsetof(CopyExternalImageArguments, uvRemapMatrix) == 72, "uvRemapMatrix must be at offset 72");
 static_assert(offsetof(CopyExternalImageArguments, ycbcrMatrix) == 96, "ycbcrMatrix must be at offset 96");
+static_assert(offsetof(CopyExternalImageArguments, targetHeadroom) == 144, "targetHeadroom must be at offset 144");
 
 // Mirrors the `webKitCopyExternalImage*` constants in the shader source below.
 enum CopyExternalImageFlags : uint32_t {
@@ -1718,6 +1753,13 @@ HDRTransferFunction hdrTransferFunctionForPixelBuffer(CVPixelBufferRef pixelBuff
     return HDRTransferFunction::None;
 }
 
+float shaderTargetHeadroom(float linearHeadroom)
+{
+    if (!(linearHeadroom >= 1))
+        return 1;
+    return std::isinf(linearHeadroom) ? 0 : linearHeadroom;
+}
+
 std::optional<std::array<float, 9>> primariesConversionMatrixForPixelBuffer(CVPixelBufferRef pixelBuffer, WebGPU::PredefinedColorSpace destination)
 {
     bool destinationIsDisplayP3 = destination == WebGPU::PredefinedColorSpace::DisplayP3 || destination == WebGPU::PredefinedColorSpace::DisplayP3Linear;
@@ -1773,6 +1815,7 @@ id<MTLRenderPipelineState> Queue::copyExternalImagePipelineState(MTLPixelFormat 
     float colorMatrix[9];
     float uvRemapMatrix[6];
     float ycbcrMatrix[12];
+    float targetHeadroom;
 };
 constant uint webKitCopyExternalImageFlipY = 1;
 constant uint webKitCopyExternalImageForceOpaqueAlpha = 2;
@@ -1845,9 +1888,9 @@ struct WebKitCopyExternalImageVertexOut {
     if ((args.flags & webKitCopyExternalImageUnpremultiplySource) && color.a > 0.f)
         color.rgb /= color.a;
     bool sourceIsHDR = args.flags & (webKitCopyExternalImageSourceIsPQ | webKitCopyExternalImageSourceIsHLG);
-    if (sourceIsHDR)
-        color.rgb = __wgslToneMapHDR(__wgslDecodeHDR(saturate(color.rgb), args.flags & webKitCopyExternalImageSourceIsHLG));
-    else if (args.flags & webKitCopyExternalImageDecodeSourceTransferFunction)
+    if (sourceIsHDR) {
+        color.rgb = __wgslToneMapHDR(__wgslDecodeHDR(saturate(color.rgb), args.flags & webKitCopyExternalImageSourceIsHLG, args.targetHeadroom), args.targetHeadroom);
+    } else if (args.flags & webKitCopyExternalImageDecodeSourceTransferFunction)
         color.rgb = webKitSRGBToLinear(color.rgb);
     // Explicit dot products, so that the host's row-major storage order is unambiguous. The matrix is
     // the identity when the source and destination share primaries, which leaves the values alone.
@@ -1856,7 +1899,7 @@ struct WebKitCopyExternalImageVertexOut {
     color.g = args.colorMatrix[3] * rgb.r + args.colorMatrix[4] * rgb.g + args.colorMatrix[5] * rgb.b;
     color.b = args.colorMatrix[6] * rgb.r + args.colorMatrix[7] * rgb.g + args.colorMatrix[8] * rgb.b;
     if (args.flags & webKitCopyExternalImageEncodeDestinationTransferFunction)
-        color.rgb = sourceIsHDR ? __wgslLinearToBT1886(color.rgb) : webKitLinearToSRGB(color.rgb);
+        color.rgb = sourceIsHDR ? __wgslEncodeHDR(color.rgb, args.targetHeadroom) : webKitLinearToSRGB(color.rgb);
     if (args.flags & webKitCopyExternalImagePremultiplyDestination)
         color.rgb *= color.a;
     // Metal applies the sRGB transfer function on the way into an _sRGB attachment. Undo it here, so
@@ -2044,7 +2087,7 @@ void Queue::copyExternalImageToTexture(const WebGPU::ImageCopyExternalImage& sou
     if (RetainPtr pixelBuffer = source.pixelBuffer) {
         // The frame's planes are wrapped in MTLTextures exactly the way importExternalTexture() wraps
         // them, so a video reaches the destination without its pixels ever leaving the GPU.
-        auto frame = device->createExternalTextureFromPixelBuffer(pixelBuffer.get(), source.colorSpace, Device::PremultiplyAlpha::No);
+        auto frame = device->createExternalTextureFromPixelBuffer(pixelBuffer.get(), std::nullopt, unspecifiedLinearHeadroom, Device::PremultiplyAlpha::No);
         sourceTexture = frame.texture0;
         sourceSecondPlaneTexture = frame.texture1;
         if (!sourceTexture || !sourceSecondPlaneTexture)
@@ -2134,7 +2177,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     bool primariesDiffer = colorMatrix != identityColorMatrix;
     bool transferFunctionsDiffer = isLinear(source.colorSpace) != isLinear(destination.colorSpace);
     // An HDR frame is never in the destination's transfer function, so it is always decoded, by the
-    // shader's HDR path rather than the sRGB one, and tone mapped on the way.
+    // shader's HDR path rather than the sRGB one, and tone mapped on the way to the headroom asked for.
     bool sourceIsHDR = flags & (CopyExternalImageSourceIsPQ | CopyExternalImageSourceIsHLG);
     bool convertsColor = primariesDiffer || transferFunctionsDiffer || sourceIsHDR;
     if (convertsColor) {
@@ -2213,6 +2256,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         .colorMatrix = colorMatrix,
         .uvRemapMatrix = uvRemapMatrix,
         .ycbcrMatrix = ycbcrMatrix,
+        .targetHeadroom = shaderTargetHeadroom(destination.linearHeadroom),
     };
 
     // The viewport is what confines the full-NDC quad to the destination rectangle, and it is also
@@ -2251,13 +2295,6 @@ void Queue::submit(Vector<Ref<WebGPU::CommandBuffer>>&& commands)
     }));
 }
 
-void Queue::onSubmittedWorkDone(CompletionHandler<void()>&& callback)
-{
-    onSubmittedWorkDone(CompletionHandler<void(bool)> { [callback = WTF::move(callback)](bool) mutable {
-        callback();
-    } });
-}
-
 // The WebGPU::Metal writes only read `data`. They take a mutable span because a large write wraps
 // it with newBufferWithBytesNoCopy.
 void Queue::writeBuffer(WebGPU::Buffer& buffer, uint64_t bufferOffset, std::span<const uint8_t> data)
@@ -2293,6 +2330,7 @@ void Queue::clearTextureIfNeeded(Texture& parentTexture, uint32_t mipLevelCount,
     if (!devicePtr)
         return;
 
+    bool encodedAnyClear = false;
     for (uint32_t slice = 0; slice < arrayLayerCount; ++slice) {
         for (uint32_t mipLevel = 0; mipLevel < mipLevelCount; ++mipLevel) {
             auto checkedParentMipLevel = checkedSum<uint32_t>(baseMipLevel, mipLevel);
@@ -2305,9 +2343,11 @@ void Queue::clearTextureIfNeeded(Texture& parentTexture, uint32_t mipLevelCount,
                 continue;
 
             CommandEncoder::clearTextureIfNeeded(parentTexture, parentMipLevel, parentSlice, *devicePtr, ensureBlitCommandEncoder());
+            encodedAnyClear = true;
         }
     }
-    finalizeBlitCommandEncoder();
+    if (encodedAnyClear)
+        finalizeBlitCommandEncoder();
 }
 
 void Queue::addProvisionalTextureClear(Texture& texture, uint32_t mipLevel, uint32_t slice, uint64_t commandEncoderId)
@@ -2317,6 +2357,9 @@ void Queue::addProvisionalTextureClear(Texture& texture, uint32_t mipLevel, uint
 
 void Queue::removeProvisionalTextureClears(const Texture& texture, uint32_t mipLevel, uint32_t slice)
 {
+    if (m_provisionalTextureClears.isEmpty())
+        return;
+
     m_provisionalTextureClears.removeAllMatching([&](const auto& provisionalClear) {
         return provisionalClear.texture.get() == &texture && provisionalClear.mipLevel == mipLevel && provisionalClear.slice == slice;
     });
@@ -2324,12 +2367,18 @@ void Queue::removeProvisionalTextureClears(const Texture& texture, uint32_t mipL
 
 void Queue::discardProvisionalTextureClears(uint64_t commandEncoderId)
 {
-    m_provisionalTextureClears.removeAllMatching([&](const auto& provisionalClear) {
-        if (provisionalClear.commandEncoderId != commandEncoderId)
+    m_provisionalTextureClears.removeAllMatching([&](auto& provisionalClear) {
+        if (provisionalClear.dropped || provisionalClear.commandEncoderId != commandEncoderId)
             return false;
-        if (RefPtr texture = provisionalClear.texture.get())
-            texture->dropProvisionalClear(provisionalClear.mipLevel, provisionalClear.slice);
-        return true;
+        RefPtr texture = provisionalClear.texture;
+        if (!texture || texture->isDestroyed())
+            return true;
+        texture->dropProvisionalClear(provisionalClear.mipLevel, provisionalClear.slice);
+        if (!texture->hasPendingUsersOtherThan(commandEncoderId))
+            return true;
+        provisionalClear.dropped = true;
+        provisionalClear.commandEncoderId = 0;
+        return false;
     });
 }
 
@@ -2344,13 +2393,15 @@ void Queue::resolveProvisionalTextureClears(std::optional<uint64_t> committingCo
         RefPtr texture = provisionalClear.texture.get();
         if (!texture)
             continue;
-        if (committingCommandEncoderId && provisionalClear.commandEncoderId == *committingCommandEncoderId) {
+        if (!provisionalClear.dropped && committingCommandEncoderId && provisionalClear.commandEncoderId == *committingCommandEncoderId) {
             texture->promoteProvisionalClear(provisionalClear.mipLevel, provisionalClear.slice);
             continue;
         }
 
-        texture->dropProvisionalClear(provisionalClear.mipLevel, provisionalClear.slice);
-        m_provisionalTextureClears.append(provisionalClear);
+        if (!provisionalClear.dropped) {
+            texture->dropProvisionalClear(provisionalClear.mipLevel, provisionalClear.slice);
+            provisionalClear.dropped = true;
+        }
     }
 
     RefPtr devicePtr = m_device.get();
@@ -2375,77 +2426,8 @@ void Queue::resolveProvisionalTextureClears(std::optional<uint64_t> committingCo
 
 id<MTLDevice> Queue::metalDevice() const
 {
-    return device().device();
+    RefPtr device = m_device;
+    return device ? device->device() : nil;
 }
 
 } // namespace WebGPU::Metal
-
-#pragma mark WGPU Stubs
-
-NODELETE void wgpuQueueAddRef(WGPUQueue queue)
-{
-    WebGPU::Metal::fromAPI(queue).ref();
-}
-
-void wgpuQueueRelease(WGPUQueue queue)
-{
-    @autoreleasepool {
-        WebGPU::Metal::fromAPI(queue).deref();
-    }
-}
-
-// Work that cannot complete, because the device is lost, is WGPUQueueWorkDoneStatus_Error.
-WGPUFuture wgpuQueueOnSubmittedWorkDone(WGPUQueue queue, WGPUQueueWorkDoneCallbackInfo callbackInfo)
-{
-    @autoreleasepool {
-        Ref protectedQueue = WebGPU::Metal::fromAPI(queue);
-        WebGPU::Metal::CAPIFuture future { protect(protectedQueue->device())->instance() };
-        protectedQueue->onSubmittedWorkDone(CompletionHandler<void(bool)> { [callbackInfo, future](bool success) {
-            if (success)
-                callbackInfo.callback(WGPUQueueWorkDoneStatus_Success, WebGPU::Metal::toAPI(""_s), callbackInfo.userdata1, callbackInfo.userdata2);
-            else
-                callbackInfo.callback(WGPUQueueWorkDoneStatus_Error, WebGPU::Metal::toAPI("The device is lost"_s), callbackInfo.userdata1, callbackInfo.userdata2);
-            future.complete();
-        } });
-        return future.future();
-    }
-}
-
-void wgpuQueueSubmit(WGPUQueue queue, size_t commandCount, const WGPUCommandBuffer* commands)
-{
-    @autoreleasepool {
-        Vector<Ref<WebGPU::Metal::CommandBuffer>> commandsToForward;
-        for (auto& command : unsafeMakeSpan(commands, commandCount))
-            commandsToForward.append(protect(WebGPU::Metal::fromAPI(command)));
-        protect(WebGPU::Metal::fromAPI(queue))->submit(WTF::move(commandsToForward));
-    }
-}
-
-void wgpuQueueWriteBuffer(WGPUQueue queue, WGPUBuffer buffer, uint64_t bufferOffset, const void* data, size_t size)
-{
-    @autoreleasepool {
-        auto bytes = unsafeMakeSpan(static_cast<const uint8_t*>(data), size);
-        protect(WebGPU::Metal::fromAPI(queue))->writeBuffer(protect(WebGPU::Metal::fromAPI(buffer)), bufferOffset, spanConstCast<uint8_t>(bytes));
-    }
-}
-
-void wgpuQueueWriteTexture(WGPUQueue queue, const WGPUTexelCopyTextureInfo* destination, const void* data, size_t dataSize, const WGPUTexelCopyBufferLayout* dataLayout, const WGPUExtent3D* writeSize)
-{
-    @autoreleasepool {
-        auto bytes = unsafeMakeSpan(static_cast<const uint8_t*>(data), dataSize);
-        Ref protectedQueue = WebGPU::Metal::fromAPI(queue);
-        auto apiDestination = WebGPU::Metal::fromAPI(*destination);
-        if (!apiDestination) {
-            protectedQueue->generateAValidationError("GPUQueue.writeTexture: the destination has a null texture or an invalid aspect"_s);
-            return;
-        }
-        protectedQueue->writeTexture(*apiDestination, bytes, WebGPU::Metal::fromAPI(*dataLayout), WebGPU::Metal::fromAPI(*writeSize));
-    }
-}
-
-void wgpuQueueSetLabel(WGPUQueue queue, WGPUStringView label)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(queue))->setLabel(WebGPU::Metal::fromAPI(label));
-    }
-}

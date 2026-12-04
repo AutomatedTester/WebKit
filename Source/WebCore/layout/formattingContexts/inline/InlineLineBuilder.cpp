@@ -43,8 +43,7 @@
 #include <ranges>
 #include <wtf/unicode/CharacterNames.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 struct LineContent {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(LineContent);
@@ -71,9 +70,9 @@ static bool isContentfulOrHasDecoration(const InlineItem& inlineItem, const Inli
     }
 
     if (inlineItem.isInlineBoxStart())
-        return !!formattingContext.geometryForBox(inlineItem.layoutBox()).marginBorderAndPaddingStart();
+        return !!formattingContext.geometryForBox(protect(inlineItem.layoutBox())).marginBorderAndPaddingStart();
     if (inlineItem.isInlineBoxEnd())
-        return !!formattingContext.geometryForBox(inlineItem.layoutBox()).marginBorderAndPaddingEnd();
+        return !!formattingContext.geometryForBox(protect(inlineItem.layoutBox())).marginBorderAndPaddingEnd();
     return inlineItem.isAtomicInlineBox() || inlineItem.isLineBreak();
 }
 
@@ -599,7 +598,7 @@ UniqueRef<LineContent> LineBuilder::placeInlineAndFloatContent(const InlineItemR
                         if (auto* wordBreakOpportunity = inlineContent.trailingWordBreakOpportunity()) {
                             // <wbr> needs to be on the line as an empty run so that we can construct an inline box and compute basic geometry.
                             ++placedInlineItemCount;
-                            m_line.appendWordBreakOpportunity(*wordBreakOpportunity, protect(wordBreakOpportunity->style()));
+                            m_line.appendWordBreakOpportunity(*wordBreakOpportunity);
                         }
                         if (inlineContent.trailingLineBreak()) {
                             // Fully placed (or empty) content followed by a line break means "end of line".
@@ -607,7 +606,7 @@ UniqueRef<LineContent> LineBuilder::placeInlineAndFloatContent(const InlineItemR
                             // could very well be at an earlier position. This has no visual implications at this point though (only geometry correctness on the line break box).
                             // e.g. <span style="border-right: 10px solid green">text<br></span> where the <br>'s horizontal position is before the right border and not after.
                             auto& trailingLineBreak = *inlineContent.trailingLineBreak();
-                            m_line.appendLineBreak(trailingLineBreak, protect(trailingLineBreak.style()));
+                            m_line.appendLineBreak(trailingLineBreak);
                             if (trailingLineBreak.bidiLevel() != UBIDI_DEFAULT_LTR)
                                 m_line.setContentNeedsBidiReordering();
                             ++placedInlineItemCount;
@@ -698,7 +697,20 @@ UniqueRef<LineContent> LineBuilder::placeInlineAndFloatContent(const InlineItemR
                         ASSERT_NOT_REACHED();
                         return lineContent->range.end.index;
                     };
-                    lineContent->range.end.index = lineEndIndex();
+                    auto dropFloatsFromWrappedContent = [&](auto newLineEndIndex) {
+                        // These floats go to the next line with the rest of the content, and that line places them again.
+                        for (auto index = newLineEndIndex; index < lineContent->range.end.index; ++index) {
+                            auto& inlineItem = m_inlineItemList[index];
+                            if (!inlineItem.isFloat())
+                                continue;
+                            CheckedRef floatBox = inlineItem.layoutBox();
+                            if (!m_suspendedFloats.removeFirst(floatBox.ptr()))
+                                unplaceFloatBox(floatBox);
+                        }
+                    };
+                    auto newLineEndIndex = lineEndIndex();
+                    dropFloatsFromWrappedContent(newLineEndIndex);
+                    lineContent->range.end.index = newLineEndIndex;
                 }
             }
         };
@@ -847,7 +859,7 @@ Vector<std::pair<size_t, size_t>> LineBuilder::collectShapeRanges(const LineCand
         case InlineItem::Type::InlineBoxStart: {
             [[fallthrough]];
         case InlineItem::Type::InlineBoxEnd:
-            auto& boxGeometry = formattingContext().geometryForBox(inlineItem.layoutBox());
+            auto& boxGeometry = formattingContext().geometryForBox(protect(inlineItem.layoutBox()));
             CheckedRef style = isFirstFormattedLineCandidate ? inlineItem.firstLineStyle() : inlineItem.style();
             auto hasDecoration = [&] {
                 // Note that this depends on the content being RTL (inline-box-end vs. start decoration matching visual order -visual matching).
@@ -893,7 +905,7 @@ Vector<std::pair<size_t, size_t>> LineBuilder::collectShapeRanges(const LineCand
     ASSERT(contentList.first().type == ShapingType::Content && contentList.last().type == ShapingType::Content);
     Vector<std::pair<size_t, size_t>> ranges;
 
-    CheckedPtr lastFontCascade = &rootStyle().fontCascade();
+    auto* lastFontCascade = &rootStyle().fontCascade();
     auto leadingContentRunIndex = std::optional<size_t> { };
     auto trailingContentRunIndex = std::optional<size_t> { };
     auto hasBoundaryBetween = false;
@@ -934,7 +946,7 @@ Vector<std::pair<size_t, size_t>> LineBuilder::collectShapeRanges(const LineCand
                     leadingContentRunIndex = entry.index;
                 lastFontCascade = &styleToUse->fontCascade();
             } else if (hasBoundaryBetween) {
-                auto hasMatchingFontCascade = *lastFontCascade.get() == styleToUse->fontCascade();
+                auto hasMatchingFontCascade = *lastFontCascade == styleToUse->fontCascade();
                 if (isEligibleText && hasMatchingFontCascade)
                     trailingContentRunIndex = entry.index;
                 else {
@@ -976,7 +988,7 @@ void LineBuilder::applyShapingOnRunRange(LineCandidate& lineCandidate, std::pair
     auto characterScanForCodePath = true;
     CheckedRef style = isFirstFormattedLineCandidate() ? runs[range.first].inlineItem.firstLineStyle() : runs[range.first].inlineItem.style();
     auto textRun = TextRun { textContent, m_lineLogicalRect.left(), { }, ExpansionBehavior::defaultBehavior(), TextDirection::RTL, style->rtlOrdering() == Order::Visual, characterScanForCodePath };
-    auto glyphAdvances = ComplexTextController::glyphAdvancesForTextRun(protect(style->fontCascade()), textRun);
+    auto glyphAdvances = ComplexTextController::glyphAdvancesForTextRun(style->fontCascade(), textRun);
 
     if (glyphAdvances.size() != textRun.length()) {
         ASSERT_NOT_REACHED();
@@ -1241,12 +1253,12 @@ LineBuilder::RectAndFloatConstraints LineBuilder::floatAvoidingRect(const Inline
         // text-indent acts as (start)margin on the line. When looking for intrusive floats we need to check against the line's _margin_ box.
         auto marginBoxRect = InlineRect { logicalRect.top(), logicalRect.left() - lineMarginStart, logicalRect.width() + lineMarginStart, logicalRect.height() };
 
-        if (constraints.start && constraints.start->x > marginBoxRect.left()) {
-            marginBoxRect.shiftLeftTo(constraints.start->x);
+        if (constraints.start && constraints.start->x().value() > marginBoxRect.left()) {
+            marginBoxRect.shiftLeftTo(constraints.start->x().value());
             constrainedSideSet.add(UsedFloat::Left);
         }
-        if (constraints.end && constraints.end->x < marginBoxRect.right()) {
-            marginBoxRect.setRight(std::max<InlineLayoutUnit>(marginBoxRect.left(), constraints.end->x));
+        if (constraints.end && constraints.end->x().value() < marginBoxRect.right()) {
+            marginBoxRect.setRight(std::max<InlineLayoutUnit>(marginBoxRect.left(), constraints.end->x().value()));
             constrainedSideSet.add(UsedFloat::Right);
         }
 
@@ -1275,7 +1287,7 @@ LineBuilder::RectAndFloatConstraints LineBuilder::adjustedLineRectWithCandidateI
             CheckedRef styleToUse = isFirstFormattedLineCandidate() ? inlineItem.firstLineStyle() : inlineItem.style();
             candidateContentHeight = std::max<InlineLayoutUnit>(candidateContentHeight, styleToUse->usedLineHeight());
         } else if (inlineItem.isAtomicInlineBox() && lineBoxContain.contains(Style::WebkitLineBoxContainValue::Replaced))
-            candidateContentHeight = std::max(candidateContentHeight, InlineLayoutUnit { formattingContext().geometryForBox(inlineItem.layoutBox()).marginBoxHeight() });
+            candidateContentHeight = std::max(candidateContentHeight, InlineLayoutUnit { formattingContext().geometryForBox(protect(inlineItem.layoutBox())).marginBoxHeight() });
     }
     if (candidateContentHeight <= m_lineLogicalRect.height())
         return { m_lineLogicalRect };
@@ -1377,12 +1389,12 @@ bool LineBuilder::tryPlacingFloatBox(const Box& floatBox, MayOverConstrainLine m
         return false;
 
     auto& floatingContext = this->floatingContext();
-    auto& boxGeometry = formattingContext().geometryForBox(floatBox);
     if (isInIntrinsicWidthMode()) {
         // The float is not given a position here, only listed with the line it is on, so that IntrinsicWidthHandler adds its width to that line.
-        m_placedFloats.append(PlacedFloats::Item { floatBox, floatingContext.isStartPositioned(floatBox) ? PlacedFloats::Item::Position::Start : PlacedFloats::Item::Position::End, boxGeometry, { }, { } });
+        m_placedFloats.append(PlacedFloats::Item { floatBox, floatingContext.isStartPositioned(floatBox) ? PlacedFloats::Item::Position::Start : PlacedFloats::Item::Position::End });
         return true;
     }
+    auto& boxGeometry = formattingContext().geometryForBox(floatBox);
 
     if (!shouldTryToPlaceFloatBox(floatBox, boxGeometry.marginBoxWidth(), mayOverConstrainLine))
         return false;
@@ -1398,7 +1410,7 @@ bool LineBuilder::tryPlacingFloatBox(const Box& floatBox, MayOverConstrainLine m
         staticPosition.move(boxGeometry.marginStart(), boxGeometry.marginBefore());
         boxGeometry.setTopLeft(staticPosition);
         // Compute float position by running float layout.
-        auto floatingPosition = floatingContext.positionForFloat(floatBox, boxGeometry, rootHorizontalConstraints());
+        auto floatingPosition = floatingContext.positionForFloat(floatBox, boxGeometry, { { }, rootHorizontalConstraints() });
         boxGeometry.setTopLeft(floatingPosition);
     };
     computeFloatBoxPosition();
@@ -1432,7 +1444,7 @@ bool LineBuilder::tryPlacingFloatBox(const Box& floatBox, MayOverConstrainLine m
 
     auto placeFloatBox = [&] {
         auto lineIndex = m_previousLine ? (m_previousLine->lineIndex + 1) : 0lu;
-        auto floatItem = floatingContext.makeFloatItem(floatBox, boxGeometry, lineIndex);
+        auto floatItem = floatingContext.makeFloatItem(floatBox, boxGeometry, { }, lineIndex);
         layoutState().placedFloats().add(floatItem);
         m_placedFloats.append(floatItem);
     };
@@ -1577,7 +1589,7 @@ InlineLayoutUnit LineBuilder::placedClonedDecorationWidth(const InlineContentBre
     for (size_t index = 0; index < runs.size(); ++index) {
         auto& inlineItem = runs[index].inlineItem;
         if (inlineItem.isInlineBoxEnd() && clonedInlineBoxes.contains(&inlineItem.layoutBox()))
-            clonedDecorationEndWidth -= formattingContext.geometryForBox(inlineItem.layoutBox()).borderAndPaddingEnd();
+            clonedDecorationEndWidth -= formattingContext.geometryForBox(protect(inlineItem.layoutBox())).borderAndPaddingEnd();
     }
 
     return clonedDecorationEndWidth;
@@ -1597,7 +1609,7 @@ InlineLayoutUnit LineBuilder::clonedDecorationAtBreakingPosition(const InlineCon
     auto& formattingContext = this->formattingContext();
     auto clonedDecorationWidth = InlineLayoutUnit { };
 
-    for (auto* box : m_line.inlineBoxListWithClonedDecorationEnd())
+    for (CheckedPtr box : m_line.inlineBoxListWithClonedDecorationEnd())
         clonedDecorationWidth += formattingContext.geometryForBox(*box).borderAndPaddingEnd();
 
     for (size_t index = 0; index <= trailingContent.trailingRunIndex; ++index) {
@@ -1605,7 +1617,7 @@ InlineLayoutUnit LineBuilder::clonedDecorationAtBreakingPosition(const InlineCon
         if (!inlineItem.isInlineBoxStartOrEnd() || inlineItem.style().boxDecorationBreak() != BoxDecorationBreak::Clone)
             continue;
 
-        auto& inlineBoxGeometry = formattingContext.geometryForBox(inlineItem.layoutBox());
+        auto& inlineBoxGeometry = formattingContext.geometryForBox(protect(inlineItem.layoutBox()));
         if (inlineItem.isInlineBoxStart()) {
             clonedDecorationWidth += inlineBoxGeometry.borderAndPaddingEnd();
             continue;
@@ -1716,12 +1728,12 @@ void LineBuilder::commitCandidateContent(LineCandidate& lineCandidate, std::opti
         }
 
         if (inlineItem.isLineBreak()) {
-            m_line.appendLineBreak(inlineItem, run.style);
+            m_line.appendLineBreak(inlineItem);
             return;
         }
 
         if (inlineItem.isWordBreakOpportunity()) {
-            m_line.appendWordBreakOpportunity(inlineItem, run.style);
+            m_line.appendWordBreakOpportunity(inlineItem);
             return;
         }
 
@@ -1736,13 +1748,13 @@ void LineBuilder::commitCandidateContent(LineCandidate& lineCandidate, std::opti
         }
 
         if (inlineItem.isAtomicInlineBox()) {
-            m_line.appendAtomicInlineBox(inlineItem, run.style, run.contentWidth());
+            m_line.appendAtomicInlineBox(inlineItem, run.contentWidth());
             return;
         }
 
         if (inlineItem.isOutOfFlow()) {
             ASSERT(!run.contentWidth());
-            m_line.appendOutOfFlow(inlineItem, run.style);
+            m_line.appendOutOfFlow(inlineItem);
             return;
         }
 
@@ -1935,7 +1947,7 @@ LineBuilder::Result LineBuilder::processLineBreakingResult(LineCandidate& lineCa
 bool LineBuilder::unplaceFloatBox(const Box& floatBox)
 {
     auto isPlacedOnThisLine = m_placedFloats.removeFirstMatching([&floatBox](auto& placedFloatItem) {
-        return placedFloatItem.layoutBox() == &floatBox;
+        return &placedFloatItem.layoutBox() == &floatBox;
     });
     if (isInIntrinsicWidthMode()) {
         // These floats were never added to the placed floats (see tryPlacingFloatBox).
@@ -2057,5 +2069,3 @@ bool LineBuilder::isLastLineWithInlineContent(const LineContent& lineContent, si
 }
 
 }
-}
-

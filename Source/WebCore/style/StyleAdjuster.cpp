@@ -31,6 +31,8 @@
 #include "StyleAdjuster.h"
 
 #include "CSSFontSelector.h"
+#include "CSSParserContext.h"
+#include "CSSPropertyParser.h"
 #include "ContainerNodeInlines.h"
 #include "DocumentPage.h"
 #include "DocumentQuirks.h"
@@ -69,6 +71,8 @@
 #include "SelectPopoverElement.h"
 #include "Settings.h"
 #include "ShadowRoot.h"
+#include "StyleBuilder.h"
+#include "StyleBuilderState.h"
 #include "StyleableInlines.h"
 #include "StyleContainmentCheckerInlines.h"
 #include "StyleComputedStyle+GettersInlines.h"
@@ -103,14 +107,21 @@
 #include <WebKitAdditions/StyleAdjusterAdditions.cpp>
 #endif
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 using namespace CSS::Literals;
 using namespace HTMLNames;
 
-Adjuster::Adjuster(const Document& document, const Style::ComputedStyle& parentStyle, const Style::ComputedStyle* parentBoxStyle, Element* element)
-    : m_document(document)
+#if ENABLE(MATHML)
+static bool parentIsMathMLRowOrToken(const Element& element)
+{
+    RefPtr parent = dynamicDowncast<MathMLElement>(element.parentElementInComposedTree());
+    return parent && (parent->isMathMLRowElement() || parent->isMathMLToken());
+}
+#endif
+
+Adjuster::Adjuster(CheckedRef<const Document>&& document, const Style::ComputedStyle& parentStyle, const Style::ComputedStyle* parentBoxStyle, Element* element)
+    : m_document(WTF::move(document))
     , m_parentStyle(parentStyle)
     , m_parentBoxStyle(parentBoxStyle ? *parentBoxStyle : m_parentStyle)
     , m_element(element)
@@ -540,6 +551,15 @@ void Adjuster::adjust(Style::ComputedStyle& style) const
                 style.setFloating(Float::None);
             }
 
+#if ENABLE(MATHML)
+            // https://w3c.github.io/mathml-core/#css-styling
+            // "The float property does not create floating of elements whose parent's computed display value is block math or inline math,
+            // and does not take them out-of-flow."
+            // FIXME: Check m_parentBoxStyle for display: math instead of the parent's element class (webkit.org/b/278533).
+            if (style.floating() != Float::None && parentIsMathMLRowOrToken(*element))
+                style.setFloating(Float::None);
+#endif
+
             if (element->hasTagName(legendTag))
                 style.setDisplayMaintainingOriginalDisplay(style.display().blockified());
         }
@@ -659,8 +679,8 @@ void Adjuster::adjust(Style::ComputedStyle& style) const
     // Same for the additional translation component present in RenderSVGTransformableContainer (that stems from <use> x/y
     // properties, that are transferred to the internal RenderSVGTransformableContainer), or for the viewBox-induced transformation
     // in RenderSVGViewportContainer. They all need to return true for 'hasTransformRelatedProperty'.
-    auto hasTransformRelatedProperty = [](const Style::ComputedStyle& style, const Element* element, const Style::ComputedStyle& parentStyle) {
-        if (element && element->document().settings().css3DTransformBackfaceVisibilityInteroperabilityEnabled() && style.backfaceVisibility() == BackfaceVisibility::Hidden && parentStyle.usedTransformStyle3D() == TransformStyle3D::Preserve3D)
+    auto hasTransformRelatedProperty = [](const Style::ComputedStyle& style, const Element* element, bool parentPreserves3D) {
+        if (element && element->document().settings().css3DTransformBackfaceVisibilityInteroperabilityEnabled() && style.backfaceVisibility() == BackfaceVisibility::Hidden && parentPreserves3D)
             return true;
 
         if (style.hasTransformRelatedProperty())
@@ -681,7 +701,7 @@ void Adjuster::adjust(Style::ComputedStyle& style) const
         if ((m_element && m_document->documentElement() == m_element.get())
             || (m_element && m_element->isCanvasDrawable())
             || (is<HTMLCanvasElement>(m_element.get()) && downcast<HTMLCanvasElement>(*m_element).hasDrawableContent())
-            || hasTransformRelatedProperty(style, m_element.get(), m_parentStyle)
+            || hasTransformRelatedProperty(style, m_element.get(), m_parentStyle.usedTransformStyle3D() == TransformStyle3D::Preserve3D)
             || shouldTreatAutoZIndexAsZero(style)
             || isInTopLayerOrBackdrop(style, m_element.get()))
             style.setUsedZIndex(0);
@@ -719,7 +739,7 @@ void Adjuster::adjust(Style::ComputedStyle& style) const
         }
 
         if (m_element->visibilityAdjustment().contains(VisibilityAdjustment::Subtree)) [[unlikely]]
-            style.setIsForceHidden();
+            style.setIsHiddenByVisibilityAdjustment();
 
         if (m_element->invokedPopover())
             style.setIsPopoverInvoker();
@@ -800,7 +820,7 @@ void Adjuster::adjust(Style::ComputedStyle& style) const
 
     // Let the theme also have a crack at adjusting the style.
     if (style.appearance() != StyleAppearance::None && style.appearance() != StyleAppearance::Base)
-        adjustThemeStyle(style, m_parentStyle);
+        adjustThemeStyle(style, protect(m_parentStyle));
 
     bool hasBaseAppearance = style.usedAppearance() == StyleAppearance::Base;
     if ((hasBaseAppearance || style.inBaseAppearanceSubtree()) && !style.pseudoElementType() && m_element && m_element->supportsBaseAppearance(StyleAppearance::Base)) {
@@ -1164,6 +1184,8 @@ void Adjuster::adjustForSiteSpecificQuirks(Style::ComputedStyle& style) const
     if (!documentQuirks.hasRelevantQuirks())
         return;
 
+    CheckedRef parentStyle = m_parentStyle;
+
     if (documentQuirks.needsBodyScrollbarWidthNoneDisabledQuirk() && is<HTMLBodyElement>(*m_element)) {
         if (style.scrollbarWidth() == ScrollbarWidth::None)
             style.setScrollbarWidth(ScrollbarWidth::Auto);
@@ -1205,7 +1227,7 @@ void Adjuster::adjustForSiteSpecificQuirks(Style::ComputedStyle& style) const
         style.setDisplayMaintainingOriginalDisplay(DisplayType::BlockFlex);
 #endif // PLATFORM(IOS_FAMILY)
 
-    if (auto tikTokOverflowingContentQuery = documentQuirks.needsTikTokOverflowingContentQuirk(protect(*m_element), m_parentStyle)) {
+    if (auto tikTokOverflowingContentQuery = documentQuirks.needsTikTokOverflowingContentQuirk(protect(*m_element), parentStyle)) {
         if (*tikTokOverflowingContentQuery == Quirks::TikTokOverflowingContentQuirkType::CommentsSectionQuirk)  {
             style.setFlexShrink({ 1 });
             style.setMinWidth(0_css_px);
@@ -1249,7 +1271,7 @@ void Adjuster::adjustForSiteSpecificQuirks(Style::ComputedStyle& style) const
             style.setHeight(PreferredSize::Fixed { *openRiceAdPopupHeight->clampedHeight });
     }
 
-    if (documentQuirks.needsAmazonDesignMenuViewportUnitQuirk(style, m_parentStyle)) {
+    if (documentQuirks.needsAmazonDesignMenuViewportUnitQuirk(style, parentStyle)) {
         if (auto fixedHeight = style.height().tryFixed()) {
             auto resolvedHeight = fixedHeight->resolveZoom(ZoomFactor::none());
             CheckedPtr renderView = m_document->renderView();
@@ -1260,17 +1282,10 @@ void Adjuster::adjustForSiteSpecificQuirks(Style::ComputedStyle& style) const
     }
 #endif
 
-#if PLATFORM(MAC)
-    if (documentQuirks.needsZomatoEmailLoginLabelQuirk()) {
-        static MainThreadNeverDestroyed<const AtomString> class1("eNjKGZ"_s);
-        if (is<HTMLLabelElement>(*m_element)
-            && m_element->hasClassName(class1)
-            && style.backgroundColorResolvingCurrentColor() == WebCore::Color::white)
-            style.setBackgroundColor({ WebCore::Color::transparentBlack });
-    }
-#endif
+    for (auto& [propertyID, value] : documentQuirks.computedStyleOverrides(*m_element, style))
+        Builder::applyQuirkOverride(style, { .document = m_document, .parentStyle = &m_parentStyle, .element = m_element }, propertyID, value);
 
-    if (documentQuirks.needsInstagramResizingReelsQuirk(protect(*m_element), style, m_parentStyle))
+    if (documentQuirks.needsInstagramResizingReelsQuirk(protect(*m_element), style, parentStyle))
         style.setFlexGrow(1);
 }
 
@@ -1484,7 +1499,7 @@ void Adjuster::adjustVisibilityForPseudoElement(Style::ComputedStyle& style, con
 {
     if ((style.pseudoElementType() == PseudoElementType::After && host.visibilityAdjustment().contains(VisibilityAdjustment::AfterPseudo))
         || (style.pseudoElementType() == PseudoElementType::Before && host.visibilityAdjustment().contains(VisibilityAdjustment::BeforePseudo)))
-        style.setIsForceHidden();
+        style.setIsHiddenByVisibilityAdjustment();
 }
 
 void Adjuster::adjustAnimations(Style::ComputedStyle& style)
@@ -1535,5 +1550,4 @@ void Adjuster::adjustViewTimelines(Style::ComputedStyle& style)
     style.ensureViewTimelines().prepareForUse();
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

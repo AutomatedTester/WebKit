@@ -56,6 +56,7 @@
 #import "WKContentViewInteraction.h"
 #import "WKDataDetectorTypesInternal.h"
 #import "WKErrorInternal.h"
+#import "WKFormInputSession.h"
 #import "WKPasswordView.h"
 #import "WKProcessPoolPrivate.h"
 #import "WKScrollView.h"
@@ -255,7 +256,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     [self addSubview:_scrollView.get()];
 
     [self _dispatchSetDeviceOrientation:[self _deviceOrientationIgnoringOverrides]];
-    [self _dispatchSetOrientationForMediaCapture:[self _deviceOrientationForMediaCapture]];
+    [self _dispatchSetOrientationForMediaCapture:[self _deviceOrientationIgnoringOverrides]];
 
     [_contentView layer].anchorPoint = CGPointZero;
     [_contentView setFrame:bounds];
@@ -402,20 +403,6 @@ ALLOW_DEPRECATED_DECLARATIONS_END
             return windowScene.effectiveGeometry.interfaceOrientation;
         return UIInterfaceOrientationUnknown;
     }());
-}
-
-- (void)_setCameraRotationAdjustment:(WebCore::IntDegrees)degrees
-{
-    if (_cameraRotationAdjustment == degrees)
-        return;
-
-    _cameraRotationAdjustment = degrees;
-    [self _dispatchSetOrientationForMediaCapture:[self _deviceOrientationForMediaCapture]];
-}
-
-- (WebCore::IntDegrees)_deviceOrientationForMediaCapture
-{
-    return [self _deviceOrientationIgnoringOverrides] + _cameraRotationAdjustment;
 }
 
 - (void)_dynamicUserInterfaceTraitDidChange
@@ -1630,7 +1617,7 @@ static WebCore::FloatPoint constrainContentOffset(WebCore::FloatPoint contentOff
     return contentOffset.constrainedBetween(minimumContentOffset, WebCore::FloatPoint(maximumContentOffset));
 }
 
-- (void)_scrollToContentScrollPosition:(WebCore::FloatPoint)scrollPosition scrollOrigin:(WebCore::IntPoint)scrollOrigin animated:(BOOL)animated interruptAnimation:(BOOL)interruptAnimation
+- (void)_scrollToContentScrollPosition:(WebCore::FloatPoint)scrollPosition scrollOrigin:(WebCore::IntPoint)scrollOrigin animated:(BOOL)animated interruptAnimation:(WebCore::InterruptScrollAnimation)interruptAnimation
 {
     if (_perProcessState.commitDidRestoreScrollPosition || self._shouldDeferGeometryUpdates)
         return;
@@ -1651,13 +1638,14 @@ static WebCore::FloatPoint constrainContentOffset(WebCore::FloatPoint contentOff
     CGPoint contentOffsetInScrollViewCoordinates = [self _contentOffsetAdjustedForObscuredInset:scaledOffset];
     contentOffsetInScrollViewCoordinates = contentOffsetBoundedInValidRange(_scrollView.get(), contentOffsetInScrollViewCoordinates);
 
-    if (interruptAnimation)
+    bool didInterruptAnimation = interruptAnimation == WebCore::InterruptScrollAnimation::Yes || (interruptAnimation == WebCore::InterruptScrollAnimation::ProgrammaticAnimationsOnly && [_scrollView _wk_isScrollAnimating]);
+    if (didInterruptAnimation)
         [_scrollView _wk_stopScrollingAndZooming];
 
     CGPoint scrollViewContentOffset = [_scrollView contentOffset];
 
     if (!CGPointEqualToPoint(contentOffsetInScrollViewCoordinates, scrollViewContentOffset)) {
-        if (interruptAnimation || animated)
+        if (didInterruptAnimation || animated)
             [_scrollView setContentOffset:contentOffsetInScrollViewCoordinates animated:animated];
         else
             [_scrollView setContentOffset:contentOffsetInScrollViewCoordinates];
@@ -2245,7 +2233,7 @@ static WebCore::FloatPoint constrainContentOffset(WebCore::FloatPoint contentOff
         coordinator->setRootNodeIsInUserScroll(true);
 
         if (coordinator->scrollingPerformanceTestingEnabled() && _scrollPerfIntervalState == ScrollPerfIntervalState::Inactive) {
-            WTFBeginSignpostAlways(nullptr, ScrollingPerformanceTestFingerDownInterval, "isAnimation=YES; currentURL=%s", _page->currentURL().utf8());
+            WTFBeginSignpostAlways(nullptr, ScrollingPerformanceTestFingerDownInterval, "isAnimation=YES; currentURL=%" PRIVATE_LOG_STRING, makeUTF8CString(_page->currentURL()));
             _scrollPerfIntervalState = ScrollPerfIntervalState::FingerDown;
             _scrollPerfRubberbandingNotified = NO;
         }
@@ -2333,7 +2321,7 @@ static WebCore::FloatPoint constrainContentOffset(WebCore::FloatPoint contentOff
                 _scrollPerfIntervalState = ScrollPerfIntervalState::Inactive;
             }
             if (decelerate && _scrollPerfIntervalState == ScrollPerfIntervalState::Inactive) {
-                WTFBeginSignpostAlways(nullptr, ScrollingPerformanceTestMomentumInterval, "isAnimation=YES; currentURL=%s", _page->currentURL().utf8());
+                WTFBeginSignpostAlways(nullptr, ScrollingPerformanceTestMomentumInterval, "isAnimation=YES; currentURL=%" PRIVATE_LOG_STRING, makeUTF8CString(_page->currentURL()));
                 _scrollPerfIntervalState = ScrollPerfIntervalState::Momentum;
             }
         }
@@ -3895,7 +3883,7 @@ static WebCore::IntDegrees activeOrientation(WKWebView *webView)
 {
     if (!_overridesInterfaceOrientation)
         [self _dispatchSetDeviceOrientation:[self _deviceOrientationIgnoringOverrides]];
-    [self _dispatchSetOrientationForMediaCapture:[self _deviceOrientationForMediaCapture]];
+    [self _dispatchSetOrientationForMediaCapture:[self _deviceOrientationIgnoringOverrides]];
 }
 
 - (void)_contentSizeCategoryDidChange:(NSNotification *)notification
@@ -5420,7 +5408,7 @@ static std::optional<WebCore::ViewportArguments> viewportArgumentsFromDictionary
         String keyString = key;
         String valueString = value;
         WebCore::setViewportFeature(viewportArguments, keyString, valueString, metaViewportInteractiveWidgetEnabled, perEdgeViewportFitEnabled, [](WebCore::ViewportErrorCode, const String& errorMessage) {
-            SAFE_WTFLOGALWAYS("-[WKWebView _overrideViewportWithArguments:]: Error parsing viewport argument: %s", errorMessage.utf8());
+            SAFE_WTFLOGALWAYS("-[WKWebView _overrideViewportWithArguments:]: Error parsing viewport argument: %s", makeUTF8CString(errorMessage));
         });
     }).get()];
 
@@ -5461,16 +5449,9 @@ static std::optional<WebCore::ViewportArguments> viewportArgumentsFromDictionary
 
 - (void)_becomeFirstResponderWithSelectionMovingForward:(BOOL)selectingForward completionHandler:(void (^)(BOOL didBecomeFirstResponder))completionHandler
 {
-    decltype(completionHandler) completionHandlerCopy = nil;
-    if (completionHandler)
-        completionHandlerCopy = Block_copy(completionHandler);
-
-    [_contentView _becomeFirstResponderWithSelectionMovingForward:selectingForward completionHandler:[completionHandlerCopy](BOOL didBecomeFirstResponder) {
-        if (!completionHandlerCopy)
-            return;
-
-        completionHandlerCopy(didBecomeFirstResponder);
-        Block_release(completionHandlerCopy);
+    [_contentView _becomeFirstResponderWithSelectionMovingForward:selectingForward completionHandler:[completionHandler = makeBlockPtr(completionHandler)](BOOL didBecomeFirstResponder) {
+        if (completionHandler)
+            completionHandler(didBecomeFirstResponder);
     }];
 }
 

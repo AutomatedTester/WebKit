@@ -78,6 +78,7 @@ public:
     URL ownerURL;
     String name;
     String inspectorIdentifier;
+    String inspectorBootstrapScript { };
     String userAgent;
     String navigatorPlatform;
     bool isOnline;
@@ -137,8 +138,8 @@ protected:
 
     NODELETE WorkerGlobalScope* globalScope();
 
-    IDBClient::IDBConnectionProxy* idbConnectionProxy() { return m_idbConnectionProxy.get(); }
-    SocketProvider* socketProvider() { return m_socketProvider.get(); }
+    IDBClient::IDBConnectionProxy* idbConnectionProxy() LIFETIME_BOUND { return m_idbConnectionProxy.get(); }
+    SocketProvider* socketProvider() LIFETIME_BOUND { return m_socketProvider.get(); }
 
     std::unique_ptr<WorkerClient> m_workerClient;
 private:

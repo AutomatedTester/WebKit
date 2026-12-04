@@ -533,6 +533,9 @@ void ProcessThrottler::setShouldBackgroundActivitiesUseIdleJetsamBand(bool shoul
 
 void ProcessThrottler::setShouldTakeNearSuspendedAssertion(bool shouldTakeNearSuspendedAssertion)
 {
+    if (m_shouldTakeNearSuspendedAssertion == shouldTakeNearSuspendedAssertion)
+        return;
+
     m_shouldTakeNearSuspendedAssertion = shouldTakeNearSuspendedAssertion;
     if (shouldTakeNearSuspendedAssertion) {
         if (!m_assertion && m_isConnectedToProcess) {
@@ -557,8 +560,14 @@ void ProcessThrottler::setShouldDropNearSuspendedAssertionAfterDelay(bool should
     if (shouldDropAfterDelay) {
         if (isHoldingNearSuspendedAssertion())
             m_dropNearSuspendedAssertionTimer.startOneShot(removeAllAssertionsTimeout);
-    } else
-        m_dropNearSuspendedAssertionTimer.stop();
+        return;
+    }
+
+    m_dropNearSuspendedAssertionTimer.stop();
+    if (m_shouldTakeNearSuspendedAssertion && !m_assertion && m_isConnectedToProcess && m_state == ProcessThrottleState::Suspended) {
+        PROCESSTHROTTLER_RELEASE_LOG("setShouldDropNearSuspendedAssertionAfterDelay: Taking near-suspended assertion");
+        setThrottleState(ProcessThrottleState::Suspended);
+    }
 }
 
 void ProcessThrottler::prepareToDropLastAssertionTimeoutTimerFired()
@@ -653,7 +662,7 @@ ProcessThrottlerActivity::ProcessThrottlerActivity(ProcessThrottler& throttler, 
     , m_type(type)
     , m_isQuietActivity(isQuiet)
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
     if (!throttler.addActivity(*this)) {
         m_throttler = nullptr;
         return;

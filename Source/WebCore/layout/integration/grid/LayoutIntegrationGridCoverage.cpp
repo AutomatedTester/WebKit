@@ -38,8 +38,7 @@
 #include <pal/Logging.h>
 #include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace LayoutIntegration {
+namespace WebCore::LayoutIntegration {
 
 enum class ReasonCollectionMode : bool {
     FirstOnly,
@@ -68,10 +67,8 @@ enum class GridAvoidanceReason : uint8_t {
     GridHasUnsupportedMaxWidth,
     GridHasUnsupportedMinHeight,
     GridHasUnsupportedMaxHeight,
-    GridHasPercentageRowsWithIndefiniteHeight,
     GridItemHasUnsupportedMaxWidth,
     GridItemHasUnsupportedMaxHeight,
-    GridItemHasUnsupportedMargin,
     GridItemHasUnsupportedWritingMode,
     GridItemHasRTLDirection,
     GridItemHasAspectRatio,
@@ -89,9 +86,7 @@ enum class GridAvoidanceReason : uint8_t {
     GridItemHasUnsupportedRowEnd,
 
     GridItemHasUnsupportedWidthValue,
-    GridItemHasUnsupportedAutomaticInlineSizing,
     GridItemHasUnsupportedHeightValue,
-    GridItemHasUnsupportedAutomaticBlockSizing,
     GridItemHasUnsupportedMinWidth,
     GridItemHasUnsupportedMinHeight,
     NotAGrid,
@@ -214,20 +209,6 @@ static bool gridItemHasValidWidth(const Style::PreferredSize& width)
             return false;
         }
     );
-}
-
-// A grid item with an automatic size which is not stretched is sized to its fit-content size in
-// the axis. GFC does not implement the remaining cases from grid item sizing, where a replaced
-// item uses its natural size and an item with a preferred aspect ratio transfers its size through
-// that ratio.
-// Note: the per-item loop rejects replaced items with GridItemIsReplacedElement before it reaches
-// this check, so the replaced test here only matters when collecting every reason
-// (ReasonCollectionMode::All).
-// https://drafts.csswg.org/css-grid-1/#grid-item-sizing
-static bool canComputeAutomaticSize(const RenderBox& gridItem)
-{
-    return !gridItem.isRenderReplaced()
-        && !gridItem.style().aspectRatio().hasRatio();
 }
 
 static bool gridItemHasValidHeight(const Style::PreferredSize& height)
@@ -375,23 +356,6 @@ static EnumSet<GridAvoidanceReason> gridLayoutAvoidanceReason(const RenderGrid& 
     if (renderGridStyle->maxHeight().isIntrinsic() || renderGridStyle->maxHeight().isStretchFunction())
         ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridHasUnsupportedMaxHeight, reasons, reasonCollectionMode);
 
-    // If the contianer has an indefinite (e.g. auto) height and a row with a percentage,
-    // then in order to properly handle this case we need to run the "Find the size of
-    // the grid container," portion of the spec fully before "Given the resulting grid
-    // container size, run the Grid Sizing Algorithm to size the grid." so that the
-    // grid has a height to resolve the percentages again in the second step.
-    auto gridBlockSizeIsIndefinite = renderGridStyle->height().isAuto() || renderGridStyle->height().isIntrinsic();
-    // Check the expanded track sizes so tracks inside repeat() are included. Style keeps the
-    // auto-repeated tracks apart from the rest, so check those too.
-    auto hasPercentageRowTrack = [&] {
-        auto isPercentageTrack = [](auto& trackSize) {
-            return trackSize.minTrackBreadth().isPercentOrCalculated() || trackSize.maxTrackBreadth().isPercentOrCalculated();
-        };
-        return gridTemplateRows.sizes.containsIf(isPercentageTrack) || gridTemplateRows.autoRepeatSizes.containsIf(isPercentageTrack);
-    };
-    if (gridBlockSizeIsIndefinite && hasPercentageRowTrack())
-        ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridHasPercentageRowsWithIndefiniteHeight, reasons, reasonCollectionMode);
-
     for (CheckedRef gridItem : childrenOfType<RenderBox>(renderGrid)) {
         // We do not yet support grid item sizing spec for replaced elements.
         // See: https://drafts.csswg.org/css-grid/#grid-item-sizing
@@ -419,9 +383,6 @@ static EnumSet<GridAvoidanceReason> gridLayoutAvoidanceReason(const RenderGrid& 
         if (!gridItemHasValidWidth(gridItemWidth))
             ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridItemHasUnsupportedWidthValue, reasons, reasonCollectionMode);
 
-        if (gridItemWidth.isAuto() && !canComputeAutomaticSize(gridItem))
-            ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridItemHasUnsupportedAutomaticInlineSizing, reasons, reasonCollectionMode);
-
         auto usedAlignSelf = gridItemStyle->alignSelf().resolve(renderGridStyle.ptr());
 
         if (isBaselinePosition(usedAlignSelf.position()))
@@ -430,9 +391,6 @@ static EnumSet<GridAvoidanceReason> gridLayoutAvoidanceReason(const RenderGrid& 
         auto& gridItemHeight = gridItemStyle->height();
         if (!gridItemHasValidHeight(gridItemHeight))
             ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridItemHasUnsupportedHeightValue, reasons, reasonCollectionMode);
-
-        if (gridItemHeight.isAuto() && !canComputeAutomaticSize(gridItem))
-            ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridItemHasUnsupportedAutomaticBlockSizing, reasons, reasonCollectionMode);
 
         auto& minWidth = gridItemStyle->minWidth();
         if ((!minWidth.isFixed() || minWidth.isStretchFunction()) && !minWidth.isAuto())
@@ -449,15 +407,6 @@ static EnumSet<GridAvoidanceReason> gridLayoutAvoidanceReason(const RenderGrid& 
         auto& maxHeight = gridItemStyle->maxHeight();
         if ((!maxHeight.isFixed() || maxHeight.isStretchFunction()) && !maxHeight.isNone())
             ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridItemHasUnsupportedMaxHeight, reasons, reasonCollectionMode);
-
-        // These are the margin edges GridLayoutUtils::usedMargin() can resolve.
-        auto gridItemHasUnsupportedMargins = [&] {
-            return gridItemStyle->marginBox().anyOf([](const Style::MarginEdge& marginEdge) {
-                return !marginEdge.isFixed() && !marginEdge.isKnownZero();
-            });
-        };
-        if (gridItemHasUnsupportedMargins())
-            ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridItemHasUnsupportedMargin, reasons, reasonCollectionMode);
 
         auto& columnStart = gridItemStyle->gridItemColumnStart();
         auto columnPositioningAvoidanceReason = WTF::switchOn(columnStart,
@@ -666,23 +615,14 @@ static void printReason(GridAvoidanceReason reason, TextStream& stream)
     case GridAvoidanceReason::GridItemHasUnsupportedWidthValue:
         stream << "grid item has unsupported width value";
         break;
-    case GridAvoidanceReason::GridItemHasUnsupportedAutomaticInlineSizing:
-        stream << "grid item has unsupported automatic inline sizing";
-        break;
     case GridAvoidanceReason::GridItemHasUnsupportedHeightValue:
         stream << "grid item has unsupported height value";
-        break;
-    case GridAvoidanceReason::GridItemHasUnsupportedAutomaticBlockSizing:
-        stream << "grid item has unsupported automatic block sizing";
         break;
     case GridAvoidanceReason::GridItemHasUnsupportedMaxWidth:
         stream << "grid item has unsupported max-width";
         break;
     case GridAvoidanceReason::GridItemHasUnsupportedMaxHeight:
         stream << "grid item has unsupported max-height";
-        break;
-    case GridAvoidanceReason::GridItemHasUnsupportedMargin:
-        stream << "grid item has unsupported margin";
         break;
     case GridAvoidanceReason::GridItemHasUnsupportedWritingMode:
         stream << "grid item has unsupported writing mode";
@@ -741,9 +681,6 @@ static void printReason(GridAvoidanceReason reason, TextStream& stream)
     case GridAvoidanceReason::GridHasUnsupportedMaxHeight:
         stream << "grid container has unsupported max-height";
         break;
-    case GridAvoidanceReason::GridHasPercentageRowsWithIndefiniteHeight:
-        stream << "grid has percentage rows with indefinite height";
-        break;
     case GridAvoidanceReason::NotAGrid:
         stream << "not a grid";
         break;
@@ -782,7 +719,7 @@ static void printLegacyGridReasons()
         stream << "\n";
     }
     stream << "---------------------------------------------------\n";
-    SAFE_WTFLOGALWAYS("%s", stream.release().utf8());
+    SAFE_WTFLOGALWAYS("%s", makeUTF8CString(stream.release()));
 }
 #endif
 
@@ -798,5 +735,4 @@ bool canUseForGridLayout(const RenderGrid& renderGrid)
     return reasons.isEmpty();
 }
 
-} // namespace LayoutIntegration
-} // namespace WebCore
+} // namespace WebCore::LayoutIntegration

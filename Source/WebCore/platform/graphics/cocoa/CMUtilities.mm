@@ -37,6 +37,8 @@
 #import "MediaSampleAVFObjC.h"
 #import "MediaSamplesBlock.h"
 #import "MediaUtilities.h"
+#import "PixelBufferConverterCV.h"
+#import "PlanarImageConverterCV.h"
 #import "SharedBuffer.h"
 #import "WebMAudioUtilitiesCocoa.h"
 #import <CoreMedia/CMFormatDescription.h>
@@ -425,16 +427,16 @@ static std::optional<OSType> pixelFormatTypeForDecodedVideo(const VideoInfo& inf
     if (!info.pixelFormat())
         return { };
 
-    // The 8-bit planar formats are repacked into a biplanar buffer when the CVPixelBuffer is created, or a triplanar one with alpha.
-    OSType biPlanarFormat = info.colorSpace().fullRange.value_or(false) ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
-    switch (*info.pixelFormat()) {
-    case VideoPixelFormat::I420:
-        return biPlanarFormat;
-    case VideoPixelFormat::I420A:
-        return pixelFormatWithAlpha(biPlanarFormat);
-    default:
+    // The planar formats are repacked into a biplanar buffer when the CVPixelBuffer is created, or a triplanar one with alpha.
+    bool hasAlpha = pixelFormatHasAlpha(*info.pixelFormat());
+    auto layout = planarYUVFormatLayout(pixelFormatWithoutAlpha(*info.pixelFormat()));
+    auto sampleFormat = layout ? PlanarImageConverter::pixelBufferSampleFormat(layout->format) : std::nullopt;
+    if (!sampleFormat)
         return { };
-    }
+    auto colorFormat = PlanarImageConverter::pixelFormat(layout->subsampling, *sampleFormat, info.colorSpace().fullRange.value_or(false));
+    if (!colorFormat || !hasAlpha)
+        return colorFormat;
+    return PixelBufferConverter::pixelFormatWithAlpha(*colorFormat);
 }
 
 // Calls add() with every property that can be expressed both as a CMFormatDescription extension and
@@ -520,6 +522,16 @@ bool hasSeparateAlphaStream(CMFormatDescriptionRef description)
     return description && PAL::CMFormatDescriptionGetExtension(description, separateAlphaStreamExtensionKey()) == kCFBooleanTrue;
 }
 
+static std::optional<AlphaPremultiplication> alphaChannelModeFromFormatDescription(CMFormatDescriptionRef description)
+{
+    if (PAL::CMFormatDescriptionGetExtension(description, PAL::kCMFormatDescriptionExtension_ContainsAlphaChannel) != kCFBooleanTrue)
+        return { };
+    RetainPtr mode = dynamic_cf_cast<CFStringRef>(PAL::CMFormatDescriptionGetExtension(description, PAL::kCMFormatDescriptionExtension_AlphaChannelMode));
+    if (mode && CFEqual(mode, PAL::kCMFormatDescriptionAlphaChannelMode_PremultipliedAlpha))
+        return AlphaPremultiplication::Premultiplied;
+    return AlphaPremultiplication::Unpremultiplied;
+}
+
 RetainPtr<CMFormatDescriptionRef> createFormatDescriptionFromTrackInfo(const TrackInfo& info)
 {
     ASSERT(info.isVideo() || info.isAudio());
@@ -588,14 +600,16 @@ RetainPtr<CMFormatDescriptionRef> createFormatDescriptionFromTrackInfo(const Tra
         codecType = *pixelFormatType;
     }
 
-    // The pixel formats with an alpha plane are video range only.
-    auto alphaPlaneBitDepth = bitDepthOfPixelFormatWithAlphaPlane(codecType);
-    if (videoInfo.colorSpace().fullRange.value_or(false) && !alphaPlaneBitDepth)
+    if (videoInfo.colorSpace().fullRange.value_or(false))
         CFDictionaryAddValue(extensions.get(), PAL::kCMFormatDescriptionExtension_FullRangeVideo, kCFBooleanTrue);
 
-    if (alphaPlaneBitDepth) {
+    auto alphaPlaneBitDepth = bitDepthOfPixelFormatWithAlphaPlane(codecType);
+    auto alphaChannelMode = videoInfo.alphaChannelMode();
+    if (!alphaChannelMode && alphaPlaneBitDepth)
+        alphaChannelMode = AlphaPremultiplication::Unpremultiplied;
+    if (alphaChannelMode) {
         CFDictionaryAddValue(extensions, PAL::kCMFormatDescriptionExtension_ContainsAlphaChannel, kCFBooleanTrue);
-        CFDictionaryAddValue(extensions, PAL::kCMFormatDescriptionExtension_AlphaChannelMode, PAL::kCMFormatDescriptionAlphaChannelMode_StraightAlpha);
+        CFDictionaryAddValue(extensions, PAL::kCMFormatDescriptionExtension_AlphaChannelMode, *alphaChannelMode == AlphaPremultiplication::Premultiplied ? PAL::kCMFormatDescriptionAlphaChannelMode_PremultipliedAlpha : PAL::kCMFormatDescriptionAlphaChannelMode_StraightAlpha);
     }
 
     if (videoInfo.hasSeparateAlphaStream())
@@ -707,6 +721,7 @@ RefPtr<VideoInfo> createVideoInfoFromFormatDescription(CMFormatDescriptionRef de
             .extensionAtoms = WTF::move(extensionAtoms),
             .reorderQueueMaxSize = reorderQueueMaxSize,
             .hasSeparateAlphaStream = hasSeparateAlphaStream(description),
+            .alphaChannelMode = alphaChannelModeFromFormatDescription(description),
 #if PLATFORM(VISION)
             .immersiveVideoMetadata = immersiveVideoMetadataFromFormatDescription(description)
 #endif
@@ -808,6 +823,35 @@ RetainPtr<CMFormatDescriptionRef> createFormatDescriptionWithAlpha(CVPixelBuffer
     return adoptCF(rawDescription);
 }
 
+RetainPtr<CMSampleBufferRef> createSampleBufferWithPixelBuffer(CVPixelBufferRef pixelBuffer, CMSampleBufferRef sourceSampleBuffer, CMFormatDescriptionRef description)
+{
+    if (!description)
+        return nullptr;
+
+    CMSampleTimingInfo timing {
+        PAL::CMSampleBufferGetOutputDuration(sourceSampleBuffer),
+        PAL::CMSampleBufferGetOutputPresentationTimeStamp(sourceSampleBuffer),
+        PAL::CMSampleBufferGetOutputPresentationTimeStamp(sourceSampleBuffer),
+    };
+    CMSampleBufferRef rawSampleBuffer = nullptr;
+    if (PAL::CMSampleBufferCreateReadyWithImageBuffer(kCFAllocatorDefault, pixelBuffer, description, &timing, &rawSampleBuffer) != noErr)
+        return nullptr;
+    RetainPtr sampleBuffer = adoptCF(rawSampleBuffer);
+
+    if (RetainPtr sourceAttachments = PAL::CMSampleBufferGetSampleAttachmentsArray(sourceSampleBuffer, false); sourceAttachments && CFArrayGetCount(sourceAttachments)) {
+        RetainPtr destAttachments = PAL::CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, true);
+        if (destAttachments && CFArrayGetCount(destAttachments)) {
+            RetainPtr sourceDict = checked_cf_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(sourceAttachments, 0));
+            RetainPtr destDict = checked_cf_cast<CFMutableDictionaryRef>(CFArrayGetValueAtIndex(destAttachments, 0));
+            CFDictionaryApplyFunction(sourceDict, [](const void* key, const void* value, void* context) {
+                CFDictionarySetValue(static_cast<CFMutableDictionaryRef>(context), key, value);
+            }, destDict);
+        }
+    }
+
+    return sampleBuffer;
+}
+
 // A CMSampleBuffer holds a single image buffer, so the block must hold exactly one frame.
 // The format description is always derived from the image buffer.
 static std::expected<RetainPtr<CMSampleBufferRef>, ASCIILiteral> decodedVideoToCMSampleBuffer(const MediaSamplesBlock& samples, const VideoInfo& info)
@@ -815,10 +859,11 @@ static std::expected<RetainPtr<CMSampleBufferRef>, ASCIILiteral> decodedVideoToC
     if (samples.size() != 1)
         return makeUnexpected("A decoded video block must hold exactly one frame"_s);
 
-    bool hasAlpha = info.pixelFormat() == VideoPixelFormat::I420A;
     auto pixelFormatType = pixelFormatTypeForDecodedVideo(info);
     if (!pixelFormatType)
         return makeUnexpected("Unsupported decoded video pixel format"_s);
+    auto pixelFormat = *info.pixelFormat();
+    bool hasAlpha = pixelFormatHasAlpha(pixelFormat);
 
     auto& sample = samples.first();
     RefPtr sampleData = sample.data;
@@ -840,7 +885,7 @@ static std::expected<RetainPtr<CMSampleBufferRef>, ASCIILiteral> decodedVideoToC
     RetainPtr pixelBuffer = adoptCF(rawPixelBuffer);
 
     Ref contiguousData = sampleData->makeContiguous();
-    if (!copyI420ToPixelBuffer(contiguousData->span(), width, height, pixelBuffer))
+    if (!copyPlanarYUVToPixelBuffer(contiguousData->span(), pixelFormat, info.colorSpace().fullRange.value_or(false), pixelBuffer))
         return makeUnexpected("Invalid decoded video data"_s);
 
     addImageBufferProperties(info, [&](CFStringRef key, CFTypeRef value) {
@@ -1126,17 +1171,23 @@ void attachColorSpaceToPixelBuffer(const PlatformVideoColorSpace& colorSpace, CV
         return;
 
     CVBufferRemoveAttachment(pixelBuffer, kCVImageBufferCGColorSpaceKey);
-    if (colorSpace.primaries)
-        CVBufferSetAttachment(pixelBuffer, kCVImageBufferColorPrimariesKey, protect(convertToCMColorPrimaries(*colorSpace.primaries)), kCVAttachmentMode_ShouldPropagate);
+    // A value that has no CoreVideo equivalent, such as the RGB matrix of RGB contents, is not attached.
+    if (colorSpace.primaries) {
+        if (RetainPtr cmColorPrimaries = convertToCMColorPrimaries(*colorSpace.primaries))
+            CVBufferSetAttachment(pixelBuffer, kCVImageBufferColorPrimariesKey, cmColorPrimaries.get(), kCVAttachmentMode_ShouldPropagate);
+    }
     if (colorSpace.transfer) {
-        CVBufferSetAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, protect(convertToCMTransferFunction(*colorSpace.transfer)), kCVAttachmentMode_ShouldPropagate);
+        if (RetainPtr cmTransferFunction = convertToCMTransferFunction(*colorSpace.transfer))
+            CVBufferSetAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, cmTransferFunction.get(), kCVAttachmentMode_ShouldPropagate);
         if (*colorSpace.transfer == PlatformVideoTransferCharacteristics::Gamma22curve)
             CVBufferSetAttachment(pixelBuffer, kCVImageBufferGammaLevelKey, (__bridge CFTypeRef)@(2.2), kCVAttachmentMode_ShouldPropagate);
         else if (*colorSpace.transfer == PlatformVideoTransferCharacteristics::Gamma28curve)
             CVBufferSetAttachment(pixelBuffer, kCVImageBufferGammaLevelKey, (__bridge CFTypeRef)@(2.8), kCVAttachmentMode_ShouldPropagate);
     }
-    if (colorSpace.matrix)
-        CVBufferSetAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, protect(convertToCMYCbCRMatrix(*colorSpace.matrix)), kCVAttachmentMode_ShouldPropagate);
+    if (colorSpace.matrix) {
+        if (RetainPtr cmMatrix = convertToCMYCbCRMatrix(*colorSpace.matrix))
+            CVBufferSetAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, cmMatrix.get(), kCVAttachmentMode_ShouldPropagate);
+    }
     if (colorSpace.chromaLocation) {
         if (RetainPtr cmChromaLocation = convertToCMChromaLocation(*colorSpace.chromaLocation)) {
             CVBufferSetAttachment(pixelBuffer, kCVImageBufferChromaLocationTopFieldKey, cmChromaLocation.get(), kCVAttachmentMode_ShouldPropagate);
@@ -1206,13 +1257,18 @@ PlatformVideoColorSpace computeVideoFrameColorSpace(CVPixelBufferRef pixelBuffer
         matrix = PlatformVideoMatrixCoefficients::Bt470bg;
 
     auto pixelFormat = CVPixelBufferGetPixelFormatType(pixelBuffer);
-    // FIXME: We should do a more comprehensive check.
-    bool isFullRange = pixelFormat != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-        && pixelFormat != kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-        && pixelFormat != kCVPixelFormatType_422YpCbCr8BiPlanarVideoRange
-        && pixelFormat != kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange
-        && pixelFormat != kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange
-        && pixelFormat != kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange;
+    bool isFullRange;
+    if (auto description = PlanarImageConverter::pixelFormatDescription(pixelFormat))
+        isFullRange = description->isFullRange;
+    else {
+        // FIXME: We should do a more comprehensive check.
+        isFullRange = pixelFormat != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            && pixelFormat != kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            && pixelFormat != kCVPixelFormatType_422YpCbCr8BiPlanarVideoRange
+            && pixelFormat != kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange
+            && pixelFormat != kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange
+            && pixelFormat != kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange;
+    }
 
     std::optional<PlatformVideoChromaLocation> chromaLocation;
     RetainPtr pixelChromaLocation = CVBufferGetAttachment(pixelBuffer, kCVImageBufferChromaLocationTopFieldKey, nil);

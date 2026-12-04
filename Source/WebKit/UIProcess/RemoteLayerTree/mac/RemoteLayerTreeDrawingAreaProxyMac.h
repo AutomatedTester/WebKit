@@ -78,7 +78,7 @@ private:
 
     void adjustTransientZoom(double, WebCore::FloatPoint originInLayerForPageScale, WebCore::FloatPoint originInVisibleRect) override;
     void commitTransientZoom(double, WebCore::FloatPoint, std::optional<WebCore::FloatPoint>) override;
-    std::optional<double> committedTransientZoomScale() const override { return m_committedTransientZoomScale; }
+    std::optional<double> committedTransientZoomScale() const override { return usesDelegatedPageScaling() ? m_delegatedZoomCommittedScale : m_committedTransientZoomScale; }
     void pageScaleWillChangeOutsideOfZoomGesture() final;
 
     void sendCommitTransientZoom(double, WebCore::FloatPoint, std::optional<WebCore::ScrollingNodeID>);
@@ -125,6 +125,7 @@ private:
 
     enum class IsStableState : bool { No, Yes };
     void sendVisibleContentRectUpdate(double scale, IsStableState);
+    void adjustLayersForLayoutViewportAwaitingLayout();
 
     // Scrolling has to refresh the web process's layout viewport override, or fixed and sticky layers stay placed
     // against the rect from the last zoom. iOS does this from -[WKContentView didUpdateVisibleRect:].
@@ -217,6 +218,10 @@ private:
         std::optional<WebCore::ScrollingNodeID> rootScrollingNodeID;
     };
     std::optional<VisibleContentRectUpdateAfterSnapBack> m_visibleContentRectUpdateAfterSnapBack;
+
+    // The first commit that can reflect the layout viewport we sent. This is tracked in the UI process rather
+    // than reported by the web process, since commit transaction IDs are validated as they arrive.
+    std::optional<TransactionID> m_layoutViewportUpdateAwaitingLayout;
 };
 
 } // namespace WebKit

@@ -52,6 +52,7 @@
 #import "WKAPICast.h"
 #import "WKBrowsingContextGroupPrivate.h"
 #import "WKInspectorHighlightView.h"
+#import "WKPickerPresenter.h"
 #import "WKPreferencesInternal.h"
 #import "WKUIDelegatePrivate.h"
 #import "WKVisibilityPropagationView.h"
@@ -295,6 +296,8 @@ typedef NS_ENUM(NSInteger, _WKPrintRenderingCallbackType) {
     [_rootContentView layer].masksToBounds = NO;
     [_rootContentView layer].anchorPoint = CGPointZero;
     [_fixedClippingView addSubview:_rootContentView.get()];
+
+    _pickerPresenter = adoptNS([[WKPickerPresenter alloc] initWithContentView:self]);
 
     if (!linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::LazyGestureRecognizerInstallation))
         [self setUpInteraction];
@@ -694,7 +697,7 @@ typedef NS_ENUM(NSInteger, _WKPrintRenderingCallbackType) {
         _inspectorHighlightView = adoptNS([[WKInspectorHighlightView alloc] initWithFrame:CGRectZero]);
         [self insertSubview:_inspectorHighlightView.get() aboveSubview:_rootContentView.get()];
     }
-    [_inspectorHighlightView update:highlight scale:([self intrinsicDeviceScaleFactor] * [self _contentZoomScale]) frame:protect(_page)->unobscuredContentRect()];
+    [_inspectorHighlightView update:highlight deviceScale:[self intrinsicDeviceScaleFactor] zoomScale:[self _contentZoomScale] frame:protect(_page)->unobscuredContentRect()];
 }
 
 - (void)_hideInspectorHighlight
@@ -784,6 +787,9 @@ typedef NS_ENUM(NSInteger, _WKPrintRenderingCallbackType) {
     bool wasStableState = page->inStableState();
 
     auto layoutViewport = page->updateVisibleContentRectsAndAdjustLayers(visibleContentRectUpdateInfo, sendEvenIfUnchanged);
+
+    if (_inspectorHighlightView)
+        [_inspectorHighlightView updateDeviceScale:[self intrinsicDeviceScaleFactor] zoomScale:visibleContentRectUpdateInfo.scale() frame:visibleContentRectUpdateInfo.unobscuredContentRect()];
 
     _sizeChangedSinceLastVisibleContentRectUpdate = NO;
     self.webView->_needsScrollend = NO;

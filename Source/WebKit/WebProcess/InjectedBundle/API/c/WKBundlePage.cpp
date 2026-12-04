@@ -225,7 +225,10 @@ void* WKAccessibilityFocusedObject(WKBundlePageRef pageRef)
         return nullptr;
 
     RefPtr focus = axObjectCache->focusedObjectForPage(page.get());
-    return focus ? focus->wrapper() : nullptr;
+    if (!focus)
+        return nullptr;
+    void* wrapper = focus->wrapper();
+    return wrapper;
 }
 
 void* WKAccessibilityFocusedUIElement()
@@ -318,11 +321,6 @@ double WKBundlePageGetTextZoomFactor(WKBundlePageRef pageRef)
 double WKBundlePageGetPageZoomFactor(WKBundlePageRef pageRef)
 {
     return protect(WebKit::toImpl(pageRef))->pageZoomFactor();
-}
-
-WKStringRef WKBundlePageDumpHistoryForTesting(WKBundlePageRef page, WKStringRef directory)
-{
-    return WebKit::toCopiedAPI(protect(WebKit::toImpl(page))->dumpHistoryForTesting(WebKit::toWTFString(directory)));
 }
 
 WKBundleBackForwardListRef WKBundlePageGetBackForwardList(WKBundlePageRef pageRef)

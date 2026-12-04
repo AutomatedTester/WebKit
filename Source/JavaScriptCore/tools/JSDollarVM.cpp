@@ -4159,8 +4159,6 @@ JSC_DEFINE_HOST_FUNCTION(functionHelperThreadPoolStatistics, (JSGlobalObject* gl
 {
     DollarVMAssertScope assertScope;
     VM& vm = globalObject->vm();
-    if (!Options::useSharedHelperThreadPool())
-        return JSValue::encode(jsUndefined());
 
     auto statistics = HelperThreadPool::singleton().statistics();
     auto put = [&](JSObject* object, ASCIILiteral name, double value) {
@@ -4758,7 +4756,7 @@ JSC_DEFINE_HOST_FUNCTION(functionSetCrashLogMessage, (JSGlobalObject* globalObje
     String message = callFrame->argument(0).toWTFString(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    WTF::setCrashLogMessage(message.utf8());
+    WTF::setCrashLogMessage(makeUTF8CString(message));
 
     return JSValue::encode(jsUndefined());
 }

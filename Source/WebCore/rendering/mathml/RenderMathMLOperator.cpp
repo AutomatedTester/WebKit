@@ -217,7 +217,7 @@ std::pair<LayoutUnit, LayoutUnit> RenderMathMLOperator::computeIntrinsicLogicalW
         if (isInvisibleOperator()) {
             // In some fonts, glyphs for invisible operators have nonzero width. Consequently, we subtract that width here to avoid wide gaps.
             // The glyph may eat into border and padding too, which computeIntrinsicLogicalWidthContributionsIfNeeded() adds afterwards.
-            GlyphData data = protect(style().fontCascade())->glyphDataForCharacter(singleCharCodePoint(), false);
+            GlyphData data = style().fontCascade().glyphDataForCharacter(singleCharCodePoint(), false);
             float glyphWidth = data.font ? protect(data.font)->widthForGlyph(data.glyph) : 0;
             preferredWidth -= std::min(LayoutUnit(glyphWidth), preferredWidth + borderAndPaddingLogicalWidth());
         }
@@ -353,26 +353,6 @@ std::optional<LayoutUnit> RenderMathMLOperator::firstLineBaseline() const
         return { borderAndPaddingBefore() + baseline };
     }
     return RenderMathMLToken::firstLineBaseline();
-}
-
-void RenderMathMLOperator::paint(PaintInfo& info, const LayoutPoint& paintOffset)
-{
-    RenderMathMLToken::paint(info, paintOffset);
-    if (!useMathOperator())
-        return;
-
-    auto operatorTopLeft = paintOffset + location();
-    operatorTopLeft.move((writingMode().isBidiLTR() ? leadingSpace() : trailingSpace()) + borderLeft() + paddingLeft(), borderAndPaddingBefore());
-
-    m_mathOperator.paint(usedStyle(), info, operatorTopLeft, document().deviceScaleFactor());
-}
-
-void RenderMathMLOperator::paintChildren(PaintInfo& paintInfo, const LayoutPoint& paintOffset, PaintInfo& paintInfoForChild, bool usePrintRect)
-{
-    // We skip painting for invisible operators too to avoid some "missing character" glyph to appear if appropriate math fonts are not available.
-    if (useMathOperator() || isInvisibleOperator())
-        return;
-    RenderMathMLToken::paintChildren(paintInfo, paintOffset, paintInfoForChild, usePrintRect);
 }
 
 }

@@ -72,7 +72,6 @@ class SymbolImpl;
 class SymbolRegistry;
 
 struct ASCIICaseInsensitiveStringViewHashTranslator;
-struct HashedUTF8CharactersTranslator;
 struct HashTranslatorASCIILiteral;
 struct Latin1BufferTranslator;
 struct StringViewHashTranslator;
@@ -179,6 +178,15 @@ protected:
 // Right now we use a mix of both, which makes code more confusing and has no benefit.
 
 DECLARE_COMPACT_ALLOCATOR_WITH_HEAP_IDENTIFIER(StringImpl);
+
+// An allocator other than StringImplMalloc whose buffers StringImplMalloc::free frees, so that
+// StringImpl adopts them without copying.
+template<typename Malloc>
+concept FreeableByStringImplMalloc = requires
+{
+    requires Malloc::buffersAreFreeableByStringImplMalloc;
+};
+
 class StringImpl : private StringImplShape, public NoVirtualDestructorBase {
     WTF_MAKE_NONCOPYABLE(StringImpl);
     WTF_DEPRECATED_MAKE_FAST_COMPACT_ALLOCATED_WITH_HEAP_IDENTIFIER(StringImpl, StringImpl);
@@ -193,7 +201,6 @@ class StringImpl : private StringImplShape, public NoVirtualDestructorBase {
     friend class ExternalStringImpl;
 
     friend struct WTF::ASCIICaseInsensitiveStringViewHashTranslator;
-    friend struct WTF::HashedUTF8CharactersTranslator;
     friend struct WTF::HashTranslatorASCIILiteral;
     friend struct WTF::Latin1BufferTranslator;
     friend struct WTF::StringViewHashTranslator;
@@ -266,6 +273,7 @@ public:
 
     // Construct a string with UTF-8 data, null if it contains invalid UTF-8 sequences.
     WTF_EXPORT_PRIVATE static RefPtr<StringImpl> create(std::span<const char8_t>);
+    static RefPtr<StringImpl> createReplacingInvalidSequences(std::span<const char8_t>);
 
     static Ref<StringImpl> createSubstringSharingImpl(StringImpl&, unsigned offset, unsigned length);
 
@@ -335,25 +343,6 @@ public:
 
     bool isSubString() const { return bufferOwnership() == BufferSubstring; }
 
-    static WTF_EXPORT_PRIVATE ASCIICString asciiForCharacters(std::span<const Latin1Character> characters);
-    static WTF_EXPORT_PRIVATE ASCIICString asciiForCharacters(std::span<const char16_t> characters);
-
-    static WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> utf8ForCharacters(std::span<const Latin1Character> characters);
-    static WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> utf8ForCharacters(std::span<const char16_t> characters, ConversionMode = LenientConversion);
-    static WTF_EXPORT_PRIVATE std::expected<size_t, UTF8ConversionError> utf8ForCharactersIntoBuffer(std::span<const char16_t> characters, ConversionMode, Vector<char8_t, 1024>&);
-    static WTF_EXPORT_PRIVATE size_t utf8LengthFromUTF16(std::span<const char16_t> characters);
-    static WTF_EXPORT_PRIVATE size_t tryConvertUTF16ToUTF8(std::span<const char16_t> source, std::span<char8_t> destination);
-
-    template<typename Func>
-    static std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8ForCharacters(NOESCAPE const Func&, std::span<const Latin1Character> characters);
-    template<typename Func>
-    static std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8ForCharacters(NOESCAPE const Func&, std::span<const char16_t> characters, ConversionMode = LenientConversion);
-
-    template<typename Func>
-    std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, ConversionMode = LenientConversion) const;
-    WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> tryGetUTF8(ConversionMode = LenientConversion) const;
-    WTF_EXPORT_PRIVATE UTF8CString utf8(ConversionMode = LenientConversion) const;
-
 private:
     // The high bits of 'hash' are always empty, but we prefer to store our flags
     // in the low bits because it makes them slightly more efficient to access.
@@ -388,8 +377,13 @@ public:
 
     SUPPRESS_TSAN bool isStatic() const { return m_refCount.load(std::memory_order_relaxed) & s_refCountFlagIsStaticString; }
 
+    // Relaxed, so only suitable for heuristics. Use hasOneRef() to decide whether the caller owns the string exclusively.
     uint32_t refCount() const { return m_refCount.load(std::memory_order_relaxed) / s_refCountIncrement; }
-    bool hasOneRef() const { return m_refCount.load(std::memory_order_relaxed) == s_refCountIncrement; }
+
+    // Acquire, pairing with the release decrement in deref(): if other threads accessed the string and then dropped
+    // their references, those accesses happen before whatever the caller does next with the string it now owns
+    // exclusively, such as writing its flags, mutating it in place (StringBuilder) or reallocating it.
+    bool hasOneRef() const { return m_refCount.load(std::memory_order_acquire) == s_refCountIncrement; }
     bool hasAtLeastOneRef() const { return m_refCount.load(std::memory_order_relaxed); } // For assertions.
 
     void ref();
@@ -992,6 +986,8 @@ MallocSpan<CharacterType, StringImplMalloc> StringImpl::toStringImplMallocSpan(M
 {
     if constexpr (std::is_same_v<Malloc, StringImplMalloc>)
         return characters;
+    else if constexpr (FreeableByStringImplMalloc<Malloc>)
+        return adoptMallocSpan<CharacterType, StringImplMalloc>(characters.leakSpan());
     else {
         auto buffer = MallocSpan<CharacterType, StringImplMalloc>::malloc(characters.sizeInBytes());
         copyCharacters(buffer.mutableSpan(), characters.span());
@@ -1117,7 +1113,7 @@ template<IsStringStorageCharacter CharacterType> ALWAYS_INLINE RefPtr<StringImpl
 template<IsStringStorageCharacter CharacterType, size_t inlineCapacity, typename OverflowHandler, size_t minCapacity, typename Malloc>
 inline Ref<StringImpl> StringImpl::adopt(Vector<CharacterType, inlineCapacity, OverflowHandler, minCapacity, Malloc>&& vector)
 {
-    if constexpr (std::is_same_v<Malloc, StringImplMalloc>) {
+    if constexpr (std::is_same_v<Malloc, StringImplMalloc> || FreeableByStringImplMalloc<Malloc>) {
         if (!vector.size())
             return *empty();
         return adoptRef(*new StringImpl(vector.releaseBuffer()));
@@ -1166,6 +1162,9 @@ ALWAYS_INLINE unsigned StringImpl::setMutableFlags(unsigned bits) const
     // (hashing, atomization, JSString creation). If the caller holds the only reference, no other thread
     // can be mutating m_hashAndFlags, so a plain load and store cannot lose an update. Threads that read
     // the string without holding a ref (GC marking, concurrent JIT) never write these bits.
+    //
+    // hasOneRef() is an acquire load, so a thread that wrote the flags and then dropped its reference has its
+    // write visible to us before we read the flags. Otherwise our store could erase it.
     if (hasOneRef()) {
         unsigned oldFlags = mutableFlags();
         atomicStore<MemoryOrder::Relaxed>(&m_hashAndFlags, oldFlags | bits);
@@ -1225,7 +1224,10 @@ inline void StringImpl::deref()
         return;
 #endif
 
-    auto oldRefCount = m_refCount.fetch_sub(s_refCountIncrement, std::memory_order_relaxed);
+    // Release so that this thread's earlier accesses to the string happen before whatever the thread that
+    // ends up holding the last reference does next (see setMutableFlags() and destroy()). The matching
+    // acquire is in destroy(), which is out of line, to keep this inlined code as small as possible.
+    auto oldRefCount = m_refCount.fetch_sub(s_refCountIncrement, std::memory_order_release);
     if (oldRefCount != s_refCountIncrement)
         return;
 
@@ -1464,85 +1466,6 @@ inline Ref<StringImpl> StringImpl::createByReplacingInCharacters(std::span<const
         data[i] = character == target ? replacement : character;
     }
     return newImpl;
-}
-
-template<typename Func>
-inline std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> StringImpl::tryGetUTF8(NOESCAPE const Func& function, ConversionMode mode) const
-{
-    if (is8Bit())
-        return tryGetUTF8ForCharacters(function, span8());
-    return tryGetUTF8ForCharacters(function, span16(), mode);
-}
-
-static inline std::span<const char8_t> nonNullEmptyUTF8Span()
-{
-    static constexpr char8_t empty = 0;
-    return { &empty, 0 };
-}
-
-template<typename Func>
-inline std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> StringImpl::tryGetUTF8ForCharacters(NOESCAPE const Func& function, std::span<const Latin1Character> characters)
-{
-    if (characters.empty())
-        return function(nonNullEmptyUTF8Span());
-
-    // Allocate a buffer big enough to hold all the characters
-    // (an individual Latin1Character can only expand to 2 UTF-8 bytes).
-    // Optimization ideas, if we find this function is hot:
-    //  * We could speculatively create a CStringBuffer to contain 'length'
-    //    characters, and resize if necessary (i.e. if the buffer contains
-    //    non-ascii characters). (Alternatively, scan the buffer first for
-    //    ascii characters, so we know this will be sufficient).
-    //  * We could allocate a CStringBuffer with an appropriate size to
-    //    have a good chance of being able to write the string into the
-    //    buffer without reallocing (say, 1.5 x length).
-
-    if (productOverflows<size_t>(characters.size(), 2) || !isValidCapacityForVector<char8_t>(characters.size() * 2)) [[unlikely]]
-        return makeUnexpected(UTF8ConversionError::OutOfMemory);
-
-#if CPU(ARM64)
-    if (auto* firstNonASCII = find8NonASCII(characters)) {
-        size_t prefixLength = firstNonASCII - characters.data();
-        size_t remainingLength = characters.size() - prefixLength;
-        Vector<char8_t, 1024> buffer(prefixLength + remainingLength * 2);
-        memcpySpan(buffer.mutableSpan(), characters.first(prefixLength));
-        auto result = Unicode::convert(characters.subspan(prefixLength), buffer.mutableSpan().subspan(prefixLength));
-        ASSERT(result.code == Unicode::ConversionResultCode::Success); // 2x is sufficient for any conversion from Latin1
-        return function(buffer.span().first(prefixLength + result.buffer.size()));
-    }
-    return function(byteCast<char8_t>(characters));
-#else
-    Vector<char8_t, 1024> buffer(characters.size() * 2);
-    auto result = Unicode::convert(characters, buffer.mutableSpan());
-    ASSERT(result.code == Unicode::ConversionResultCode::Success); // 2x is sufficient for any conversion from Latin1
-    return function(result.buffer);
-#endif
-}
-
-template<typename Func>
-inline std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> StringImpl::tryGetUTF8ForCharacters(NOESCAPE const Func& function, std::span<const char16_t> characters, ConversionMode mode)
-{
-    if (characters.empty())
-        return function(nonNullEmptyUTF8Span());
-
-    size_t utf8Length = utf8LengthFromUTF16(characters);
-    if (!isValidCapacityForVector<char8_t>(utf8Length)) [[unlikely]]
-        return makeUnexpected(UTF8ConversionError::OutOfMemory);
-
-    Vector<char8_t, 1024> bufferVector(utf8Length);
-    size_t simdConvertedSize = tryConvertUTF16ToUTF8(characters, bufferVector.mutableSpan());
-    if (simdConvertedSize != notFound)
-        return function(bufferVector.span().first(simdConvertedSize));
-
-    if (productOverflows<size_t>(characters.size(), 3) || !isValidCapacityForVector<char8_t>(characters.size() * 3)) [[unlikely]]
-        return makeUnexpected(UTF8ConversionError::OutOfMemory);
-
-    size_t bufferSize = characters.size() * 3;
-    bufferVector.resize(bufferSize);
-    auto convertedSize = utf8ForCharactersIntoBuffer(characters, mode, bufferVector);
-    if (!convertedSize)
-        return makeUnexpected(convertedSize.error());
-    return function(bufferVector.span().first(*convertedSize));
 }
 
 } // namespace WTF

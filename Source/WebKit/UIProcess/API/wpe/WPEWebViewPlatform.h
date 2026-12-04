@@ -34,6 +34,9 @@
 #include <wtf/HashMap.h>
 #include <wtf/Vector.h>
 #include <wtf/glib/GRefPtr.h>
+#if ENABLE(CONTEXT_MENUS)
+#include <wtf/RunLoop.h>
+#endif // ENABLE(CONTEXT_MENUS)
 
 namespace WebKit {
 class AcceleratedBackingStore;
@@ -70,6 +73,12 @@ public:
     WebKit::RendererBufferDescription renderBufferDescription() const;
 
     void handleGesture(WPEEvent*);
+    void cancelGesture();
+    bool isTouchPanInProgress() const { return m_touchPanInProgress; }
+
+#if ENABLE(CONTEXT_MENUS)
+    void cancelLongPress();
+#endif // ENABLE(CONTEXT_MENUS)
 
 private:
     ViewPlatform(WPEDisplay*, const API::PageConfiguration&);
@@ -95,16 +104,29 @@ private:
     void dispatchPendingNextPresentationUpdateCallbacks();
 
     gboolean handleEvent(WPEEvent*);
+    void simulateClick(double x, double y, WPEModifiers, guint button);
+#if ENABLE(CONTEXT_MENUS)
+    void handleLongPress();
+#endif // ENABLE(CONTEXT_MENUS)
 
     GRefPtr<WPEView> m_wpeView;
     RefPtr<WebKit::AcceleratedBackingStore> m_backingStore;
     uint32_t m_displayID { 0 };
     unsigned long m_bufferRenderedID { 0 };
     Vector<CompletionHandler<void()>> m_nextPresentationUpdateCallbacks;
+#if ENABLE(TOUCH_EVENTS)
     HashMap<uint32_t, GRefPtr<WPEEvent>> m_touchEvents;
+#endif
 #if ENABLE(FULLSCREEN_API)
     bool m_viewWasAlreadyInFullScreen { false };
 #endif
+#if ENABLE(CONTEXT_MENUS)
+    RunLoop::Timer m_longPressTimeout;
+    bool m_longPressFired { false };
+    double m_longPressX { 0 };
+    double m_longPressY { 0 };
+#endif // ENABLE(CONTEXT_MENUS)
+    bool m_touchPanInProgress { false };
 };
 
 } // namespace WKWPE

@@ -70,8 +70,6 @@ asm(".linker_option \"-delay_framework\", \"LinkSecurity\"");
 
 using namespace TestWebKitAPI;
 
-#if !PLATFORM(IOS)
-
 @interface TestUIDelegate (EnhancedSecurityExtras)
 - (NSArray *)waitForAlertWithEnhancedSecurity;
 @end
@@ -176,7 +174,7 @@ static void testAlertWithEnhancedSecurity(RetainPtr<TestUIDelegate> uiDelegate, 
     EXPECT_WK_STREQ(result[0], message);
     if ([result[1] boolValue] != enhancedSecurityEnabled) {
         ADD_FAILURE_AT(location.file_name(), location.line())
-            << "Enhanced security mismatch for alert '" << message.utf8().toStdString() << "'"
+            << "Enhanced security mismatch for alert '" << makeUTF8CString(message).toStdString() << "'"
             << " (expected: " << (enhancedSecurityEnabled ? "Enabled" : "Disabled")
             << ", actual: " << ([result[1] boolValue] ? "Enabled" : "Disabled") << ")";
     }
@@ -207,6 +205,9 @@ static RetainPtr<TestWKWebView> enhancedSecurityTestConfiguration(
             [preferences _setEnabled:useSharedProcess != UseSharedProcess::No forFeature:feature];
         if ([feature.key isEqualToString:@"SiteIsolationSharedProcessEnhancedSecurityEnabled"])
             [preferences _setEnabled:useSharedProcess == UseSharedProcess::YesWithEnhancedSecurity forFeature:feature];
+        // The platform default would override the heuristics these tests cover.
+        if ([feature.key isEqualToString:@"EnhancedSecurityEnabledByDefault"])
+            [preferences _setEnabled:NO forFeature:feature];
     }
 
     auto storeConfiguration = useNonPersistentStore
@@ -2862,7 +2863,8 @@ TEST(EnhancedSecurityPolicies, OpenDatabaseDoesNotCrashWhenMigrationFails)
     cleanUpEnhancedSecuritySites();
 }
 
-#if HAVE(ENHANCED_SECURITY_LINKS)
+// The LinkSecurity store we rely on is disabled in the simulator.
+#if HAVE(ENHANCED_SECURITY_LINKS) && !PLATFORM(IOS_FAMILY_SIMULATOR)
 
 TEST(EnhancedSecurityPolicies, LinkInStoreEnablesEnhancedSecurity)
 {
@@ -2879,14 +2881,14 @@ TEST(EnhancedSecurityPolicies, LinkInStoreEnablesEnhancedSecurity)
     [LSLinkSecurityManager.sharedManager addFlaggedURL:enhancedURL];
 
     bool isFlagged = false;
-    TestWebKitAPI::Util::waitFor([&] {
+    ASSERT_TRUE(TestWebKitAPI::Util::waitFor([&] {
         if (!LSLinkSecurityManager.sharedManager.hasFlaggedURLs)
             return false;
         [LSLinkSecurityManager.sharedManager checkIsFlaggedURL:enhancedURL completion:makeBlockPtr([&](BOOL flagged) {
             isFlagged = flagged;
         }).get()];
         return isFlagged;
-    });
+    })) << "The LinkSecurity store did not record the flagged URL";
 
     loadRequestAndCheckEnhancedSecurityAlerts(webView, @"https://clicked.example/", {
         { "secure-page"_s, ExpectedEnhancedSecurity::Enabled }
@@ -2912,18 +2914,16 @@ TEST(EnhancedSecurityPolicies, HttpLinkInStoreRemainsOnceUpgraded)
     [LSLinkSecurityManager.sharedManager addFlaggedURL:enhancedURL];
 
     bool isFlagged = false;
-    TestWebKitAPI::Util::waitFor([&] {
+    ASSERT_TRUE(TestWebKitAPI::Util::waitFor([&] {
         [LSLinkSecurityManager.sharedManager checkIsFlaggedURL:enhancedURL completion:makeBlockPtr([&](BOOL flagged) {
             isFlagged = flagged;
         }).get()];
         return isFlagged;
-    });
+    })) << "The LinkSecurity store did not record the flagged URL";
 
     loadRequestAndCheckEnhancedSecurityAlerts(webView, @"http://clicked.example/", {
         { "secure-page"_s, ExpectedEnhancedSecurity::Enabled }
     });
 }
 
-#endif // HAVE(ENHANCED_SECURITY_LINKS)
-
-#endif
+#endif // HAVE(ENHANCED_SECURITY_LINKS) && !PLATFORM(IOS_FAMILY_SIMULATOR)

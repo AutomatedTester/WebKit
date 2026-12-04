@@ -63,6 +63,7 @@
 #include "RemotePageProxy.h"
 #include "RemoteWorkerType.h"
 #include "SandboxExtension.h"
+#include "SessionState.h"
 #include "SharedPreferencesForWebProcess.h"
 #include "SuspendedPageProxy.h"
 #include "TextChecker.h"
@@ -342,7 +343,7 @@ WebProcessPool::WebProcessPool(API::ProcessPoolConfiguration& configuration)
     UIProcess::initializeLoggingIfNecessary();
 #endif // !LOG_DISABLED || !RELEASE_LOG_DISABLED
 
-    ASSERT_WITH_SECURITY_IMPLICATION(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     updateBackForwardCacheCapacity();
 
@@ -547,7 +548,7 @@ void WebProcessPool::serviceWorkerProcessCrashed(WebProcessProxy& proxy, Process
 }
 
 #if ENABLE(GPU_PROCESS)
-GPUProcessProxy& WebProcessPool::ensureGPUProcess()
+GPUProcessProxy& WebProcessPool::ensureGPUProcess() LIFETIME_BOUND
 {
     if (!m_gpuProcess) {
         Ref gpuProcess = GPUProcessProxy::getOrCreate();
@@ -599,7 +600,7 @@ void WebProcessPool::createGPUProcessConnection(WebProcessProxy& webProcessProxy
 #endif // ENABLE(GPU_PROCESS)
 
 #if ENABLE(MODEL_PROCESS)
-ModelProcessProxy& WebProcessPool::ensureModelProcess()
+ModelProcessProxy& WebProcessPool::ensureModelProcess() LIFETIME_BOUND
 {
     if (!m_modelProcess)
         m_modelProcess = ModelProcessProxy::getOrCreate();
@@ -1267,7 +1268,7 @@ void WebProcessPool::processDidFinishLaunching(WebProcessProxy& process)
 #if ENABLE(EXTENSION_CAPABILITIES)
     for (auto& page : process.pages()) {
         if (RefPtr mediaCapability = page->mediaCapability()) {
-            WEBPROCESSPOOL_RELEASE_LOG(ProcessCapabilities, "processDidFinishLaunching[envID=%" PUBLIC_LOG_STRING "]: updating media capability", mediaCapability->environmentIdentifier().utf8());
+            WEBPROCESSPOOL_RELEASE_LOG(ProcessCapabilities, "processDidFinishLaunching[envID=%" PUBLIC_LOG_STRING "]: updating media capability", makeUTF8CString(mediaCapability->environmentIdentifier()));
             page->updateMediaCapability();
         }
     }
@@ -1859,6 +1860,15 @@ void WebProcessPool::activePagesOriginsInWebProcessForTesting(ProcessID pid, Com
             return process->activePagesDomainsForTesting(WTF::move(completionHandler));
     }
     completionHandler({ });
+}
+
+void WebProcessPool::unhandledMessagesInWebProcessForTesting(ProcessID pid, CompletionHandler<void(std::optional<uint64_t>, Vector<String>&&)>&& completionHandler)
+{
+    for (Ref process : m_processes) {
+        if (process->processID() == pid)
+            return process->unhandledMessagesForTesting(WTF::move(completionHandler));
+    }
+    completionHandler(std::nullopt, { });
 }
 
 void WebProcessPool::countWebPagesInAllProcessesForTesting(CompletionHandler<void(unsigned)>&& completionHandler)
@@ -2487,7 +2497,7 @@ unsigned WebProcessPool::prewarmedProcessCountLimit() const
     return m_hasUsedSiteIsolation ? 2 : 1;
 }
 
-void WebProcessPool::processForNavigation(WebPageProxy& page, WebFrameProxy& frame, const API::Navigation& navigation, const URL& sourceURL, BrowsingContextGroup& browsingContextGroup, WebProcessProxy::IsolatedProcessType isolatedProcessType, const Site& mainFrameSite, ProcessSwapRequestedByClient processSwapRequestedByClient, WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity, LoadedWebArchive loadedWebArchive, const FrameInfoData& frameInfo, Ref<WebsiteDataStore>&& dataStore, const std::optional<WebCore::Site>& backForwardInheritedSite, CompletionHandler<void(Ref<WebProcessProxy>&&, SuspendedPageProxy*, ASCIILiteral)>&& completionHandler)
+void WebProcessPool::processForNavigation(WebPageProxy& page, WebFrameProxy& frame, const API::Navigation& navigation, const URL& sourceURL, BrowsingContextGroup& browsingContextGroup, WebProcessProxy::IsolatedProcessType isolatedProcessType, const Site& mainFrameSite, ProcessSwapRequestedByClient processSwapRequestedByClient, WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity, LoadedWebArchive loadedWebArchive, const FrameInfoData& frameInfo, Ref<WebsiteDataStore>&& dataStore, const std::optional<InheritedSite>& backForwardInheritedSite, CompletionHandler<void(Ref<WebProcessProxy>&&, SuspendedPageProxy*, ASCIILiteral)>&& completionHandler)
 {
     Site site { navigation.currentRequest().url() };
 
@@ -2506,7 +2516,10 @@ void WebProcessPool::processForNavigation(WebPageProxy& page, WebFrameProxy& fra
     Ref sourceProcess = frame.process();
 
     if (siteIsolationEnabled) {
-        if (RefPtr targetItem = navigation.targetItem(); targetItem && frame.isMainFrame()) {
+        // Only allow the target back/forward item to influence process selection when the navigation is within the same site.
+        // Compare two Sites rather than using Site::matches(): matches() derives the registrable domain from
+        // URL::host(), which is empty for a blob URL, so a blob-URL item would not even match itself.
+        if (RefPtr targetItem = navigation.targetItem(); targetItem && frame.isMainFrame() && Site { URL { targetItem->url() } } == site) {
             if (RefPtr suspendedPage = targetItem->suspendedPage()) {
                 Ref process = suspendedPage->process();
                 if (process->state() != AuxiliaryProcessProxy::State::Terminated && browsingContextGroup.canUseProcessForNavigation(process, dataStore, lockdownMode, enhancedSecurity)) {
@@ -2630,7 +2643,7 @@ void WebProcessPool::prepareProcessForNavigation(Ref<WebProcessProxy>&& process,
     });
 }
 
-std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> WebProcessPool::processForNavigationInternal(WebPageProxy& page, WebFrameProxy& frame, const API::Navigation& navigation, const URL& pageSourceURL, BrowsingContextGroup& browsingContextGroup, WebProcessProxy::IsolatedProcessType isolatedProcessType, const Site& mainFrameSite, ProcessSwapRequestedByClient processSwapRequestedByClient, WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity, const FrameInfoData& frameInfo, Ref<WebsiteDataStore>&& dataStore, const std::optional<WebCore::Site>& backForwardInheritedSite)
+std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> WebProcessPool::processForNavigationInternal(WebPageProxy& page, WebFrameProxy& frame, const API::Navigation& navigation, const URL& pageSourceURL, BrowsingContextGroup& browsingContextGroup, WebProcessProxy::IsolatedProcessType isolatedProcessType, const Site& mainFrameSite, ProcessSwapRequestedByClient processSwapRequestedByClient, WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity, const FrameInfoData& frameInfo, Ref<WebsiteDataStore>&& dataStore, const std::optional<InheritedSite>& backForwardInheritedSite)
 {
     auto& targetURL = navigation.currentRequest().url();
     auto targetSite = Site { targetURL };
@@ -2661,6 +2674,13 @@ std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> WebPr
     auto processForTargetBackForwardItem = [&] -> std::optional<std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral>> {
         RefPtr targetItem = navigation.targetItem();
         if (!targetItem || !frame.isMainFrame() || siteIsolationEnabled)
+            return std::nullopt;
+
+        // Only allow the target back/forward item to influence process selection when the navigation is within the same site.
+        // Otherwise the targeted process might get some undeserved first party privileges.
+        // Compare two Sites rather than using Site::matches(): matches() derives the registrable domain from
+        // URL::host(), which is empty for a blob URL, so a blob-URL item would not even match itself.
+        if (Site { URL { targetItem->url() } } != targetSite)
             return std::nullopt;
 
         if (CheckedPtr suspendedPage = targetItem->suspendedPage()) {
@@ -2718,9 +2738,16 @@ std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> WebPr
     if (navigation.currentRequestIsRedirect() && sourceProcess->isCOOPCacheOriginUnconfirmed() && sourceProcess->coopCacheOrigin() != SecurityOriginData::fromURL(targetURL))
         return { createNewProcess(), nullptr, "Redirect away from the origin of a process taken from the COOP process cache"_s };
 
+    // A data: URL document restored from session history gets the policy container of its history entry.
+    if (siteIsolationEnabled && targetURL.protocolIsData() && backForwardInheritedSite && !frame.isMainFrame()) {
+        if (RefPtr frameProcess = browsingContextGroup.processForSite(backForwardInheritedSite->site, backForwardInheritedSite->crossOriginIsolation))
+            return { frameProcess->process(), nullptr, "Frame is navigating back/forward to a data: URL. Switching to process of the site recorded on the history entry."_s };
+        return { processForSite(dataStore, isolatedProcessType, backForwardInheritedSite->site, mainFrameSite, lockdownMode, enhancedSecurity, pageConfiguration, backForwardInheritedSite->crossOriginIsolation), nullptr, "Frame is navigating back/forward to a data: URL. Using a new process for the site recorded on the history entry."_s };
+    }
+
     if (siteIsolationEnabled && (targetURL.isAboutBlank() || targetURL.isAboutSrcDoc())) {
         if (backForwardInheritedSite) {
-            if (RefPtr frameProcess = browsingContextGroup.processForSite(*backForwardInheritedSite))
+            if (RefPtr frameProcess = browsingContextGroup.processForSite(backForwardInheritedSite->site, backForwardInheritedSite->crossOriginIsolation))
                 return { frameProcess->process(), nullptr, "Frame is navigating back/forward to about:blank or about:srcdoc. Switching to process of the site recorded on the history entry."_s };
         }
 

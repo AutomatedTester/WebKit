@@ -134,7 +134,7 @@ public:
     FloatRect referenceBoxRect(CSSBoxType) const override;
 
 
-    // Don't use this; it doesn't make sense in a future world with corner-shape. Use BorderShape instead.
+    // Don't use this; it doesn't make sense in a future world with corner-shape. Use Paint::BorderShapePainter instead.
     WEBCORE_EXPORT LayoutRoundedRectRadii borderRadii() const;
 
     // IE extensions. Used to calculate offsetWidth/Height.  Overridden by inlines (RenderFlow)
@@ -182,7 +182,7 @@ public:
     void computeInlineDirectionMargins(const RenderBoxModelObject& containingBlock, LayoutUnit containerWidth, std::optional<LayoutUnit> availableSpaceAdjustedWithFloats, LayoutUnit childWidth, LayoutUnit& marginStart, LayoutUnit& marginEnd) const;
 
     // Used to resolve margins in the containing block's block-flow direction.
-    void computeBlockDirectionMargins(const RenderBlock& containingBlock, LayoutUnit& marginBefore, LayoutUnit& marginAfter) const;
+    void computeBlockDirectionMargins(const RenderBoxModelObject& containingBlock, LayoutUnit& marginBefore, LayoutUnit& marginAfter) const;
     void computeAndSetBlockDirectionMargins(const RenderBlock& containingBlock);
 
     enum class VisualEffectOverflowOption : uint8_t {
@@ -229,7 +229,7 @@ public:
     LayoutRect applyVisualEffectOverflow(const LayoutRect&, EnumSet<VisualEffectOverflowOption> = { }) const;
     virtual void addOverflowFromInFlowChildren(OptionSet<ComputeOverflowOptions> = { });
     void addOverflowFromContainedBox(const RenderBox& child, OptionSet<ComputeOverflowOptions> = { });
-    void addOverflowFromFloatBox(const FloatingObject&);
+    void addOverflowFromFloatBox(const RenderBox& floatBox, LayoutSize borderBoxOffset);
 
     LayoutRect logicalVisualOverflowRectForPropagation(const WritingMode) const;
     LayoutRect visualOverflowRectForPropagation(const WritingMode) const;
@@ -491,7 +491,7 @@ public:
     ControlPart* ensureControlPartForDecorations();
 
     virtual void paintObject(PaintInfo&, const LayoutPoint&) { ASSERT_NOT_REACHED(); }
-    void imageChanged(WrappedImagePtr, const IntRect* = nullptr) override;
+    void imageChanged(const Style::Image&, const IntRect* = nullptr) override;
 
     virtual void adjustBorderBoxRectForPainting(LayoutRect&) { };
 
@@ -501,7 +501,6 @@ public:
     inline bool backgroundIsKnownToBeObscured(const LayoutPoint& paintOffset);
     NODELETE void invalidateAncestorBackgroundObscurationStatus();
 
-    bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation&, const LayoutPoint& accumulatedOffset, HitTestAction) override;
     bool hitTestVisualOverflow(const HitTestLocation&, const LayoutPoint& accumulatedOffset) const;
     bool hitTestClipPath(const HitTestLocation&, const LayoutPoint& accumulatedOffset) const;
     bool hitTestBorderRadius(const HitTestLocation&, const LayoutPoint& accumulatedOffset) const;
@@ -548,7 +547,6 @@ public:
 
     RepaintRects localRectsForRepaint(RepaintOutlineBounds) const override;
     void repaintDuringLayoutIfMoved(const LayoutRect&);
-    virtual void repaintOverhangingFloats(bool paintAllDescendants);
 
     // Returns false if the rect has no intersection with the applied clip rect. When the context specifies edge-inclusive
     // intersection, this return value allows distinguishing between no intersection and zero-area intersection.
@@ -609,8 +607,6 @@ public:
 
     void applyTransform(TransformationMatrix&, const Style::ComputedStyle&, const FloatRect& boundingBox, OptionSet<Style::TransformResolverOption>) const override;
     NODELETE bool computeHasTransformRelatedProperty(const Style::ComputedStyle&) const;
-
-    void updateFloatPainterAfterSelfPaintingLayerChange();
 
     ShapeOutsideInfo* shapeOutsideInfo() const LIFETIME_BOUND;
 
@@ -698,7 +694,7 @@ private:
     bool isScrollableOrRubberbandableBox() const override;
 
     // Returns true if we did a full repaint.
-    template<typename Layers> bool repaintLayerRectsForImage(WrappedImagePtr, const Layers&, Style::ZoomFactor, bool drawingBackground);
+    template<typename Layers> bool repaintLayerRectsForImage(const Style::Image&, const Layers&, Style::ZoomFactor, bool drawingBackground);
 
     void computeOutOfFlowPositionedLogicalHeight(LogicalExtentComputedValues&) const;
 
@@ -815,9 +811,9 @@ inline RenderBox* RenderBox::previousSiblingBox() const
 
 inline RenderBox* RenderBox::previousInFlowSiblingBox() const
 {
-    for (CheckedPtr curr = previousSiblingBox(); curr; curr = curr->previousSiblingBox()) {
+    for (auto* curr = previousSiblingBox(); curr; curr = curr->previousSiblingBox()) {
         if (!curr->isFloatingOrOutOfFlowPositioned())
-            return curr.unsafeGet();
+            return curr;
     }
     return nullptr;
 }
@@ -833,9 +829,9 @@ inline RenderBox* RenderBox::nextSiblingBox() const
 
 inline RenderBox* RenderBox::nextInFlowSiblingBox() const
 {
-    for (CheckedPtr curr = nextSiblingBox(); curr; curr = curr->nextSiblingBox()) {
+    for (auto* curr = nextSiblingBox(); curr; curr = curr->nextSiblingBox()) {
         if (!curr->isFloatingOrOutOfFlowPositioned())
-            return curr.unsafeGet();
+            return curr;
     }
     return nullptr;
 }

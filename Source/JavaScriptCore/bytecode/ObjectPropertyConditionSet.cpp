@@ -27,6 +27,7 @@
 #include "ObjectPropertyConditionSet.h"
 
 #include "JSCInlines.h"
+#include <wtf/Borrow.h>
 #include <wtf/ListDump.h>
 
 namespace JSC {
@@ -351,7 +352,7 @@ ObjectPropertyConditionSet generateConditions(JSGlobalObject* globalObject, Stru
     }
 
     if (ObjectPropertyConditionSetInternal::verbose)
-        dataLog("Returning conditions: ", listDump(conditions), "\n");
+        dataLog("Returning conditions: ", listDump(borrow(conditions)), "\n");
     return ObjectPropertyConditionSet::create(WTF::move(conditions));
 }
 
@@ -589,7 +590,7 @@ static std::optional<PrototypeChainCachingStatus> prepareChainForCaching(JSGloba
                 return std::nullopt;
 
             ASSERT(structure->isObject());
-            if (structure->hasBeenFlattenedBefore()) {
+            if (!structure->canFlattenForCaching()) {
                 if (structure->isUncacheableDictionary())
                     return std::nullopt;
                 if (!structure->propertyAccessesAreCacheable())

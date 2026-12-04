@@ -50,6 +50,9 @@ class RenderSVGModelObject : public RenderLayerModelObject {
     WTF_MAKE_TZONE_ALLOCATED(RenderSVGModelObject);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderSVGModelObject);
 public:
+    virtual void paint(PaintInfo&, const LayoutPoint&) = 0;
+    virtual bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction) = 0;
+
     virtual ~RenderSVGModelObject();
 
     bool requiresLayer() const override;
@@ -110,7 +113,7 @@ public:
     LayoutRect overflowClipRectForChildLayers(const LayoutPoint& location, OverlayScrollbarSizeRelevancy relevancy) { return overflowClipRectForPainting(location, relevancy); }
 
     Path computeClipPathGeometry() const;
-    void computeClipContentTransform(AffineTransform&) const;
+    AffineTransform computeClipChildUserSpaceTransform() const;
     virtual void addFocusRingRects(Vector<LayoutRect>&, const LayoutPoint& additionalOffset, const RenderLayerModelObject* paintContainer) const;
 
     void invalidateCachedVisualOverflowRect() override { m_cachedVisualOverflowRect = std::nullopt; }

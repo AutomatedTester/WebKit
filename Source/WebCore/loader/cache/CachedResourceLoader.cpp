@@ -1307,7 +1307,7 @@ ResourceErrorOr<Ref<CachedResource>> CachedResourceLoader::requestResource(Cache
         return makeUnexpected(ResourceError { errorDomainWebKitInternal, 0, url, "URL is invalid"_s });
     }
 
-    LOG(ResourceLoading, "CachedResourceLoader::requestResource '%.255s', charset '%s', priority=%d, forPreload=%u", url.stringCenterEllipsizedToLength().utf8(), request.charset().utf8(), request.priority() ? static_cast<int>(request.priority().value()) : -1, forPreload == ForPreload::Yes);
+    LOG(ResourceLoading, "CachedResourceLoader::requestResource '%.255s', charset '%s', priority=%d, forPreload=%u", makeUTF8CString(url.stringCenterEllipsizedToLength()), makeUTF8CString(request.charset()), request.internalPriority() ? static_cast<int>(request.internalPriority().value()) : -1, forPreload == ForPreload::Yes);
 
     request.setDestinationIfNotSet(destinationForType(type, frame));
 
@@ -1567,7 +1567,7 @@ ResourceErrorOr<Ref<CachedResource>> CachedResourceLoader::requestResource(Cache
             }
 
             if (forPreload == ForPreload::No)
-                resource->setLoadPriority(request.priority(), request.fetchPriority());
+                resource->setLoadPriority(request.internalPriority(), request.priority());
         }
         break;
     }
@@ -1975,7 +1975,7 @@ CachePolicy CachedResourceLoader::cachePolicy(CachedResource::Type type, const U
         return frame->loader().subresourceCachePolicy(url);
 
     if (auto* page = frame->page()) {
-        if (page->isResourceCachingDisabledByWebInspector())
+        if (page->isResourceCachingDisabledByDeveloperTools())
             return CachePolicy::Reload;
     }
 
@@ -2116,7 +2116,7 @@ void CachedResourceLoader::warnUnusedPreloads()
 
     for (const auto& resource : *m_preloads) {
         if (resource->isLinkPreload() && resource->preloadResult() == CachedResource::PreloadResult::PreloadNotReferenced) {
-            document->addConsoleMessage(MessageSource::Other, MessageLevel::Warning,
+            document->addConsoleMessage(MessageSource::Network, MessageLevel::Warning,
                 makeString("The resource "_s, resource->url().string(),
                 " was preloaded using link preload but not used within a few seconds from the window's load event. Please make sure it wasn't preloaded for nothing."_s));
         }

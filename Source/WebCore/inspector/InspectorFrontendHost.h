@@ -120,7 +120,7 @@ public:
     using SaveMode = InspectorFrontendClient::SaveMode;
     using SaveData = InspectorFrontendClient::SaveData;
     bool canSave(SaveMode);
-    void save(Vector<SaveData>&&, bool forceSaveAs);
+    void save(SaveMode, Vector<SaveData>&&, bool forceSaveAs);
 
     bool canLoad();
     void load(const String& path, Ref<DeferredPromise>&&);
@@ -188,7 +188,7 @@ private:
 #endif
     WEBCORE_EXPORT InspectorFrontendHost(InspectorFrontendClient*, Page* frontendPage);
 
-    InspectorFrontendClient* m_client;
+    WeakPtr<InspectorFrontendClient> m_client;
     WeakPtr<Page> m_frontendPage;
 #if ENABLE(CONTEXT_MENUS)
     WeakPtr<FrontendMenuProvider> m_menuProvider;

@@ -60,14 +60,14 @@ public:
     void setLabel(String&&);
 
     using MapAsyncPromise = DOMPromiseDeferred<void>;
-    void mapAsync(GPUMapModeFlags, GPUSize64 offset, std::optional<GPUSize64> sizeForMap, MapAsyncPromise&&);
+    void mapAsync(ScriptExecutionContext&, GPUMapModeFlags, GPUSize64 offset, std::optional<GPUSize64> sizeForMap, MapAsyncPromise&&);
     ExceptionOr<Ref<JSC::ArrayBuffer>> getMappedRange(GPUSize64 offset, std::optional<GPUSize64> rangeSize);
     void unmap(ScriptExecutionContext&);
 
     void destroy(ScriptExecutionContext&);
 
-    ::WebGPU::Buffer& backing() { return m_backing; }
-    const ::WebGPU::Buffer& backing() const { return m_backing; }
+    ::WebGPU::Buffer& backing() LIFETIME_BOUND { return m_backing; }
+    const ::WebGPU::Buffer& backing() const LIFETIME_BOUND { return m_backing; }
 
     NODELETE GPUDevice* device() const;
 

@@ -72,6 +72,7 @@
 #include "LocalDOMWindow.h"
 #include "LocalFrame.h"
 #include "NetworkAgentInstrumentation.h"
+#include "Page.h"
 #include "PageAgentInstrumentation.h"
 #include "PageCanvasAgent.h"
 #include "PageDOMDebuggerAgent.h"
@@ -88,6 +89,7 @@
 #include "ScriptExecutionContext.h"
 #include "SecurityOrigin.h"
 #include "ServiceWorkerGlobalScope.h"
+#include "Settings.h"
 #include "WebConsoleAgent.h"
 #include "WebDebuggerAgent.h"
 #include "WebGLRenderingContextBase.h"
@@ -623,6 +625,8 @@ void InspectorInstrumentation::didAddEventListenerImpl(InstrumentingAgents& inst
 {
     if (CheckedPtr webDebuggerAgent = instrumentingAgents.enabledWebDebuggerAgent())
         webDebuggerAgent->didAddEventListener(target, eventType, listener, capture);
+    if (CheckedPtr frameDOMAgent = instrumentingAgents.persistentFrameDOMAgent())
+        frameDOMAgent->didAddEventListener(target, eventType, listener, capture);
     if (CheckedPtr domAgent = instrumentingAgents.persistentDOMAgent())
         domAgent->didAddEventListener(target);
     if (CheckedPtr cssAgent = instrumentingAgents.enabledCSSAgent())
@@ -916,6 +920,14 @@ void InspectorInstrumentation::applyUserAgentOverrideImpl(InstrumentingAgents& i
 
 void InspectorInstrumentation::applyEmulatedMediaImpl(InstrumentingAgents& instrumentingAgents, AtomString& media)
 {
+    // Under Site Isolation a frame's PageAgentProxy and the page's InspectorPageAgent both read the
+    // override from the one per-process owner, so either gives the same answer. Only the proxy exists
+    // in a cross-origin subframe's process, which has no enabled InspectorPageAgent.
+    if (CheckedPtr pageProxy = instrumentingAgents.enabledPageProxy()) {
+        pageProxy->applyEmulatedMedia(media);
+        return;
+    }
+
     if (CheckedPtr pageAgent = instrumentingAgents.enabledPageAgent())
         pageAgent->applyEmulatedMedia(media);
 }
@@ -1117,6 +1129,13 @@ void InspectorInstrumentation::didCommitLoadImpl(InstrumentingAgents& instrument
 
         if (CheckedPtr domDebuggerAgent = instrumentingAgents.enabledDOMDebuggerAgent())
             domDebuggerAgent->mainFrameNavigated();
+
+        // Under Site Isolation, the main frame's own agent may also use the snapshots, and it stays across a
+        // navigation within its process. Without Site Isolation, this slot would return the page's agent.
+        if (page->settings().siteIsolationEnabled()) {
+            if (CheckedPtr frameHeapAgent = instrumentingAgents.persistentWebHeapAgent())
+                frameHeapAgent->mainFrameNavigated();
+        }
 
         if (CheckedPtr enabledPageHeapAgent = instrumentingAgents.enabledPageHeapAgent())
             enabledPageHeapAgent->mainFrameNavigated();
@@ -1413,6 +1432,12 @@ void InspectorInstrumentation::performanceMarkImpl(InstrumentingAgents& instrume
         timelineAgent->didPerformanceMark(label, timestamp);
 }
 
+void InspectorInstrumentation::performanceMeasureImpl(InstrumentingAgents& instrumentingAgents, PerformanceMeasure& entry, MonotonicTime startTime, MonotonicTime endTime, JSC::JSGlobalObject& globalObject)
+{
+    if (CheckedPtr timelineAgent = instrumentingAgents.trackingTimelineAgent())
+        timelineAgent->performanceMeasure(entry, startTime, endTime, globalObject);
+}
+
 void InspectorInstrumentation::didEnqueueFirstContentfulPaintImpl(InstrumentingAgents& instrumentingAgents)
 {
     withTrackingPageOrFrameTimelineAgent(instrumentingAgents, [](auto& timelineAgent) {
@@ -1476,6 +1501,17 @@ void InspectorInstrumentation::didDispatchDOMStorageEventImpl(InstrumentingAgent
         domStorageAgent->didDispatchDOMStorageEvent(key, oldValue, newValue, storageType, securityOrigin);
 }
 
+String InspectorInstrumentation::bootstrapScriptImpl(InstrumentingAgents& instrumentingAgents)
+{
+    if (CheckedPtr pageAgent = instrumentingAgents.enabledPageAgent())
+        return pageAgent->bootstrapScript();
+    if (CheckedPtr pageProxy = instrumentingAgents.enabledPageProxy())
+        return pageProxy->bootstrapScriptToEvaluate(mainThreadNormalWorldSingleton());
+    if (CheckedPtr workerAgent = instrumentingAgents.persistentWorkerAgent())
+        return workerAgent->bootstrapScript();
+    return { };
+}
+
 bool InspectorInstrumentation::shouldWaitForDebuggerOnStartImpl(InstrumentingAgents& instrumentingAgents)
 {
     if (CheckedPtr workerAgent = instrumentingAgents.persistentWorkerAgent())
@@ -1499,48 +1535,64 @@ void InspectorInstrumentation::didCreateWebSocketImpl(InstrumentingAgents& instr
 {
     if (CheckedPtr networkAgent = instrumentingAgents.enabledNetworkAgent())
         networkAgent->didCreateWebSocket(identifier, requestURL);
+    if (CheckedPtr networkProxy = instrumentingAgents.enabledNetworkProxy())
+        networkProxy->didCreateWebSocket(identifier, requestURL);
 }
 
 void InspectorInstrumentation::willSendWebSocketHandshakeRequestImpl(InstrumentingAgents& instrumentingAgents, WebSocketChannelIdentifier identifier, ResourceRequest& request)
 {
     if (CheckedPtr networkAgent = instrumentingAgents.enabledNetworkAgent())
         networkAgent->willSendWebSocketHandshakeRequest(identifier, request);
+    if (CheckedPtr networkProxy = instrumentingAgents.enabledNetworkProxy())
+        networkProxy->willSendWebSocketHandshakeRequest(identifier, request);
 }
 
 void InspectorInstrumentation::didSendWebSocketHandshakeRequestImpl(InstrumentingAgents& instrumentingAgents, WebSocketChannelIdentifier identifier, const ResourceRequest& request)
 {
     if (CheckedPtr networkAgent = instrumentingAgents.enabledNetworkAgent())
         networkAgent->didSendWebSocketHandshakeRequest(identifier, request);
+    if (CheckedPtr networkProxy = instrumentingAgents.enabledNetworkProxy())
+        networkProxy->didSendWebSocketHandshakeRequest(identifier, request);
 }
 
 void InspectorInstrumentation::didReceiveWebSocketHandshakeResponseImpl(InstrumentingAgents& instrumentingAgents, WebSocketChannelIdentifier identifier, const ResourceResponse& response)
 {
     if (CheckedPtr networkAgent = instrumentingAgents.enabledNetworkAgent())
         networkAgent->didReceiveWebSocketHandshakeResponse(identifier, response);
+    if (CheckedPtr networkProxy = instrumentingAgents.enabledNetworkProxy())
+        networkProxy->didReceiveWebSocketHandshakeResponse(identifier, response);
 }
 
 void InspectorInstrumentation::didCloseWebSocketImpl(InstrumentingAgents& instrumentingAgents, WebSocketChannelIdentifier identifier)
 {
     if (CheckedPtr networkAgent = instrumentingAgents.enabledNetworkAgent())
         networkAgent->didCloseWebSocket(identifier);
+    if (CheckedPtr networkProxy = instrumentingAgents.enabledNetworkProxy())
+        networkProxy->didCloseWebSocket(identifier);
 }
 
 void InspectorInstrumentation::didReceiveWebSocketFrameImpl(InstrumentingAgents& instrumentingAgents, WebSocketChannelIdentifier identifier, const WebSocketFrame& frame)
 {
     if (CheckedPtr networkAgent = instrumentingAgents.enabledNetworkAgent())
         networkAgent->didReceiveWebSocketFrame(identifier, frame);
+    if (CheckedPtr networkProxy = instrumentingAgents.enabledNetworkProxy())
+        networkProxy->didReceiveWebSocketFrame(identifier, frame);
 }
 
 void InspectorInstrumentation::didReceiveWebSocketFrameErrorImpl(InstrumentingAgents& instrumentingAgents, WebSocketChannelIdentifier identifier, const String& errorMessage)
 {
     if (CheckedPtr networkAgent = instrumentingAgents.enabledNetworkAgent())
         networkAgent->didReceiveWebSocketFrameError(identifier, errorMessage);
+    if (CheckedPtr networkProxy = instrumentingAgents.enabledNetworkProxy())
+        networkProxy->didReceiveWebSocketFrameError(identifier, errorMessage);
 }
 
 void InspectorInstrumentation::didSendWebSocketFrameImpl(InstrumentingAgents& instrumentingAgents, WebSocketChannelIdentifier identifier, const WebSocketFrame& frame)
 {
     if (CheckedPtr networkAgent = instrumentingAgents.enabledNetworkAgent())
         networkAgent->didSendWebSocketFrame(identifier, frame);
+    if (CheckedPtr networkProxy = instrumentingAgents.enabledNetworkProxy())
+        networkProxy->didSendWebSocketFrame(identifier, frame);
 }
 
 void InspectorInstrumentation::didChangeCSSCanvasClientNodesImpl(InstrumentingAgents& instrumentingAgents, CanvasBase& canvasBase)
@@ -1727,6 +1779,18 @@ void InspectorInstrumentation::willApplyKeyframeEffectImpl(InstrumentingAgents& 
 {
     if (CheckedPtr animationAgent = instrumentingAgents.trackingAnimationAgent())
         animationAgent->willApplyKeyframeEffect(target, effect, computedTiming);
+}
+
+void InspectorInstrumentation::didChangeStyleOriginatedAnimationPhaseImpl(InstrumentingAgents& instrumentingAgents, StyleOriginatedAnimation& animation, AnimationEffectPhase previousPhase, AnimationEffectPhase phase)
+{
+    if (CheckedPtr animationAgent = instrumentingAgents.trackingAnimationAgent())
+        animationAgent->didChangeStyleOriginatedAnimationPhase(animation, previousPhase, phase);
+}
+
+void InspectorInstrumentation::willDestroyStyleOriginatedAnimationImpl(InstrumentingAgents& instrumentingAgents, StyleOriginatedAnimation& animation)
+{
+    if (CheckedPtr animationAgent = instrumentingAgents.trackingAnimationAgent())
+        animationAgent->willDestroyStyleOriginatedAnimation(animation);
 }
 
 void InspectorInstrumentation::didChangeWebAnimationNameImpl(InstrumentingAgents& instrumentingAgents, WebAnimation& animation)
@@ -1916,6 +1980,13 @@ InstrumentingAgents* InspectorInstrumentation::instrumentingAgentsForFrameOrPage
     if (RefPtr frame = document.frame())
         return &instrumentingAgents(*frame);
     return instrumentingAgents(document);
+}
+
+// A WebSocket's hooks resolve through its document's frame: under Site Isolation the FrameNetworkAgentProxy
+// that reports the socket is registered on the frame's InstrumentingAgents.
+InstrumentingAgents* InspectorInstrumentation::instrumentingAgentsForWebSocket(Document* document)
+{
+    return document ? instrumentingAgentsForFrameOrPage(*document) : nullptr;
 }
 
 InstrumentingAgents& InspectorInstrumentation::instrumentingAgents(Page& page)

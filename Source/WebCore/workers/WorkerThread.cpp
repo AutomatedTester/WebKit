@@ -67,6 +67,7 @@ WorkerParameters WorkerParameters::isolatedCopy() const
         ownerURL.isolatedCopy(),
         name.isolatedCopy(),
         inspectorIdentifier.isolatedCopy(),
+        inspectorBootstrapScript.isolatedCopy(),
         userAgent.isolatedCopy(),
         navigatorPlatform.isolatedCopy(),
         isOnline,
@@ -178,6 +179,9 @@ void WorkerThread::evaluateScriptIfNecessary(String& exceptionMessage)
     if (globalScopeCreatedCallbackForTesting && !protect(globalScope->script())->isExecutionForbidden())
         globalScopeCreatedCallbackForTesting(globalScope);
 
+    if (!m_startupData->params.inspectorBootstrapScript.isEmpty())
+        protect(globalScope->script())->evaluateInspectorBootstrapScript(m_startupData->params.inspectorBootstrapScript);
+
     WeakPtr<ScriptBufferSourceProvider> sourceProvider;
     if (m_startupData->params.workerType == WorkerType::Classic) {
         ScriptSourceCode sourceCode(m_startupData->sourceCode, URL(m_startupData->params.scriptURL));
@@ -226,7 +230,7 @@ void WorkerThread::evaluateScriptIfNecessary(String& exceptionMessage)
 
 WorkerGlobalScope* WorkerThread::globalScope()
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(!thread() || thread() == &Thread::currentSingleton());
+    RELEASE_ASSERT(!thread() || thread() == &Thread::currentSingleton());
     return downcast<WorkerGlobalScope>(WorkerOrWorkletThread::globalScope());
 }
 

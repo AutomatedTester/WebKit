@@ -81,8 +81,7 @@
 #include <WebCore/StyleWebKitLocale.h>
 #include <WebCore/ViewTimeline.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - ComputedStyleBase::NonInheritedFlags
 
@@ -205,7 +204,17 @@ inline AppleColorFilterOverride ComputedStyleBase::appleColorFilterOverride() co
 
 inline bool ComputedStyleBase::isForceHidden() const
 {
-    return m_inheritedRareData->isForceHidden;
+    return isForceHiddenByPositionVisibility() || isHiddenByVisibilityAdjustment();
+}
+
+inline bool ComputedStyleBase::isForceHiddenByPositionVisibility() const
+{
+    return m_inheritedRareData->isForceHiddenByPositionVisibility;
+}
+
+inline bool ComputedStyleBase::isHiddenByVisibilityAdjustment() const
+{
+    return m_inheritedRareData->isHiddenByVisibilityAdjustment;
 }
 
 inline bool ComputedStyleBase::hasDisplayAffectedByAnimations() const
@@ -371,11 +380,6 @@ inline bool ComputedStyleBase::hasZeroPadding() const
 inline float ComputedStyleBase::usedZoom() const
 {
     return m_inheritedRareData->usedZoom;
-}
-
-inline float ComputedStyleBase::deviceScaleFactor() const
-{
-    return m_inheritedRareData->deviceScaleFactor;
 }
 
 inline ZoomFactor ComputedStyleBase::usedZoomForLength() const
@@ -569,5 +573,4 @@ inline const PageSize& ComputedStyleBase::pageSize() const
     return m_nonInheritedData->rareData->pageSize;
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

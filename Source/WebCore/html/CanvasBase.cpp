@@ -116,7 +116,7 @@ RefPtr<NativeImage> CanvasBase::copyNativeImage() const
     return ImageBuffer::sinkIntoNativeImage(ImageBuffer::create(size(), RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, ColorSpace::SRGB(), PixelFormat::BGRA8));
 }
 
-NODELETE static inline size_t maxCanvasArea()
+size_t CanvasBase::maxCanvasArea()
 {
     if (maxCanvasAreaForTesting)
         return *maxCanvasAreaForTesting;
@@ -234,11 +234,7 @@ HashSet<Ref<Element>> CanvasBase::cssCanvasClients() const
         if (!image)
             continue;
 
-        for (auto entry : image->clients()) {
-            CheckedRef client = entry.key;
-            if (RefPtr element = client->element())
-                cssCanvasClients.add(element.releaseNonNull());
-        }
+        image->clients().collectElementsShowingImage(*image, cssCanvasClients);
     }
     return cssCanvasClients;
 }
@@ -290,7 +286,7 @@ bool CanvasBase::validateArea() const
         if (!m_hasWarnedExceedsArea) {
             if (RefPtr scriptExecutionContext = this->scriptExecutionContext()) {
                 auto message = makeString("Canvas area exceeds the maximum limit (width * height > "_s, maxCanvasArea(), ")."_s);
-                scriptExecutionContext->addConsoleMessage(MessageSource::JS, MessageLevel::Warning, message);
+                scriptExecutionContext->addConsoleMessage(MessageSource::Rendering, MessageLevel::Warning, message);
             }
             m_hasWarnedExceedsArea = true;
         }

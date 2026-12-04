@@ -82,7 +82,7 @@
 
 namespace WebCore {
 
-static inline SWClientConnection& mainThreadConnection()
+static inline Ref<SWClientConnection> mainThreadConnection()
 {
     return ServiceWorkerProvider::singleton().serviceWorkerConnection();
 }
@@ -161,7 +161,7 @@ ServiceWorker* ServiceWorkerContainer::controller() const
 {
     RefPtr context = scriptExecutionContext();
     ASSERT_WITH_MESSAGE(!context || is<Document>(*context) || is<DedicatedWorkerGlobalScope>(*context)  || is<SharedWorkerGlobalScope>(*context) || !context->activeServiceWorker(), "Only documents, dedicated and shared workers can have a controller.");
-    return context ? context->activeServiceWorker() : nullptr;
+    return context ? scriptExecutionContext()->activeServiceWorker() : nullptr;
 }
 
 void ServiceWorkerContainer::addRegistration(Variant<Ref<TrustedScriptURL>, String>&& relativeScriptURL, const RegistrationOptions& options, Ref<DeferredPromise>&& promise)
@@ -418,7 +418,7 @@ void ServiceWorkerContainer::jobFailedWithException(ServiceWorkerJob& job, const
         destroyJob(job);
     });
 
-    CONTAINER_RELEASE_LOG_ERROR("jobFailedWithException: Job %" PRIu64 " failed with error %s", job.identifier().toUInt64(), exception.message().utf8());
+    CONTAINER_RELEASE_LOG_ERROR("jobFailedWithException: Job %" PRIu64 " failed with error %s", job.identifier().toUInt64(), makeUTF8CString(exception.message()));
 
     if (job.data().type == ServiceWorkerJobType::Register)
         willSettleRegistrationPromise(false);
@@ -571,7 +571,7 @@ void ServiceWorkerContainer::jobFailedLoadingScript(ServiceWorkerJob& job, const
 {
     ASSERT_WITH_SECURITY_IMPLICATION(m_creationThreadID == currentThreadID());
 
-    CONTAINER_RELEASE_LOG_ERROR("jobFinishedLoadingScript: Failed to fetch script for job %" PRIu64 ", error: %s", job.identifier().toUInt64(), error.localizedDescription().utf8());
+    CONTAINER_RELEASE_LOG_ERROR("jobFinishedLoadingScript: Failed to fetch script for job %" PRIu64 ", error: %s", job.identifier().toUInt64(), makeUTF8CString(error.localizedDescription()));
 
     if (job.data().type == ServiceWorkerJobType::Register)
         willSettleRegistrationPromise(false);

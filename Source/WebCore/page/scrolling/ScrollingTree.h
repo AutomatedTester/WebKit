@@ -67,6 +67,7 @@ using FramesPerSecond = unsigned;
 using PlatformDisplayID = uint32_t;
 
 enum class EventTargeting : uint8_t { NodeOnly, Propagate };
+enum class DeferViewportConstrainedLayerRepositioning : bool { No, Yes };
 
 enum class RequestsScrollHandling : uint8_t {
     Unhandled,
@@ -96,6 +97,9 @@ public:
 
     bool scrollingPerformanceTestingEnabled() const { return m_scrollingPerformanceTestingEnabled; }
     void setScrollingPerformanceTestingEnabled(bool value) { m_scrollingPerformanceTestingEnabled = value; }
+
+    bool isIgnoringMomentumScrollsDuringRubberBand() const { return m_isIgnoringMomentumScrollsDuringRubberBand; }
+    void setIsIgnoringMomentumScrollsDuringRubberBand(bool isIgnoringMomentumScrollsDuringRubberBand) { m_isIgnoringMomentumScrollsDuringRubberBand = isIgnoringMomentumScrollsDuringRubberBand; }
 
     WEBCORE_EXPORT bool isUserScrollInProgressAtEventLocation(const PlatformWheelEvent&);
     WEBCORE_EXPORT OptionSet<WheelEventProcessingSteps> determineWheelEventProcessing(const PlatformWheelEvent&);
@@ -155,7 +159,7 @@ public:
     virtual void didHandleScrollRequestForNode(ScrollingNodeID, ScrollRequestType, FloatPoint, ShouldFireScrollEnd, Markable<ScrollRequestIdentifier>) { }
 
     // Delegated scrolling/zooming has caused the viewport to change, so update viewport-constrained layers
-    WEBCORE_EXPORT void mainFrameViewportChangedViaDelegatedScrolling(const FloatPoint& scrollPosition, const WebCore::FloatRect& layoutViewport, double scale);
+    WEBCORE_EXPORT void mainFrameViewportChangedViaDelegatedScrolling(const FloatPoint& scrollPosition, const WebCore::FloatRect& layoutViewport, double scale, DeferViewportConstrainedLayerRepositioning = DeferViewportConstrainedLayerRepositioning::No);
 
     void notifyRelatedNodesAfterScrollPositionChange(ScrollingTreeScrollingNode& changedNode);
 
@@ -219,7 +223,7 @@ public:
 
     NODELETE WEBCORE_EXPORT bool willWheelEventStartSwipeGesture(const PlatformWheelEvent&);
 
-    ScrollingTreeFrameScrollingNode* rootNode() const { return m_rootNode.get(); }
+    ScrollingTreeFrameScrollingNode* rootNode() const LIFETIME_BOUND { return m_rootNode.get(); }
     NODELETE std::optional<ScrollingNodeID> latchedNodeID() const;
     NODELETE bool isLatchedToUnscrollableRoot() const;
     NODELETE WEBCORE_EXPORT void clearLatchedNode();
@@ -438,10 +442,14 @@ protected:
     bool m_allowLatching { true };
 
 private:
+    bool shouldDeferLayerPositionForNode(const ScrollingTreeNode&) const;
+
     ThreadSafeWeakHashSet<ScrollingTreeNode> m_fixedOrStickyNodes;
     std::atomic<bool> m_isHandlingProgrammaticScroll { false };
     std::atomic<bool> m_isApplyingDeltaScroll { false };
     std::atomic<bool> m_needsApplyLayerPositions { false };
+    std::atomic<bool> m_isIgnoringMomentumScrollsDuringRubberBand { false };
+    bool m_deferMainFrameViewportConstrainedLayerRepositioning { false };
     bool m_isMonitoringWheelEvents { false };
     bool m_scrollingPerformanceTestingEnabled { false };
     bool m_overlayScrollbarsEnabled { false };

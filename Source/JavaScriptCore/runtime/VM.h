@@ -42,6 +42,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <JavaScriptCore/JSDateMath.h>
 #include <JavaScriptCore/KeyAtomStringCache.h>
 #include <JavaScriptCore/NativeFunction.h>
+#include <JavaScriptCore/NonLatin1SingleCharacterStringCache.h>
 #include <JavaScriptCore/NumericStrings.h>
 #include <JavaScriptCore/SmallStrings.h>
 #include <JavaScriptCore/StringReplaceCache.h>
@@ -59,6 +60,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <wtf/MallocPtr.h>
 #include <wtf/ObjectIdentifier.h>
 #include <wtf/ThreadSafeRefCountedWithSuppressingSaferCPPChecking.h>
+#include <wtf/WeakRandom.h>
 #include <wtf/text/AdaptiveStringSearcher.h>
 
 #if ENABLE(WEBASSEMBLY)
@@ -293,6 +295,10 @@ public:
 
     VMIdentifier identifier() const { return m_identifier; }
     bool isEntered() const { return !!entryScope; }
+
+    // Changes whenever the VM is entered while not already entered. If the VM was not entered at two moments and this
+    // count is the same at both, no JavaScript ran between them.
+    uint64_t outermostEntryCount() const { return m_outermostEntryCount; }
 
     inline CallFrame* topJSCallFrame() const;
 
@@ -633,6 +639,7 @@ public:
     Ref<StringImpl> lastAtomizedIdentifierStringImpl { *StringImpl::empty() };
     Ref<AtomStringImpl> lastAtomizedIdentifierAtomStringImpl { *static_cast<AtomStringImpl*>(StringImpl::empty()) };
     KeyAtomStringCache keyAtomStringCache;
+    NonLatin1SingleCharacterStringCache nonLatin1SingleCharacterStringCache;
     Vector<unsigned> stringSplitIndice;
     StringReplaceCache stringReplaceCache;
     HashMap<JSCellButterfly*, JSString*> immutableButterflyToStringCache;
@@ -913,14 +920,14 @@ public:
         return m_exceptionFuzzBuffer.get();
     }
 
-    void gatherScratchBufferRoots(ConservativeRoots&);
+    void gatherScratchBufferRoots(ConservativeRoots&) WTF_REQUIRES_SHARED_CAPABILITY(markerWithWorldStoppedRole);
 
     static constexpr unsigned expectedMaxActiveSideStateCount = 4;
     void pushCheckpointOSRSideState(std::unique_ptr<CheckpointOSRExitSideState>&&);
     std::unique_ptr<CheckpointOSRExitSideState> popCheckpointOSRSideState(CallFrame* expectedFrame);
     void popAllCheckpointOSRSideStateUntil(CallFrame* targetFrame);
     bool hasCheckpointOSRSideState() const { return m_checkpointSideState.size(); }
-    void scanSideState(ConservativeRoots&) const;
+    void scanSideState(ConservativeRoots&) const WTF_REQUIRES_SHARED_CAPABILITY(markerWithWorldStoppedRole);
 
     Interpreter interpreter;
     VMEntryScope* entryScope { nullptr };
@@ -1038,11 +1045,15 @@ public:
 
     DrainMicrotaskDelayScope drainMicrotaskDelayScope() { return DrainMicrotaskDelayScope { *this }; }
     JS_EXPORT_PRIVATE void drainMicrotasks();
-    void setOnEachMicrotaskTick(WTF::Function<void(VM&)>&& func) { m_onEachMicrotaskTick = WTF::move(func); }
-    void callOnEachMicrotaskTick()
+    void setMicrotaskTickCallback(WTF::Function<void(VM&)>&& func) { m_microtaskTickCallback = WTF::move(func); }
+    CONCURRENT_SAFE void requestMicrotaskTickCallback() { m_isMicrotaskTickCallbackRequested.store(true, std::memory_order_release); }
+    bool isMicrotaskTickCallbackRequested() const { return m_isMicrotaskTickCallbackRequested.load(std::memory_order_relaxed); }
+    void callMicrotaskTickCallback()
     {
-        if (m_onEachMicrotaskTick)
-            m_onEachMicrotaskTick(*this);
+        if (!m_isMicrotaskTickCallbackRequested.exchange(false, std::memory_order_acquire))
+            return;
+        if (m_microtaskTickCallback)
+            m_microtaskTickCallback(*this);
     }
     void finalizeSynchronousJSExecution()
     {
@@ -1282,7 +1293,8 @@ private:
     // FIXME: We should remove handled promises from this list at GC flip. <https://webkit.org/b/201005>
     Vector<Strong<JSPromise>> m_aboutToBeNotifiedRejectedPromises;
 
-    WTF::Function<void(VM&)> m_onEachMicrotaskTick;
+    WTF::Function<void(VM&)> m_microtaskTickCallback;
+    std::atomic<bool> m_isMicrotaskTickCallbackRequested { false };
     uintptr_t m_currentWeakRefVersion { 0 };
 
     int64_t m_moduleAsyncEvaluationCount { 0 };
@@ -1307,6 +1319,8 @@ private:
 
     Vector<Function<void()>> m_didPopListeners;
 
+    uint64_t m_outermostEntryCount { 0 };
+
 #if ENABLE(DFG_DOES_GC_VALIDATION)
     DoesGCCheck m_doesGC;
 #endif
@@ -1321,6 +1335,7 @@ private:
     friend class LLIntOffsetsExtractor;
     friend class SuspendExceptionScope;
     friend class VMTraps;
+    friend class VMEntryScope;
 };
 
 static_assert(OBJECT_OFFSETOF(VM, topEntryFrame) == OBJECT_OFFSETOF(VM, topCallFrame) + sizeof(void*), "We load/store these using a pair instruction");

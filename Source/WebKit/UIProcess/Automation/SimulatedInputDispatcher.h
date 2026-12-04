@@ -32,6 +32,7 @@
 #include <WebCore/FrameIdentifier.h>
 #include <WebCore/IntPoint.h>
 #include <wtf/CompletionHandler.h>
+#include <wtf/Deque.h>
 #include <wtf/ListHashSet.h>
 #include <wtf/MonotonicTime.h>
 #include <wtf/RefCountedAndCanMakeWeakPtr.h>
@@ -156,6 +157,10 @@ struct SimulatedInputRunOptions {
     std::optional<SimulatedInputViewport> viewport;
     bool interpolatePointerMoves { false };
     NodeHandleKind elementOriginHandleKind { };
+    // FIXME: Classic sends each scroll's own delta too, so it shouldn't diff consecutive states either. <https://webkit.org/b/332993>
+    bool scrollDeltasArePerAction { false };
+    // FIXME: Classic should spread a scroll over its duration too. <https://webkit.org/b/333196>
+    bool interpolateScrolls { false };
 };
 
 class SimulatedInputDispatcher : public RefCountedAndCanMakeWeakPtr<SimulatedInputDispatcher> {
@@ -207,13 +212,15 @@ private:
 
     void keyFrameTransitionDurationTimerFired();
     bool isKeyFrameTransitionComplete() const;
+    void finishKeyFrameTransitionIfComplete();
+    void failKeyFrameTransition(AutomationCommandError);
 
     WebCore::IntPoint currentLocationOfSource(const SimulatedInputSourceState&) const;
     void resolveLocation(const WebCore::IntPoint& currentLocation, std::optional<WebCore::IntPoint> location, MouseMoveOrigin, std::optional<String> nodeHandle, Function<void (std::optional<WebCore::IntPoint>, std::optional<AutomationCommandError>)>&&);
 
 #if ENABLE(WEBDRIVER_MOUSE_INTERACTIONS)
     struct PointerMoveInterpolation {
-        uint64_t identifier { 0 };
+        Ref<SimulatedInputSource> inputSource;
         WebCore::IntPoint start;
         WebCore::IntPoint end;
         MouseButton button;
@@ -222,12 +229,49 @@ private:
         Seconds duration;
         Seconds stepInterval;
         WebCore::IntPoint lastDispatchedLocation;
+        MonotonicTime lastDispatchTime;
+        WebCore::IntPoint lastDeliveredLocation;
+    };
+
+    void startPointerMoveInterpolation(SimulatedInputSource&, const WebCore::IntPoint& start, const WebCore::IntPoint& end, MouseButton, const String& pointerType, Seconds duration);
+    void pointerMoveInterpolationTimerFired();
+
+    struct PendingMouseInteraction {
+        MouseInteraction interaction;
+        MouseButton button;
+        WebCore::IntPoint location;
+        String pointerType;
         AutomationCompletionHandler completionHandler;
     };
 
-    void startPointerMoveInterpolation(const WebCore::IntPoint& start, const WebCore::IntPoint& end, MouseButton, const String& pointerType, Seconds duration, AutomationCompletionHandler&&);
-    void pointerMoveInterpolationTimerFired();
-    void finishPointerMoveInterpolation(std::optional<AutomationCommandError>);
+    void enqueueMouseInteraction(MouseInteraction, MouseButton, const WebCore::IntPoint&, const String& pointerType, AutomationCompletionHandler&&);
+    void dispatchNextMouseInteraction();
+#endif
+
+#if ENABLE(WEBDRIVER_WHEEL_INTERACTIONS)
+    struct ScrollInterpolation {
+        Ref<SimulatedInputSource> inputSource;
+        WebCore::IntPoint location;
+        WebCore::IntSize totalDelta;
+        MonotonicTime startTime;
+        Seconds duration;
+        Seconds stepInterval;
+        WebCore::IntSize dispatchedDelta;
+        MonotonicTime lastDispatchTime;
+        WebCore::IntSize deliveredDelta;
+    };
+
+    void startScrollInterpolation(SimulatedInputSource&, const WebCore::IntPoint& location, const WebCore::IntSize& totalDelta, Seconds duration);
+    void scrollInterpolationTimerFired();
+
+    struct PendingWheelInteraction {
+        WebCore::IntPoint location;
+        WebCore::IntSize delta;
+        AutomationCompletionHandler completionHandler;
+    };
+
+    void enqueueWheelInteraction(const WebCore::IntPoint&, const WebCore::IntSize& delta, AutomationCompletionHandler&&);
+    void dispatchNextWheelInteraction();
 #endif
 
     WeakRef<WebPageProxy> m_page;
@@ -237,12 +281,21 @@ private:
     AutomationCompletionHandler m_runCompletionHandler;
     AutomationCompletionHandler m_keyFrameTransitionCompletionHandler;
     RunLoop::Timer m_keyFrameTransitionDurationTimer;
+    MonotonicTime m_keyFrameStartTime;
     SimulatedInputRunOptions m_options;
 
 #if ENABLE(WEBDRIVER_MOUSE_INTERACTIONS)
     RunLoop::Timer m_pointerMoveInterpolationTimer;
-    std::optional<PointerMoveInterpolation> m_pointerMoveInterpolation;
-    uint64_t m_lastPointerMoveInterpolationIdentifier { 0 };
+    Vector<PointerMoveInterpolation> m_pointerMoveInterpolations;
+    Deque<PendingMouseInteraction> m_pendingMouseInteractions;
+    bool m_isDispatchingMouseInteraction { false };
+#endif
+
+#if ENABLE(WEBDRIVER_WHEEL_INTERACTIONS)
+    RunLoop::Timer m_scrollInterpolationTimer;
+    Vector<ScrollInterpolation> m_scrollInterpolations;
+    Deque<PendingWheelInteraction> m_pendingWheelInteractions;
+    bool m_isDispatchingWheelInteraction { false };
 #endif
 
     Vector<SimulatedInputKeyFrame> m_keyframes;

@@ -60,6 +60,7 @@ set(WTF_PUBLIC_HEADERS
     CompilationThread.h
     Compiler.h
     CompletionHandler.h
+    CompletionHandlerSwiftSupport.h
     ConcurrentBuffer.h
     ConcurrentPtrHashSet.h
     ConcurrentVector.h
@@ -196,8 +197,6 @@ set(WTF_PUBLIC_HEADERS
     MemoryFootprint.h
     MemoryPressureHandler.h
     MessageQueue.h
-    MetaAllocator.h
-    MetaAllocatorHandle.h
     MmapSpan.h
     MonotonicObjectIdentifier.h
     MonotonicTime.h
@@ -499,6 +498,7 @@ set(WTF_PUBLIC_HEADERS
     text/StringHasherInlines.h
     text/SuperFastHash.h
     text/StringImpl.h
+    text/StringImplMallocWithBackgroundPrefault.h
     text/StringParsingBuffer.h
     text/StringSearch.h
     text/StringToIntegerConversion.h
@@ -584,7 +584,6 @@ set(WTF_SOURCES
     MallocCommon.cpp
     MediaTime.cpp
     MemoryPressureHandler.cpp
-    MetaAllocator.cpp
     MonotonicTime.cpp
     NativePromise.cpp
     NumberOfCores.cpp
@@ -794,8 +793,8 @@ endif ()
 set(WTF_PRIVATE_INCLUDE_DIRECTORIES
     "${CMAKE_BINARY_DIR}"
     "${WTF_DERIVED_SOURCES_DIR}"
-    "${WTF_DIR}"
-    "${WTF_DIR}/wtf"
+    "$<$<NOT:$<COMPILE_LANGUAGE:Swift>>:${WTF_DIR}>"
+    "$<$<NOT:$<COMPILE_LANGUAGE:Swift>>:${WTF_DIR}/wtf>"
     "${WTF_DIR}/wtf/dtoa"
     "${WTF_DIR}/wtf/fast_float"
     "${WTF_DIR}/wtf/persistence"
@@ -854,6 +853,56 @@ if (NOT APPLE AND SWIFT_REQUIRED)
     # an empty stub.
     file(MAKE_DIRECTORY "${WTF_HEADERS_DIR}/ios")
     file(WRITE "${WTF_HEADERS_DIR}/ios/WebCoreThread.h" "")
+endif ()
+
+# FIXME: Build WTF's Swift on Windows too. Building the wtf Clang module for it fails there:
+# StdLibExtras.h can't see std::views::transform, which MSVC's non-modular STL declares in
+# whichever submodule includes <__msvc_ranges_to.hpp> first.
+if (SWIFT_REQUIRED AND NOT WIN32)
+    target_sources(WTF PRIVATE
+        ${WTF_DIR}/wtf/WTFCompletionHandler+Extras.swift
+        ${WTF_DIR}/wtf/wtf.swift
+    )
+    if (APPLE)
+        target_sources(WTF PRIVATE
+            ${WTF_DIR}/wtf/WTFMainThread+Extras.swift
+            ${WTF_DIR}/wtf/cocoa/SoftLinking.swift
+        )
+    endif ()
+
+    # WTF's Swift exposes nothing to C++, so there is no interop header to generate.
+    set(WTF_SWIFT_TYPECHECK_SOURCES "")
+    WEBKIT_SETUP_SWIFT_AND_GENERATE_SWIFT_CPP_INTEROP_HEADER(WTF wtf
+        "${WTF_HEADERS_DIR}"
+        "WTFSwift-Generated.h")
+
+    webkit_target_add_swift_options(WTF
+        "-Xcc -I${WTF_FRAMEWORK_HEADERS_DIR}"
+        "-Xcc -I${bmalloc_FRAMEWORK_HEADERS_DIR}"
+        "-Xcc -I${CMAKE_BINARY_DIR}"
+    )
+
+    if (APPLE)
+        # Match the Swift flags WTF.xcconfig sets.
+        webkit_target_add_swift_options(WTF
+            "-enable-library-evolution"
+            "-library-level spi"
+        )
+    else ()
+        # On Apple platforms the interop macro already adds this; elsewhere WTF's
+        # Swift still extends its underlying module and needs it explicitly.
+        webkit_target_add_swift_options(WTF -import-underlying-module)
+    endif ()
+    if (NOT APPLE AND NOT WIN32)
+        string(JSON _wtf_swift_arch GET "${WEBKIT_SWIFT_TARGET_INFO}" "target" "arch")
+        string(JSON _wtf_swift_runtime_dir GET "${WEBKIT_SWIFT_TARGET_INFO}" "paths" "runtimeLibraryPaths" 0)
+        foreach (_wtf_swift_library IN ITEMS swiftCxxStdlib swiftCxx swift_Concurrency swiftCore)
+            find_library(WTF_${_wtf_swift_library}_LIBRARY ${_wtf_swift_library} PATHS "${_wtf_swift_runtime_dir}" NO_DEFAULT_PATH REQUIRED)
+            list(APPEND WTF_LIBRARIES "${WTF_${_wtf_swift_library}_LIBRARY}")
+        endforeach ()
+        find_file(WTF_SWIFTRT_OBJECT swiftrt.o PATHS "${_wtf_swift_runtime_dir}/${_wtf_swift_arch}" NO_DEFAULT_PATH REQUIRED)
+        list(APPEND WTF_LIBRARIES "$<$<NOT:$<LINK_LANGUAGE:Swift>>:${WTF_SWIFTRT_OBJECT}>")
+    endif ()
 endif ()
 
 if (NOT MSVC)

@@ -90,7 +90,7 @@ NODELETE static HashMap<LoadTaskIdentifier, RetainPtr<NSURLSessionDataTask>>& ta
 
 static NSURLSession *statelessSessionWithoutRedirectsSingleton(const ApplicationBundleIdentifiersOrAuditToken& applicationBundleIdentifier)
 {
-    static NeverDestroyed<RetainPtr<WKNetworkSessionDelegateAllowingOnlyNonRedirectedJSON>> delegate = adoptNS([WKNetworkSessionDelegateAllowingOnlyNonRedirectedJSON new]);
+    SUPPRESS_RETAINPTR_CTOR_ADOPT static NeverDestroyed<RetainPtr<WKNetworkSessionDelegateAllowingOnlyNonRedirectedJSON>> delegate = adoptNS([WKNetworkSessionDelegateAllowingOnlyNonRedirectedJSON new]);
     static NeverDestroyed<RetainPtr<NSURLSession>> session = [&] {
         RetainPtr configuration = [NSURLSessionConfiguration ephemeralSessionConfiguration];
 
@@ -138,7 +138,7 @@ void NetworkLoader::start(URL&& url, RefPtr<JSON::Object>&& jsonPayload, WebCore
     if (jsonPayload) {
         request.get().HTTPMethod = @"POST";
         [request setValue:WebCore::HTTPHeaderValues::applicationJSONContentType().createNSString().get() forHTTPHeaderField:@"Content-Type"];
-        auto body = jsonPayload->toJSONString().utf8();
+        auto body = makeUTF8CString(jsonPayload->toJSONString());
         request.get().HTTPBody = toNSData(byteCast<uint8_t>(body.span())).get();
     }
 

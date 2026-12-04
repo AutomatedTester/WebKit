@@ -40,9 +40,14 @@ class HTMLOptGroupElement;
 class HTMLOptionElement;
 class HTMLSelectElement;
 
+namespace Paint {
+class FormControlHitTester;
+}
+
 class RenderListBox final : public RenderBlockFlow, public ScrollableArea {
     WTF_MAKE_TZONE_ALLOCATED(RenderListBox);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderListBox);
+    friend class Paint::FormControlHitTester;
 public:
     RenderListBox(HTMLSelectElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderListBox();
@@ -124,8 +129,6 @@ private:
     int logicalScrollTop() const;
     void setLogicalScrollTop(int);
 
-    bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction) override;
-
     // ScrollableArea interface.
     bool hasSteppedScrolling() const final { return true; }
 
@@ -162,6 +165,7 @@ private:
     void didStartScrollAnimation() final;
 
     bool useDarkAppearance() const final;
+    std::optional<ScrollbarStyle> scrollbarStyleOverride() const final;
 
     // NOTE: This should only be called by the overridden setScrollOffset from ScrollableArea.
     void scrollTo(const ScrollPosition&);

@@ -102,7 +102,6 @@
 #import <pal/avfoundation/OutputContext.h>
 #import <pal/spi/cocoa/AVFoundationSPI.h>
 #import <pal/spi/cocoa/QuartzCoreSPI.h>
-#import <pal/text/TextCodecUTF8.h>
 #import <wtf/BlockObjCExceptions.h>
 #import <wtf/BlockPtr.h>
 #import <wtf/CompletionHandler.h>
@@ -601,7 +600,7 @@ void MediaPlayerPrivateAVFoundationObjC::createImageGenerator()
     if (!m_avAsset || m_imageGenerator)
         return;
 
-    m_imageGenerator = [PAL::getAVAssetImageGeneratorClassSingleton() assetImageGeneratorWithAsset:m_avAsset];
+    m_imageGenerator = checked_objc_cast<AVAssetImageGenerator>([PAL::getAVAssetImageGeneratorClassSingleton() assetImageGeneratorWithAsset:m_avAsset]);
 
     [m_imageGenerator setApertureMode:AVAssetImageGeneratorApertureModeCleanAperture];
     [m_imageGenerator setAppliesPreferredTrackTransform:YES];
@@ -914,8 +913,6 @@ void MediaPlayerPrivateAVFoundationObjC::createAVAssetForURL(const URL& url, Ret
     if (PAL::canLoad_AVFoundation_AVURLAssetUseClientURLLoadingExclusively())
         [options setObject:@YES forKey:AVURLAssetUseClientURLLoadingExclusively];
 #if PLATFORM(IOS_FAMILY)
-    else if (PAL::canLoad_AVFoundation_AVURLAssetRequiresCustomURLLoadingKey())
-        [options setObject:@YES forKey:AVURLAssetRequiresCustomURLLoadingKey];
     // FIXME: rdar://problem/20354688
     String identifier = player->sourceApplicationIdentifier();
     if (!identifier.isEmpty())
@@ -1396,32 +1393,6 @@ NSArray *MediaPlayerPrivateAVFoundationObjC::timedMetadata() const
     if (m_currentMetaData)
         return m_currentMetaData.get();
     return nil;
-}
-
-String MediaPlayerPrivateAVFoundationObjC::accessLog() const
-{
-    if (!m_avPlayerItem)
-        return emptyString();
-
-ALLOW_DEPRECATED_DECLARATIONS_BEGIN
-    AVPlayerItemAccessLog *log = [m_avPlayerItem accessLog];
-ALLOW_DEPRECATED_DECLARATIONS_END
-    RetainPtr<NSString> logString = adoptNS([[NSString alloc] initWithData:[log extendedLogData] encoding:[log extendedLogDataStringEncoding]]);
-
-    return logString.get();
-}
-
-String MediaPlayerPrivateAVFoundationObjC::errorLog() const
-{
-    if (!m_avPlayerItem)
-        return emptyString();
-
-ALLOW_DEPRECATED_DECLARATIONS_BEGIN
-    AVPlayerItemErrorLog *log = [m_avPlayerItem errorLog];
-ALLOW_DEPRECATED_DECLARATIONS_END
-    RetainPtr<NSString> logString = adoptNS([[NSString alloc] initWithData:[log extendedLogData] encoding:[log extendedLogDataStringEncoding]]);
-
-    return logString.get();
 }
 
 void MediaPlayerPrivateAVFoundationObjC::sceneIdentifierDidChange()
@@ -2221,7 +2192,7 @@ bool MediaPlayerPrivateAVFoundationObjC::shouldWaitForLoadingOfResource(AVAssetR
 #if ENABLE(LEGACY_ENCRYPTED_MEDIA)
     if (scheme == "clearkey"_s) {
         String keyID = [[[avRequest request] URL] resourceSpecifier];
-        auto encodedKeyId = PAL::TextCodecUTF8::encodeUTF8(keyID);
+        auto encodedKeyId = utf8Bytes(keyID);
         auto initData = SharedBuffer::create(WTF::move(encodedKeyId));
 
         auto keyData = player->cachedKeyForKeyId(keyID);
@@ -4634,7 +4605,7 @@ NSArray* playerKVOPropertiesSingleton()
 
 - (void)metadataOutput:(AVPlayerItemMetadataOutput *)output didOutputTimedMetadataGroups:(NSArray<AVTimedMetadataGroup *> *)metadataGroups fromPlayerItemTrack:(AVPlayerItemTrack *)track
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     UNUSED_PARAM(output);
     UNUSED_PARAM(track);
 
@@ -4653,7 +4624,7 @@ NSArray* playerKVOPropertiesSingleton()
 
 - (void)metadataCollector:(AVPlayerItemMetadataCollector *)metadataCollector didCollectDateRangeMetadataGroups:(NSArray<AVDateRangeMetadataGroup *> *)metadataGroups indexesOfNewGroups:(NSIndexSet *)indexesOfNewGroups indexesOfModifiedGroups:(NSIndexSet *)indexesOfModifiedGroups
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     UNUSED_PARAM(metadataCollector);
     UNUSED_PARAM(indexesOfNewGroups);
     UNUSED_PARAM(indexesOfModifiedGroups);

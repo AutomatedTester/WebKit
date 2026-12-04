@@ -1120,7 +1120,7 @@ void SpeculativeJIT::emitCall(Node* node)
             return;
         }
 
-        auto* callLinkInfo = jitCode()->common.m_directCallLinkInfos.add(m_currentNode->origin.semantic, DirectCallLinkInfo::UseDataIC::No, m_graph.m_codeBlock, executable);
+        auto* callLinkInfo = m_jitCode->common.m_directCallLinkInfos.add(m_currentNode->origin.semantic, DirectCallLinkInfo::UseDataIC::No, m_graph.m_codeBlock, executable);
         callLinkInfo->setCallType(callType);
         callLinkInfo->setMaxArgumentCountIncludingThis(numAllocatedArgs);
 
@@ -3594,6 +3594,10 @@ void SpeculativeJIT::compile(Node* node)
 
     case ArithAbs:
         compileArithAbs(node);
+        break;
+
+    case ArithSign:
+        compileArithSign(node);
         break;
         
     case ArithMin:
@@ -7359,8 +7363,6 @@ void SpeculativeJIT::compileDeleteByVal(Node* node)
             codeBlock(), propertyCache, JITType::DFGJIT, codeOrigin, callSite, node->ecmaMode().isStrict() ? AccessType::DeleteByValStrict : AccessType::DeleteByValSloppy, usedRegisters,
             BaselineJITRegisters::DelByVal::baseGPR, BaselineJITRegisters::DelByVal::propertyGPR, resultGPR, BaselineJITRegisters::DelByVal::propertyCacheGPR);
         JumpList slowCases;
-        if (needsTypeCheck(node->child2(), SpecCell))
-            slowCases.append(branchIfNotCell(BaselineJITRegisters::DelByVal::propertyGPR));
 
         auto* operation = node->ecmaMode().isStrict() ? operationDeleteByValStrictOptimize : operationDeleteByValSloppyOptimize;
 
@@ -8291,7 +8293,6 @@ void SpeculativeJIT::compileGetByValMegamorphic(Node* node)
     GPRReg scratch3GPR = scratch3.gpr();
     GPRReg scratch4GPR = scratch4.gpr();
 
-    speculateObject(m_graph.child(node, 0), baseGPR);
     bool propertyIsString = subscriptUseKind == StringUse;
     bool propertyIsSymbol = subscriptUseKind == SymbolUse;
     if (propertyIsString)
@@ -8308,7 +8309,12 @@ void SpeculativeJIT::compileGetByValMegamorphic(Node* node)
 
     JumpList slowCases = loadCacheableIdentifierImpl(subscriptGPR, scratch4GPR, propertyIsString, propertyIsSymbol, !propertyIsSymbol && canBeRope(m_graph.child(node, 1)));
 
-    slowCases.append(loadMegamorphicProperty(vm(), baseGPR, scratch4GPR, nullptr, scratch3GPR, scratch1GPR, scratch2GPR, scratch3GPR));
+    JSGlobalObject* globalObject = m_graph.globalObjectFor(node->origin.semantic);
+    move(baseGPR, scratch1GPR);
+    auto notString = branchIfNotString(baseGPR);
+    loadLinkableConstant(LinkableConstant(*this, globalObject->stringPrototype()), scratch1GPR);
+    notString.link(this);
+    slowCases.append(loadMegamorphicProperty(vm(), baseGPR, scratch1GPR, scratch4GPR, nullptr, scratch3GPR, scratch1GPR, scratch2GPR, scratch3GPR));
     addSlowPathGenerator(slowPathCall(slowCases, this, operationGetByValMegamorphicGeneric, scratch3GPR, LinkableConstant::globalObject(*this, node), baseGPR, subscriptGPR));
     jsValueResult(scratch3GPR, node);
 }
@@ -8806,19 +8812,21 @@ void SpeculativeJIT::compileCreateClonedArguments(Node* node)
     cellResult(resultGPR, node);
 }
 
-void SpeculativeJIT::unboxRealNumberDouble(Node* node, FPRReg boxedFPR, FPRReg resultFPR, GPRReg scratchGPR)
+void SpeculativeJIT::unboxNumberAsDouble(Node* node, FPRReg boxedFPR, FPRReg resultFPR, GPRReg scratchGPR)
 {
     ASSERT(boxedFPR != resultFPR);
 
     move64ToDouble(TrustedImm64(std::bit_cast<uint64_t>(JSValue::DoubleEncodeOffset)), resultFPR);
     sub64(boxedFPR, resultFPR, resultFPR);
-    auto doneCase = branchIfNotNaN(resultFPR);
+    JumpList doneCases;
+    doneCases.append(branchIfNotNaN(resultFPR));
 
     moveDoubleTo64(boxedFPR, scratchGPR);
-    speculationCheck(BadType, JSValueSource { }, node, branchIfNotInt32(scratchGPR));
+    speculationCheck(BadType, JSValueSource { }, node, branchIfNotNumber(scratchGPR));
+    doneCases.append(branchIfNotInt32(scratchGPR));
     convertInt32ToDouble(scratchGPR, resultFPR);
 
-    doneCase.link(this);
+    doneCases.link(this);
 }
 
 void SpeculativeJIT::boxDoubleAsDouble(FPRReg inputFPR, FPRReg resultFPR)

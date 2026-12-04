@@ -142,7 +142,7 @@ NODELETE static RefPtr<WorkQueue>& itpQueue()
 
 void determineTrackingPreventionState()
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     if (currentTrackingPreventionState != TrackingPreventionState::Uninitialized)
         return;
 
@@ -161,7 +161,7 @@ void determineTrackingPreventionState()
 bool doesAppHaveTrackingPreventionEnabled()
 {
     ASSERT(!isInWebKitChildProcess());
-    ASSERT_WITH_SECURITY_IMPLICATION(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     // If we're still computing the ITP state on the background thread, then synchronize with it.
     if (RefPtr queue = itpQueue())
         queue->dispatchSync([] { });
@@ -231,7 +231,7 @@ bool hasProhibitedUsageStrings()
     for (NSString *prohibitedString : prohibitedStrings) {
         if ([infoDictionary objectForKey:prohibitedString]) {
             String message = adoptNS([[NSString alloc] initWithFormat:@"[In-App Browser Privacy] %@ used prohibited usage string %@.", retainPtr([[NSBundle mainBundle] bundleIdentifier]).get(), prohibitedString]).get();
-            SAFE_WTFLOGALWAYS("%s", message.utf8());
+            SAFE_WTFLOGALWAYS("%s", makeUTF8CString(message));
             hasProhibitedUsageStrings = true;
             break;
         }

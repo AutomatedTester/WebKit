@@ -338,6 +338,8 @@ localizedStrings["Canvases"] = "Canvases";
 localizedStrings["Capitals @ Font Details Sidebar Property"] = "Capitals";
 /* Capture screenshot of the selected DOM node */
 localizedStrings["Capture Screenshot"] = "Capture Screenshot";
+/* Capture screenshots of the selected DOM nodes */
+localizedStrings["Capture Screenshots"] = "Capture Screenshots";
 localizedStrings["Capturing"] = "Capturing";
 localizedStrings["Case Sensitive"] = "Case Sensitive";
 /* Context menu label for whether searches should be case sensitive. */
@@ -561,6 +563,7 @@ localizedStrings["Delete this breakpoint action"] = "Delete this breakpoint acti
 localizedStrings["Demo Audit"] = "Demo Audit";
 localizedStrings["Detach into separate window"] = "Detach into separate window";
 localizedStrings["Detached"] = "Detached";
+localizedStrings["Detail"] = "Detail";
 localizedStrings["Details"] = "Details";
 /* Label for the details sidebar. */
 localizedStrings["Details @ Sidebar"] = "Details";
@@ -688,12 +691,17 @@ localizedStrings["Element is <model>"] = "Element is <model>";
 localizedStrings["Element is <video>"] = "Element is <video>";
 localizedStrings["Element is a backdrop root"] = "Element is a backdrop root";
 localizedStrings["Element is a plug-in"] = "Element is a plug-in";
+localizedStrings["Element is a spatial portal"] = "Element is a spatial portal";
 localizedStrings["Element is a stacking context and has composited descendants with CSS blending applied"] = "Element is a stacking context and has composited descendants with CSS blending applied";
+localizedStrings["Element is anchor-positioned and moves with the scrolling of its anchor"] = "Element is anchor-positioned and moves with the scrolling of its anchor";
 localizedStrings["Element is animated"] = "Element is animated";
+localizedStrings["Element is hosted by a spatial portal"] = "Element is hosted by a spatial portal";
 localizedStrings["Element is masked and has composited descendants"] = "Element is masked and has composited descendants";
+localizedStrings["Element is protected from screen capture"] = "Element is protected from screen capture";
 localizedStrings["Element is the root element"] = "Element is the root element";
 localizedStrings["Element may overlap another compositing element"] = "Element may overlap another compositing element";
 localizedStrings["Element overlaps other compositing element"] = "Element overlaps other compositing element";
+localizedStrings["Element scrolls differently from the composited layer it paints into"] = "Element scrolls differently from the composited layer it paints into";
 localizedStrings["Elements"] = "Elements";
 /* Name of Elements Tab */
 localizedStrings["Elements Tab Name"] = "Elements";
@@ -722,6 +730,7 @@ localizedStrings["Enabled"] = "Enabled";
 localizedStrings["Enabled Timelines @ Timelines Tab"] = "Enabled Timelines";
 localizedStrings["Encoded"] = "Encoded";
 localizedStrings["Encoding"] = "Encoding";
+localizedStrings["End Time"] = "End Time";
 localizedStrings["Energy Impact"] = "Energy Impact";
 localizedStrings["Ensure aria-hidden=\u0022%s\u0022 is not used."] = "Ensure aria-hidden=\u0022%s\u0022 is not used.";
 localizedStrings["Ensure that \u201C%s\u201D is spelled correctly."] = "Ensure that \u201C%s\u201D is spelled correctly.";
@@ -807,6 +816,8 @@ localizedStrings["Filter Full URL"] = "Filter Full URL";
 localizedStrings["Filter:"] = "Filter:";
 localizedStrings["Find Next (%s)"] = "Find Next (%s)";
 localizedStrings["Find Previous (%s)"] = "Find Previous (%s)";
+localizedStrings["Finish Now"] = "Finish Now";
+localizedStrings["Finish now without waiting for the rest of the data"] = "Finish now without waiting for the rest of the data";
 localizedStrings["First Contentful Paint"] = "First Contentful Paint";
 /* Flexbox layout section name */
 localizedStrings["Flexbox @ Elements details sidebar"] = "Flexbox";
@@ -1067,11 +1078,15 @@ localizedStrings["Log Animation"] = "Log Animation";
 localizedStrings["Log Canvas Context"] = "Log Canvas Context";
 /* Log (print) DOM element to Console */
 localizedStrings["Log Element"] = "Log Element";
+/* Log (print) multiple DOM elements to Console */
+localizedStrings["Log Elements"] = "Log Elements";
 localizedStrings["Log Frame Text"] = "Log Frame Text";
 localizedStrings["Log Frame Value"] = "Log Frame Value";
 localizedStrings["Log Message"] = "Log Message";
 /* Log (print) DOM node to Console */
 localizedStrings["Log Node"] = "Log Node";
+/* Log (print) multiple DOM nodes to Console */
+localizedStrings["Log Nodes"] = "Log Nodes";
 localizedStrings["Log Symbol"] = "Log Symbol";
 localizedStrings["Log Value"] = "Log Value";
 localizedStrings["Log WebSocket"] = "Log WebSocket";
@@ -1129,7 +1144,7 @@ localizedStrings["Missing Characters @ Font Details Sidebar Section"] = "Missing
 localizedStrings["Missing result level"] = "Missing result level";
 localizedStrings["Mixed"] = "Mixed";
 localizedStrings["Modifications are saved automatically and will apply the next time the Console Snippet is run."] = "Modifications are saved automatically and will apply the next time the Console Snippet is run.";
-localizedStrings["Modifications made here will take effect on the next load of any page or sub-frame."] = "Modifications made here will take effect on the next load of any page or sub-frame.";
+localizedStrings["Modifications made here will take effect on the next load of any page or sub-frame, or the creation of any dedicated worker."] = "Modifications made here will take effect on the next load of any page or sub-frame, or the creation of any dedicated worker.";
 localizedStrings["Module Code"] = "Module Code";
 localizedStrings["Mono"] = "Mono";
 localizedStrings["More information is available at <https://webkit.org/web-inspector/console-snippets/>."] = "More information is available at <https://webkit.org/web-inspector/console-snippets/>.";
@@ -1798,7 +1813,7 @@ localizedStrings["Text"] = "Text";
 localizedStrings["Text Color"] = "Text Color";
 localizedStrings["Text Frame"] = "Text Frame";
 localizedStrings["Text Node"] = "Text Node";
-localizedStrings["The Inspector Bootstrap Script is guaranteed to be the first script evaluated in any page, as well as any sub-frames."] = "The Inspector Bootstrap Script is guaranteed to be the first script evaluated in any page, as well as any sub-frames.";
+localizedStrings["The Inspector Bootstrap Script is guaranteed to be the first script evaluated in any page, sub-frame, or dedicated worker."] = "The Inspector Bootstrap Script is guaranteed to be the first script evaluated in any page, sub-frame, or dedicated worker.";
 localizedStrings["The \u201C%s\u201D audit failed"] = "The \u201C%s\u201D audit failed";
 localizedStrings["The \u201C%s\u201D audit is unsupported"] = "The \u201C%s\u201D audit is unsupported";
 localizedStrings["The \u201C%s\u201D audit passed"] = "The \u201C%s\u201D audit passed";
@@ -1945,6 +1960,7 @@ localizedStrings["Use strict word boundary checks for glob pattern matching"] = 
 localizedStrings["User Agent"] = "User Agent";
 localizedStrings["User Agent Style Sheet"] = "User Agent Style Sheet";
 localizedStrings["User Style Sheet"] = "User Style Sheet";
+localizedStrings["User Timing"] = "User Timing";
 localizedStrings["User preferences overridden"] = "User preferences overridden";
 localizedStrings["Valid From"] = "Valid From";
 localizedStrings["Valid Until"] = "Valid Until";

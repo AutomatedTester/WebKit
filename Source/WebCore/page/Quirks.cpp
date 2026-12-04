@@ -88,6 +88,10 @@
 #include "StaticNodeList.h"
 #include "StorageAccessQuirks.h"
 #include "StyleComputedStyle+GettersInlines.h"
+#include "CSSPropertyParser.h"
+#include "CSSSerializationContext.h"
+#include "CSSValuePool.h"
+#include "StyleExtractor.h"
 #include "TrustedFonts.h"
 #include "TypedElementDescendantIteratorInlines.h"
 #include "UserAgent.h"
@@ -103,6 +107,7 @@
 #include <JavaScriptCore/StackVisitor.h>
 #include <array>
 #include <ranges>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
 
@@ -126,7 +131,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(Quirks);
 static QuirksData resolveSiteSpecificQuirks(const URLMatchContext& topContext, const URLMatchContext& documentContext, IsTopDocument documentIsTopDocument)
 {
     QuirksData quirksData;
-    for (auto& quirk : quirkTable().quirks) {
+    for (auto& quirk : borrow(quirkTable().quirks)) {
         if (quirk.appliesTo(topContext, documentContext, documentIsTopDocument))
             quirk.apply(quirksData);
     }
@@ -599,7 +604,7 @@ static HashSet<RegistrableDomain> singleOwnerLoginDomains(const QuirksData& quir
 {
     HashSet<RegistrableDomain> domains;
     for (const auto& behavior : quirksData.behaviorsMatching(QuirkBehaviorID::NeedsSingleOwnerLoginStorageAccessQuirk)) {
-        for (const auto& pattern : behavior.secondaryURL) {
+        for (const auto& pattern : borrow(behavior.secondaryURL)) {
             if (!pattern.host().isEmpty())
                 domains.add(RegistrableDomain { URL { makeString("https://"_s, pattern.host(), '/') } });
         }
@@ -631,7 +636,7 @@ Quirks::StorageAccessResult Quirks::requestStorageAccessAndHandleClick(Completio
         return Quirks::StorageAccessResult::ShouldNotCancelEvent;
     }
 
-    document->addConsoleMessage(MessageSource::Other, MessageLevel::Info, makeString("requestStorageAccess is invoked on behalf of domain \""_s, domainInNeedOfStorageAccess.string(), "\""_s));
+    document->addConsoleMessage(MessageSource::Storage, MessageLevel::Info, makeString("requestStorageAccess is invoked on behalf of domain \""_s, domainInNeedOfStorageAccess.string(), "\""_s));
     DocumentStorageAccess::requestStorageAccessForNonDocumentQuirk(*document, WTF::move(domainInNeedOfStorageAccess), [firstPartyDomain, domainInNeedOfStorageAccess, completionHandler = WTF::move(completionHandler)](StorageAccessWasGranted storageAccessGranted) mutable {
         if (storageAccessGranted == StorageAccessWasGranted::No) {
             completionHandler(ShouldDispatchClick::Yes);
@@ -901,7 +906,7 @@ Vector<String> Quirks::cnameCloakingCookieCapExemptTargetPatterns(const URL& fir
 {
     Vector<String> patterns;
     for (const auto& behavior : resolveTopURLQuirks(firstPartyURL).behaviorsMatching(QuirkBehaviorID::NeedsSingleOwnerMainFrameCNAMECloakingCookieCapQuirk)) {
-        for (const auto& pattern : behavior.secondaryURL)
+        for (const auto& pattern : borrow(behavior.secondaryURL))
             patterns.append(pattern.string().isolatedCopy());
     }
     return patterns;
@@ -995,7 +1000,7 @@ ConsistentQueryParameterFilteringLevel Quirks::consistentQueryParameterFiltering
 
     if (level != ConsistentQueryParameterFilteringLevel::Disabled && !wasLoggedOnce) {
         RELEASE_LOG(Loading, "Quirks::consistentQueryParameterFilteringLevel: Enabling consistent privacy protections");
-        protect(m_document)->addConsoleMessage(MessageSource::Other, MessageLevel::Info, "Enabling consistent privacy protections"_s);
+        protect(m_document)->addConsoleMessage(MessageSource::Security, MessageLevel::Info, "Enabling consistent privacy protections"_s);
         wasLoggedOnce = true;
     }
 
@@ -1178,10 +1183,10 @@ bool Quirks::needsPointerTouchCompatibility(const Element& target) const
     QUIRKS_EARLY_RETURN_IF_DISABLED_WITH_VALUE(false);
 
     if (WTF::IOSApplication::isFeedly()) {
-        RefPtr pageContainer = [&target] -> const HTMLElement* {
+        RefPtr pageContainer = [&target] -> RefPtr<const HTMLElement> {
             for (Ref ancestor : lineageOfType<HTMLElement>(target)) {
                 if (ancestor->hasClassName("PageContainer"_s))
-                    return ancestor.unsafePtr();
+                    return WTF::move(ancestor);
             }
             return nullptr;
         }();
@@ -1210,6 +1215,45 @@ bool Quirks::shouldNotMoveFocusWhenMutatingSelectionRange() const
 #else
     return false;
 #endif
+}
+
+static RefPtr<CSSValue> parsedQuirkStyleValue(const QuirkStyleDeclaration& declaration)
+{
+    auto id = cssPropertyID(declaration.longhandProperty);
+    if (id == CSSPropertyID::Invalid || id == CSSPropertyID::Custom || isShorthand(id))
+        return nullptr;
+
+    static NeverDestroyed<HashMap<std::pair<String, String>, RefPtr<CSSValue>>> cache;
+    return cache.get().ensure({ declaration.longhandProperty, declaration.value }, [&] {
+        return CSSPropertyParser::parseStylePropertyLonghand(cssPropertyID(declaration.longhandProperty), declaration.value, strictCSSParserContext());
+    }).iterator->value;
+}
+
+Vector<std::pair<CSSPropertyID, Ref<CSSValue>>> Quirks::computedStyleOverrides(Element& element, const Style::ComputedStyle& computedStyle) const
+{
+    QUIRKS_EARLY_RETURN_IF_DISABLED_WITH_VALUE({ });
+
+    constexpr auto id = QuirkBehaviorID::NeedsComputedStyleOverrideQuirk;
+    if (!m_quirksData.isBehaviorEnabled(id))
+        return { };
+
+    Style::Extractor extractor { &element };
+    auto conditionsMatch = [&](const QuirkBehavior& behavior) {
+        return std::ranges::all_of(behavior.computedStyle, [&](auto& condition) {
+            return extractor.propertyValueSerializationInStyle(computedStyle, cssPropertyID(condition.longhandProperty), CSS::defaultSerializationContext(), CSSValuePool::singleton()) == condition.value;
+        });
+    };
+
+    Vector<std::pair<CSSPropertyID, Ref<CSSValue>>> overrides;
+    for (auto& behavior : m_quirksData.behaviors()) {
+        if (behavior.id != id || !elementMatchesSelectorCondition(behavior.elementSelector, &element) || !conditionsMatch(behavior))
+            continue;
+        for (auto& declaration : behavior.styleOverride) {
+            if (RefPtr parsedValue = parsedQuirkStyleValue(declaration))
+                overrides.append({ cssPropertyID(declaration.longhandProperty), parsedValue.releaseNonNull() });
+        }
+    }
+    return overrides;
 }
 
 // facebook.com rdar://141103350
@@ -1371,7 +1415,7 @@ void Quirks::clearLogoutSurvivingIdentityCookiesIfNeeded(const URL& fetchURL, in
         if (behavior.id != id || !behavior.secondaryURLConditionMatches(fetchURLContext))
             continue;
 
-        for (auto& cookieName : behavior.cookieNames)
+        for (auto& cookieName : borrow(behavior.cookieNames))
             page->cookieJar().deleteCookie(*document, documentURL, cookieName, [] { });
     }
 }
@@ -1527,8 +1571,10 @@ void Quirks::determineRelevantQuirks()
     // whatever its embedder did. Note a subframe's viewport-fit has no effect on the insets the
     // platform actually reports, so for a subframe this is a declaration of intent rather than a
     // description of the platform state.
-    if (document->settings().fullscreenSafeAreaQuirkEnabled())
-        m_quirksData.setEnabled(QuirkBehaviorID::ShouldDisableElementFullscreenQuirk, document->safeAreaInsetOptIn() == Document::SafeAreaInsetOptIn::NotOptedIn);
+    if (document->settings().fullscreenSafeAreaQuirkEnabled()
+        && !m_quirksData.isBehaviorEnabled(QuirkBehaviorID::ShouldDisableElementFullscreenQuirk)
+        && document->safeAreaInsetOptIn() == Document::SafeAreaInsetOptIn::NotOptedIn)
+        m_quirksData.setEnabled(QuirkBehaviorID::ShouldDisableElementFullscreenQuirk, true);
 #endif
 }
 

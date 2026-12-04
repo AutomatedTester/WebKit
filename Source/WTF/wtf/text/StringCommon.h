@@ -42,37 +42,37 @@
 
 namespace WTF {
 
-inline std::span<const Latin1Character> span(const Latin1Character& character)
+inline std::span<const Latin1Character> span(const Latin1Character& character LIFETIME_BOUND)
 {
     return unsafeMakeSpan(&character, 1);
 }
 
-inline std::span<const char16_t> span(const char16_t& character)
+inline std::span<const char16_t> span(const char16_t& character LIFETIME_BOUND)
 {
     return unsafeMakeSpan(&character, 1);
 }
 
-inline std::span<const char> unsafeSpan(const char* string)
+inline std::span<const char> unsafeSpan(const char* string LIFETIME_BOUND)
 {
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
     return unsafeMakeSpan(string, string ? strlen(string) : 0);
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 }
 
-inline std::span<const char> unsafeSpanIncludingNullTerminator(const char* string)
+inline std::span<const char> unsafeSpanIncludingNullTerminator(const char* string LIFETIME_BOUND)
 {
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
     return unsafeMakeSpan(string, string ? strlen(string) + 1 : 0);
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 }
 
-inline std::span<const char8_t> unsafeSpan(const char8_t* string)
+inline std::span<const char8_t> unsafeSpan(const char8_t* string LIFETIME_BOUND)
 {
     return byteCast<char8_t>(unsafeSpan(byteCast<char>(string)));
 }
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
-inline std::span<const char16_t> unsafeSpan(const char16_t* string)
+inline std::span<const char16_t> unsafeSpan(const char16_t* string LIFETIME_BOUND)
 {
     if (!string)
         return { };
@@ -84,7 +84,7 @@ inline std::span<const char16_t> unsafeSpan(const char16_t* string)
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 #if !HAVE(MISSING_U8STRING)
-inline std::span<const char8_t> span(const std::u8string& string)
+inline std::span<const char8_t> span(const std::u8string& string LIFETIME_BOUND)
 {
     return unsafeMakeSpan(string.data(), string.length());
 }
@@ -1084,7 +1084,6 @@ NODELETE WTF_EXPORT_PRIVATE const char16_t* find16NonASCIIAlignedImpl(std::span<
 NODELETE WTF_EXPORT_PRIVATE bool isWellFormedUTF16(std::span<const char16_t>);
 NODELETE WTF_EXPORT_PRIVATE void toWellFormedUTF16(std::span<const char16_t> input, std::span<char16_t> output);
 
-#if CPU(ARM64)
 NODELETE SUPPRESS_NODELETE ALWAYS_INLINE const Latin1Character* find8NonASCII(std::span<const Latin1Character> data)
 {
     constexpr size_t thresholdLength = 16;
@@ -1126,7 +1125,6 @@ NODELETE SUPPRESS_NODELETE ALWAYS_INLINE const char16_t* find16NonASCII(std::spa
     ASSERT(index < length);
     return find16NonASCIIAlignedImpl({ pointer + index, length - index });
 }
-#endif
 
 template<typename T> concept IsFindableCharacter = std::is_integral_v<T> || std::same_as<T, Latin1Character>;
 
@@ -1472,6 +1470,42 @@ ALWAYS_INLINE void copyElements(std::span<ElementType> destinationSpan, std::spa
         std::memcpy(destination, source, count); // NOLINT
 }
 
+ALWAYS_INLINE void widen4Elements(uint16_t* destination, const uint8_t* source)
+{
+    simde_uint8x8_t bytes = simde_vreinterpret_u8_u32(simde_vdup_n_u32(unalignedLoad<uint32_t>(source)));
+    simde_vst1_u16(destination, simde_vget_low_u16(simde_vmovl_u8(bytes)));
+}
+
+ALWAYS_INLINE void widen8Elements(uint16_t* destination, const uint8_t* source)
+{
+    simde_vst1q_u16(destination, simde_vmovl_u8(simde_vld1_u8(source)));
+}
+
+template<size_t maximumLength>
+ALWAYS_INLINE void copySmallMemoryWidening(uint16_t* __restrict destination, const uint8_t* __restrict source, size_t length)
+{
+    static_assert(maximumLength <= 4 * 8);
+    ASSERT(length >= 2 && length <= maximumLength);
+
+    if (length < 4) {
+        destination[0] = source[0];
+        destination[1] = source[1];
+        destination[length - 1] = source[length - 1];
+        return;
+    }
+    if (length < 8) {
+        widen4Elements(destination, source);
+        widen4Elements(destination + length - 4, source + length - 4);
+        return;
+    }
+    widen8Elements(destination, source);
+    if (length > 16) {
+        widen8Elements(destination + 8, source + 8);
+        widen8Elements(destination + length - 16, source + length - 16);
+    }
+    widen8Elements(destination + length - 8, source + length - 8);
+}
+
 inline void copyElements(std::span<uint16_t> destinationSpan, std::span<const uint8_t> sourceSpan)
 {
     ASSERT(!spansOverlap(destinationSpan, sourceSpan));
@@ -1479,6 +1513,16 @@ inline void copyElements(std::span<uint16_t> destinationSpan, std::span<const ui
     auto* __restrict destination = destinationSpan.data();
     auto* __restrict source = sourceSpan.data();
     size_t length = sourceSpan.size();
+
+    if (length == 1) {
+        *destination = *source;
+        return;
+    }
+    constexpr size_t maxInlineCopyLength = 32;
+    if (isInRange<size_t>(length, 2, maxInlineCopyLength)) {
+        copySmallMemoryWidening<maxInlineCopyLength>(destination, source, length);
+        return;
+    }
 
 #if CPU(ARM64)
     const auto* end = destination + length;

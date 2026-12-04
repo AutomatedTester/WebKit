@@ -602,6 +602,14 @@ void SVGElement::synchronizeAllAttributes()
         setSynchronizedLazyAttribute(entry.key, AtomString { entry.value });
 }
 
+void SVGElement::invalidateStyleForPresentationAttributeChangedWithoutNotification()
+{
+    // The attribute changes without Element::attributeChanged(), so nothing has invalidated selectors that depend on it.
+    // FIXME: This covers only this element, not siblings or descendants (`rect[x="50"] + circle`). https://bugs.webkit.org/show_bug.cgi?id=333596
+    if (elementData() && elementData()->presentationalHintStyleIsDirty())
+        invalidateStyle();
+}
+
 void SVGElement::commitPropertyChange(SVGProperty* property)
 {
     // We want to dirty the top-level property when a descendant changes. For example
@@ -610,7 +618,9 @@ void SVGElement::commitPropertyChange(SVGProperty* property)
     property->setDirty();
 
     setAnimatedSVGAttributesAreDirty();
-    svgAttributeChanged(propertyRegistry().propertyAttributeName(*this, *property));
+    auto attributeName = propertyRegistry().propertyAttributeName(*this, *property);
+    svgAttributeChanged(attributeName);
+    invalidateStyleForPresentationAttributeChangedWithoutNotification();
 }
 
 void SVGElement::commitPropertyChange(SVGAnimatedPropertyBase& animatedProperty)
@@ -622,11 +632,17 @@ void SVGElement::commitPropertyChange(SVGAnimatedPropertyBase& animatedProperty)
     // the attribute immediately. Otherwise it is okay to be lazy in this regard.
     if (!propertyRegistry().isAnimatedStylePropertyAttribute(attributeName))
         propertyRegistry().setAnimatedPropertyDirty(*this, attributeName, animatedProperty);
-    else
+    else {
         setSynchronizedLazyAttribute(attributeName, AtomString { animatedProperty.baseValAsString() });
+        // A value the attribute refuses in markup is reset as in markup. The attribute keeps what
+        // the script wrote, so this must come after the line above.
+        // https://w3c.github.io/svgwg/svg2-draft/types.html#InvalidValues
+        propertyRegistry().resetAnimatedPropertyBaseValIfOutOfRange(*this, attributeName);
+    }
 
     setAnimatedSVGAttributesAreDirty();
     svgAttributeChanged(attributeName);
+    invalidateStyleForPresentationAttributeChangedWithoutNotification();
 }
 
 bool SVGElement::isAnimatedPropertyAttribute(const QualifiedName& attributeName) const
@@ -675,7 +691,7 @@ std::optional<Style::UnadjustedStyle> SVGElement::resolveCustomStyle(const Style
         return styleElement->resolveStyle(styleElementResolutionContext);
     }
 
-    return resolveStyle(resolutionContext);
+    return std::nullopt;
 }
 
 MutableStyleProperties* SVGElement::animatedSMILStyleProperties() const
@@ -1064,6 +1080,15 @@ bool SVGElement::hasPresentationalHintsForAttribute(const QualifiedName& name) c
     if (name.matches(XMLNames::langAttr) || name.matches(HTMLNames::langAttr))
         return true;
     return StyledElement::hasPresentationalHintsForAttribute(name);
+}
+
+bool SVGElement::hasIndependentPresentationalHintForAttribute(const QualifiedName& name) const
+{
+    auto propertyID = cssPropertyIdForSVGAttributeName(name);
+    if (propertyID == CSSPropertyID::Invalid || isShorthand(propertyID))
+        return false;
+    // font-stretch and font-width map to the same property, and the later attribute wins.
+    return propertyID != CSSPropertyID::FontWidth;
 }
 
 void SVGElement::collectPresentationalHintsForAttribute(const QualifiedName& name, const AtomString& value, MutableStyleProperties& style)

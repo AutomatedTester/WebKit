@@ -31,8 +31,7 @@
 #include "LineLayoutResult.h"
 #include <WebCore/InlineLineTypes.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 class InlineFormattingContext;
 class InlineLevelBox;
@@ -56,7 +55,7 @@ public:
 
     FloatingContext::Constraints floatConstraintsForLine(InlineLayoutUnit lineLogicalTop, InlineLayoutUnit contentLogicalHeight, const FloatingContext&) const;
 
-    NODELETE static InlineRect flipVisualRectToLogicalForWritingMode(const InlineRect& visualRect, WritingMode);
+    NODELETE static InlineRect flipPhysicalRectToLogicalForWritingMode(const InlineRect& physicalRect, WritingMode);
 
     static InlineLayoutUnit horizontalAlignmentOffset(const Style::ComputedStyle& rootStyle, InlineLayoutUnit contentLogicalRight, InlineLayoutUnit lineLogicalRight, InlineLayoutUnit hangingTrailingWidth, bool isLastLineOrLineEndsWithForcedLineBreak, std::optional<TextDirection> inlineBaseDirectionOverride = std::nullopt);
 
@@ -89,5 +88,3 @@ private:
 };
 
 }
-}
-

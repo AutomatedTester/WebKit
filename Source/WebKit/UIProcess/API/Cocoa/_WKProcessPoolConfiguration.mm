@@ -27,7 +27,7 @@
 #import "_WKProcessPoolConfigurationInternal.h"
 
 #import "LegacyGlobalSettings.h"
-#import <WebCore/WebCoreObjCExtras.h>
+#import "WKObject.h"
 #import <objc/runtime.h>
 #import <wtf/Borrow.h>
 #import <wtf/RetainPtr.h>
@@ -48,11 +48,10 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     return self;
 }
 
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(_WKProcessPoolConfiguration);
+
 - (void)dealloc
 {
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(_WKProcessPoolConfiguration.class, self))
-        return;
-
     SUPPRESS_UNRETAINED_ARG _processPoolConfiguration->~ProcessPoolConfiguration();
 
     [super dealloc];
@@ -146,7 +145,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
         return @[ ];
 
     return createNSArray(paths, [] (auto& path) {
-        return [NSURL fileURLWithFileSystemRepresentation:path.utf8().legacyCStringPointer() isDirectory:NO relativeToURL:nil];
+        return [NSURL fileURLWithFileSystemRepresentation:makeUTF8CString(path).legacyCStringPointer() isDirectory:NO relativeToURL:nil];
     }).autorelease();
 }
 
@@ -348,7 +347,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 
 - (id)copyWithZone:(NSZone *)zone
 {
-    return [wrapper(protect(*_processPoolConfiguration)->copy()) retain];
+    return wrapper(protect(*_processPoolConfiguration)->copy()).leakRef();
 }
 
 - (NSString *)customWebContentServiceBundleIdentifier

@@ -185,6 +185,11 @@ NetworkResourceLoader::NetworkResourceLoader(NetworkResourceLoadParameters&& par
     , m_fileReferences(connection.resolveBlobReferences(m_parameters))
     , m_isAllowedToAskUserForCredentials { m_parameters.clientCredentialPolicy == ClientCredentialPolicy::MayAskClientForCredentials }
     , m_bufferingTimer { *this, &NetworkResourceLoader::bufferingTimerFired }
+    , m_networkLoadChecker { NetworkLoadChecker::create(this, &connection.schemeRegistry(), FetchOptions { m_parameters.options },
+        sessionID(), webPageProxyID(), HTTPHeaderMap { m_parameters.originalRequestHeaders }, URL { m_parameters.request.url() },
+        URL { m_parameters.documentURL }, m_parameters.sourceOrigin.copyRef(), m_parameters.topOrigin.copyRef(), m_parameters.parentOrigin(),
+        m_parameters.preflightPolicy, originalRequest().httpReferrer(), m_parameters.allowPrivacyProxy, m_parameters.advancedPrivacyProtections,
+        connection.captureExtraNetworkLoadMetricsEnabled(), isMainFrameLoad() ? NetworkLoadChecker::LoadType::MainFrame : NetworkLoadChecker::LoadType::Other) }
     , m_shouldCaptureExtraNetworkLoadMetrics(m_connection->captureExtraNetworkLoadMetricsEnabled())
     , m_resourceLoadID { NetworkResourceLoadIdentifier::generate() }
 {
@@ -192,13 +197,6 @@ NetworkResourceLoader::NetworkResourceLoader(NetworkResourceLoadParameters&& par
 
     if (CheckedPtr session = NetworkProcess::singleton().networkSession(sessionID()))
         m_cache = session->cache();
-
-    NetworkLoadChecker::LoadType requestLoadType = isMainFrameLoad() ? NetworkLoadChecker::LoadType::MainFrame : NetworkLoadChecker::LoadType::Other;
-    lazyInitialize(m_networkLoadChecker, NetworkLoadChecker::create(this,  &connection.schemeRegistry(), FetchOptions { m_parameters.options },
-        sessionID(), webPageProxyID(), HTTPHeaderMap { m_parameters.originalRequestHeaders }, URL { m_parameters.request.url() },
-        URL { m_parameters.documentURL }, m_parameters.sourceOrigin.copyRef(), m_parameters.topOrigin.copyRef(), m_parameters.parentOrigin(),
-        m_parameters.preflightPolicy, originalRequest().httpReferrer(), m_parameters.allowPrivacyProxy, m_parameters.advancedPrivacyProtections,
-        shouldCaptureExtraNetworkLoadMetrics(), requestLoadType));
 
     if (m_parameters.cspResponseHeaders)
         m_networkLoadChecker->setCSPResponseHeaders(ContentSecurityPolicyResponseHeaders { m_parameters.cspResponseHeaders.value() });
@@ -251,7 +249,7 @@ bool NetworkResourceLoader::canUseCache(const ResourceRequest& request) const
 
 bool NetworkResourceLoader::isAllowedToAskUserForCredentials() const
 {
-    return m_isAllowedToAskUserForCredentials && (!m_networkLoadChecker || m_networkLoadChecker->crossOriginEmbedderPolicyAllowsCredentials());
+    return m_isAllowedToAskUserForCredentials && m_networkLoadChecker->crossOriginEmbedderPolicyAllowsCredentials();
 }
 
 bool NetworkResourceLoader::canUseCachedRedirect(const ResourceRequest& request) const
@@ -280,50 +278,40 @@ void NetworkResourceLoader::start()
 void NetworkResourceLoader::startRequest(const ResourceRequest& newRequest)
 {
     ASSERT(RunLoop::isMain());
-    LOADER_RELEASE_LOG("startRequest: hasNetworkLoadChecker=%d", !!m_networkLoadChecker);
+    LOADER_RELEASE_LOG("startRequest");
 
     m_networkActivityTracker = protect(connectionToWebProcess())->startTrackingResourceLoad(pageID(), coreIdentifier(), isMainFrameLoad());
 
     ASSERT(!m_wasStarted);
     m_wasStarted = true;
 
-    if (m_networkLoadChecker) {
-        m_networkLoadChecker->check(ResourceRequest { newRequest }, this, [weakThis = WeakPtr { *this }] (auto&& result) {
-            RefPtr protectedThis = weakThis.get();
-            if (!protectedThis)
-                return;
+    m_networkLoadChecker->check(ResourceRequest { newRequest }, this, [weakThis = WeakPtr { *this }](auto&& result) {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis)
+            return;
 
-            WTF::switchOn(result,
-                [protectedThis] (ResourceError& error) {
-                    LOADER_RELEASE_LOG_WITH_THIS(protectedThis, "start: NetworkLoadChecker::check returned an error (error.domain=%" PUBLIC_LOG_STRING ", error.code=%d, isCancellation=%d)", error.domain().utf8(), error.errorCode(), error.isCancellation());
-                    if (!error.isCancellation())
-                        protectedThis->didFailLoading(error);
-                },
-                [protectedThis] (NetworkLoadChecker::RedirectionTriplet& triplet) {
-                    LOADER_RELEASE_LOG_WITH_THIS(protectedThis, "start: NetworkLoadChecker::check returned a synthetic redirect");
-                    protectedThis->m_isWaitingContinueWillSendRequestForCachedRedirect = true;
-                    protectedThis->willSendRedirectedRequest(WTF::move(triplet.request), WTF::move(triplet.redirectRequest), WTF::move(triplet.redirectResponse), [](auto) { });
-                },
-                [protectedThis] (ResourceRequest& request) {
-                    LOADER_RELEASE_LOG_WITH_THIS(protectedThis, "start: NetworkLoadChecker::check is done");
-                    if (protectedThis->canUseCache(request)) {
-                        protectedThis->retrieveCacheEntry(request);
-                        return;
-                    }
-
-                    protectedThis->startNetworkLoad(WTF::move(request), FirstLoad::Yes);
+        WTF::switchOn(result,
+            [protectedThis](ResourceError& error) {
+                LOADER_RELEASE_LOG_WITH_THIS(protectedThis, "start: NetworkLoadChecker::check returned an error (error.domain=%" PUBLIC_LOG_STRING ", error.code=%d, isCancellation=%d)", makeUTF8CString(error.domain()), error.errorCode(), error.isCancellation());
+                if (!error.isCancellation())
+                    protectedThis->didFailLoading(error);
+            },
+            [protectedThis](NetworkLoadChecker::RedirectionTriplet& triplet) {
+                LOADER_RELEASE_LOG_WITH_THIS(protectedThis, "start: NetworkLoadChecker::check returned a synthetic redirect");
+                protectedThis->m_isWaitingContinueWillSendRequestForCachedRedirect = true;
+                protectedThis->willSendRedirectedRequest(WTF::move(triplet.request), WTF::move(triplet.redirectRequest), WTF::move(triplet.redirectResponse), [](auto) { });
+            },
+            [protectedThis](ResourceRequest& request) {
+                LOADER_RELEASE_LOG_WITH_THIS(protectedThis, "start: NetworkLoadChecker::check is done");
+                if (protectedThis->canUseCache(request)) {
+                    protectedThis->retrieveCacheEntry(request);
+                    return;
                 }
-            );
-        });
-        return;
-    }
-    // FIXME: Remove that code path once m_networkLoadChecker is used for all network loads.
-    if (canUseCache(newRequest)) {
-        retrieveCacheEntry(originalRequest());
-        return;
-    }
 
-    startNetworkLoad(ResourceRequest { newRequest }, FirstLoad::Yes);
+                protectedThis->startNetworkLoad(WTF::move(request), FirstLoad::Yes);
+            }
+        );
+    });
 }
 
 #if ENABLE(CONTENT_FILTERING)
@@ -422,7 +410,7 @@ void NetworkResourceLoader::retrieveCacheEntryInternal(std::unique_ptr<NetworkCa
     }
     if (entry->needsValidation() || request.cachePolicy() == WebCore::ResourceRequestCachePolicy::RefreshAnyCacheData) {
         LOADER_RELEASE_LOG("retrieveCacheEntryInternal: Cached entry needs revalidation");
-        validateCacheEntry(WTF::move(entry));
+        validateCacheEntry(WTF::move(request), WTF::move(entry));
         return;
     }
     LOADER_RELEASE_LOG("retrieveCacheEntryInternal: Cached entry is directly usable");
@@ -446,7 +434,7 @@ bool NetworkResourceLoader::shouldSendResourceLoadMessages() const
 bool NetworkResourceLoader::isLocalFileLoadAllowed(const URL& url)
 {
     bool pathIsAllowed = !pathIsBlockedForSandboxExtensions(url.fileSystemPath());
-    LOADER_RELEASE_LOG("isLocalFileLoadAllowed: allowed = %d, path = %{public}s", pathIsAllowed, url.fileSystemPath().utf8());
+    LOADER_RELEASE_LOG("isLocalFileLoadAllowed: allowed = %d, path = %{public}s", pathIsAllowed, makeUTF8CString(url.fileSystemPath()));
     return pathIsAllowed;
 }
 #endif // ENABLE(BLOCKING_OF_LOCAL_FILE_LOADS_WITHOUT_SANDBOX_EXTENSION)
@@ -479,14 +467,11 @@ void NetworkResourceLoader::startNetworkLoad(ResourceRequest&& request, FirstLoa
 
     NetworkLoadParameters parameters = m_parameters.networkLoadParameters();
     parameters.networkActivityTracker = m_networkActivityTracker;
-    if (parameters.storedCredentialsPolicy == WebCore::StoredCredentialsPolicy::Use && m_networkLoadChecker)
-        parameters.storedCredentialsPolicy = m_networkLoadChecker->storedCredentialsPolicy();
     // NetworkLoadChecker::check() normally turns cookies off, but it doesn't run when
     // serviceWorkerDidNotHandle() restarts a load because its service worker didn't respond.
     // FIXME: Restart those loads through NetworkLoadChecker::check() instead, so that their
     // credentials are handled as for any other load.
-    if (m_networkLoadChecker && !m_networkLoadChecker->crossOriginEmbedderPolicyAllowsCredentials())
-        request.setAllowCookies(false);
+    m_networkLoadChecker->applyCredentialsPolicy(request, parameters.storedCredentialsPolicy);
 
     parameters.siteIsolationEnabled = connectionToWebProcess().sharedPreferencesForWebProcess()->siteIsolationEnabled;
 
@@ -516,7 +501,7 @@ void NetworkResourceLoader::startNetworkLoad(ResourceRequest&& request, FirstLoa
     m_canUseCompressionDictionary = shouldFetchWithCompressionDictionary(request);
     if (m_canUseCompressionDictionary) {
         auto destination = m_parameters.options.destination;
-        parameters.compressionDictionary = CompressionDictionaryParameters { destination, { } };
+        parameters.compressionDictionary = CompressionDictionaryParameters { destination, { }, m_parameters.options.mode == FetchOptions::Mode::NoCors };
 
         // https://fetch.spec.whatwg.org/#http-network-compression-dictionary-fetch
         // To be added with https://github.com/whatwg/fetch/pull/1854
@@ -542,7 +527,7 @@ bool NetworkResourceLoader::shouldFetchWithCompressionDictionary(const ResourceR
     // 3. If request's mode is "no-cors", then return the result of running fallback.
     // Same-origin is allowed through: what this step guards against is an opaque response, and the
     // WPT tests require a no-cors subresource of its own origin to be served a dictionary.
-    if (m_parameters.options.mode == FetchOptions::Mode::NoCors && !(m_networkLoadChecker && m_networkLoadChecker->isSameOriginRequest()))
+    if (m_parameters.options.mode == FetchOptions::Mode::NoCors && !m_networkLoadChecker->isSameOriginRequest())
         return false;
 
     // 4. If the user agent is configured to block cookies for request, then return the result of
@@ -594,7 +579,7 @@ void NetworkResourceLoader::continueStartNetworkLoad(ResourceRequest&& request, 
         networkLoad->startWithScheduling();
 
     if (weakThis && networkLoad)
-        LOADER_RELEASE_LOG("startNetworkLoad: Going to the network (description=%" PUBLIC_LOG_STRING ")", networkLoad->description().utf8());
+        LOADER_RELEASE_LOG("startNetworkLoad: Going to the network (description=%" PUBLIC_LOG_STRING ")", makeUTF8CString(networkLoad->description()));
 }
 
 ResourceLoadInfo NetworkResourceLoader::resourceLoadInfo()
@@ -703,7 +688,7 @@ ResourceLoadInfo NetworkResourceLoader::resourceLoadInfo()
 
 void NetworkResourceLoader::cleanup(LoadResult result)
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     LOADER_RELEASE_LOG("cleanup: (result=%u)", static_cast<unsigned>(result));
 
     m_isDone = true;
@@ -867,12 +852,12 @@ bool NetworkResourceLoader::shouldInterruptLoadForXFrameOptions(const String& xF
     }
     case XFrameOptionsDisposition::Conflict: {
         auto errorMessage = makeString("Multiple 'X-Frame-Options' headers with conflicting values ('"_s, xFrameOptions, "') encountered when loading '"_s, url.stringCenterEllipsizedToLength(), "'. Falling back to 'DENY'."_s);
-        send(Messages::WebPage::AddConsoleMessage { frameID(),  MessageSource::JS, MessageLevel::Error, errorMessage, coreIdentifier() }, pageID());
+        send(Messages::WebPage::AddConsoleMessage { frameID(), MessageSource::Security, MessageLevel::Error, errorMessage, coreIdentifier() }, pageID());
         return true;
     }
     case XFrameOptionsDisposition::Invalid: {
         auto errorMessage = makeString("Invalid 'X-Frame-Options' header encountered when loading '"_s, url.stringCenterEllipsizedToLength(), "': '"_s, xFrameOptions, "' is not a recognized directive. The header will be ignored."_s);
-        send(Messages::WebPage::AddConsoleMessage { frameID(),  MessageSource::JS, MessageLevel::Error, errorMessage, coreIdentifier() }, pageID());
+        send(Messages::WebPage::AddConsoleMessage { frameID(), MessageSource::Security, MessageLevel::Error, errorMessage, coreIdentifier() }, pageID());
         return false;
     }
     }
@@ -1418,7 +1403,7 @@ void NetworkResourceLoader::didReceiveResponse(ResourceResponse&& receivedRespon
     };
 #endif
 
-    LOADER_RELEASE_LOG("didReceiveResponse: (httpStatusCode=%d, MIMEType=%" PUBLIC_LOG_STRING ", expectedContentLength=%lld, hasCachedEntryForValidation=%d, hasNetworkLoadChecker=%d)", receivedResponse.httpStatusCode(), receivedResponse.mimeType().utf8(), receivedResponse.expectedContentLength(), !!m_cacheEntryForValidation, !!m_networkLoadChecker);
+    LOADER_RELEASE_LOG("didReceiveResponse: (httpStatusCode=%d, MIMEType=%" PUBLIC_LOG_STRING ", expectedContentLength=%lld, hasCachedEntryForValidation=%d)", receivedResponse.httpStatusCode(), makeUTF8CString(receivedResponse.mimeType()), receivedResponse.expectedContentLength(), !!m_cacheEntryForValidation);
 
 #if ENABLE(CONTENT_FILTERING)
     if (m_contentFilter && !protect(m_contentFilter)->continueAfterResponseReceived(receivedResponse))
@@ -1435,7 +1420,7 @@ void NetworkResourceLoader::didReceiveResponse(ResourceResponse&& receivedRespon
 
     Ref connection = m_connection;
 
-    if (shouldCaptureExtraNetworkLoadMetrics() && m_networkLoadChecker) {
+    if (shouldCaptureExtraNetworkLoadMetrics()) {
         auto information = m_networkLoadChecker->takeNetworkLoadInformation();
         information.response = m_response;
         connection->addNetworkLoadInformation(coreIdentifier(), WTF::move(information));
@@ -1478,15 +1463,15 @@ void NetworkResourceLoader::didReceiveResponse(ResourceResponse&& receivedRespon
 
     if (m_cacheEntryForValidation) {
         bool validationSucceeded = m_response.httpStatusCode() == httpStatus304NotModified;
-        LOADER_RELEASE_LOG("didReceiveResponse: Received revalidation response (validationSucceeded=%d, wasOriginalRequestConditional=%d)", validationSucceeded, originalRequest().isConditional());
+        LOADER_RELEASE_LOG("didReceiveResponse: Received revalidation response (validationSucceeded=%d, wasCachedEntryRequestConditional=%d)", validationSucceeded, m_requestForCacheEntryValidation.isConditional());
         if (validationSucceeded) {
-            m_cacheEntryForValidation = protect(m_cache)->update(originalRequest(), *m_cacheEntryForValidation, m_response, m_privateRelayed);
+            m_cacheEntryForValidation = protect(m_cache)->update(m_requestForCacheEntryValidation, *m_cacheEntryForValidation, m_response, m_privateRelayed);
             if (protect(connectionToWebProcess())->compressionDictionaryEnabled()) {
                 processUseAsDictionaryHeader(m_cacheEntryForValidation->response());
                 storeCompressionDictionaryIfNeeded(m_cacheEntryForValidation->response(), m_cacheEntryForValidation->buffer());
             }
             // If the request was conditional then this revalidation was not triggered by the network cache and we pass the 304 response to WebCore.
-            if (originalRequest().isConditional()) {
+            if (m_requestForCacheEntryValidation.isConditional()) {
                 // Add CORP header to the 304 response if previously set to avoid being blocked by load checker due to COEP.
                 auto crossOriginResourcePolicy = m_cacheEntryForValidation->response().httpHeaderField(HTTPHeaderName::CrossOriginResourcePolicy);
                 if (!crossOriginResourcePolicy.isEmpty())
@@ -1495,26 +1480,27 @@ void NetworkResourceLoader::didReceiveResponse(ResourceResponse&& receivedRespon
                 if (!crossOriginEmbedderPolicy.isEmpty())
                     m_response.setHTTPHeaderField(HTTPHeaderName::CrossOriginEmbedderPolicy, crossOriginEmbedderPolicy);
                 m_cacheEntryForValidation = nullptr;
+                m_requestForCacheEntryValidation = { };
             }
-        } else
+        } else {
             m_cacheEntryForValidation = nullptr;
+            m_requestForCacheEntryValidation = { };
+        }
     }
     if (m_cacheEntryForValidation)
         return completionHandler(PolicyAction::Use);
 
-    if (m_networkLoadChecker) {
-        auto error = m_networkLoadChecker->validateResponse(m_networkLoad ? m_networkLoad->currentRequest() : originalRequest(), m_response);
-        if (!error.isNull()) {
-            LOADER_RELEASE_LOG_ERROR("didReceiveResponse: NetworkLoadChecker::validateResponse returned an error (error.domain=%" PUBLIC_LOG_STRING ", error.code=%d)", error.domain().utf8(), error.errorCode());
-            RunLoop::mainSingleton().dispatch([protectedThis = Ref { *this }, error = WTF::move(error)] {
-                if (protectedThis->m_networkLoad)
-                    protectedThis->didFailLoading(error);
-            });
-            return completionHandler(PolicyAction::Ignore);
-        }
-        if (RefPtr networkLoad = m_networkLoad; networkLoad && m_networkLoadChecker->timingAllowFailedFlag())
-            networkLoad->setTimingAllowFailedFlag();
+    auto error = m_networkLoadChecker->validateResponse(m_networkLoad ? m_networkLoad->currentRequest() : originalRequest(), m_response);
+    if (!error.isNull()) {
+        LOADER_RELEASE_LOG_ERROR("didReceiveResponse: NetworkLoadChecker::validateResponse returned an error (error.domain=%" PUBLIC_LOG_STRING ", error.code=%d)", makeUTF8CString(error.domain()), error.errorCode());
+        RunLoop::mainSingleton().dispatch([protectedThis = Ref { *this }, error = WTF::move(error)] {
+            if (protectedThis->m_networkLoad)
+                protectedThis->didFailLoading(error);
+        });
+        return completionHandler(PolicyAction::Ignore);
     }
+    if (RefPtr networkLoad = m_networkLoad; networkLoad && m_networkLoadChecker->timingAllowFailedFlag())
+        networkLoad->setTimingAllowFailedFlag();
 
     initializeReportingEndpoints(m_response);
 
@@ -1765,7 +1751,7 @@ void NetworkResourceLoader::sendDidReceiveResponseWithPotentialProcessSwap(const
 
     // Propagating the original start time to a destination that fails the TAO check would leak cross-origin redirect timing.
     // https://fetch.spec.whatwg.org/#navigation-tao-check
-    auto originalNavigationStartTime = (m_networkLoadChecker && m_networkLoadChecker->navigationTAOCheckPassed()) ? m_parameters.originalNavigationStartTime : MonotonicTime { };
+    auto originalNavigationStartTime = m_networkLoadChecker->navigationTAOCheckPassed() ? m_parameters.originalNavigationStartTime : MonotonicTime { };
 
     NavigationResponseForProcessSwap responseForProcessSwap { response.url(), parseDocumentIsolationPolicy(response).value };
     protect(NetworkProcess::singleton().parentProcessConnection())->sendWithAsyncReply(Messages::NetworkProcessProxy::ConsiderProcessSwapForNavigationResponse(webPageProxyID(), *m_parameters.navigationID, browsingContextGroupSwitchDecision, reason, responseForProcessSwap, connection->webProcessIdentifier(), existingNetworkResourceLoadIdentifierToResume, originalNavigationStartTime), WTF::move(swapResultHandler));
@@ -1823,13 +1809,13 @@ void NetworkResourceLoader::didFinishLoading(const NetworkLoadMetrics& originalN
     // https://fetch.spec.whatwg.org/#navigation-tao-check
     std::optional<NetworkLoadMetrics> navigationMetrics;
     if (parameters().options.mode == FetchOptions::Mode::Navigate && originalNetworkLoadMetrics.hasCrossOriginRedirect
-        && !(m_networkLoadChecker && m_networkLoadChecker->navigationTAOCheckPassed())) {
+        && !m_networkLoadChecker->navigationTAOCheckPassed()) {
         navigationMetrics = originalNetworkLoadMetrics;
         navigationMetrics->redirectCount = 0;
     }
     const NetworkLoadMetrics& networkLoadMetrics = navigationMetrics ? *navigationMetrics : originalNetworkLoadMetrics;
 
-    ASSERT(!m_networkLoadChecker || networkLoadMetrics.failsTAOCheck == m_networkLoadChecker->timingAllowFailedFlag());
+    ASSERT(networkLoadMetrics.failsTAOCheck == m_networkLoadChecker->timingAllowFailedFlag());
 
     LOADER_RELEASE_LOG("didFinishLoading: (numBytesReceived=%zd, hasCacheEntryForValidation=%d)", m_numBytesReceived, !!m_cacheEntryForValidation);
 
@@ -1858,6 +1844,7 @@ void NetworkResourceLoader::didFinishLoading(const NetworkLoadMetrics& originalN
         ASSERT(m_response.httpStatusCode() == httpStatus304NotModified);
         LOG(NetworkCache, "(NetworkProcess) revalidated");
         didRetrieveCacheEntry(WTF::move(m_cacheEntryForValidation));
+        m_requestForCacheEntryValidation = { };
         return;
     }
 
@@ -1922,6 +1909,7 @@ void NetworkResourceLoader::didFailLoading(const ResourceError& error)
     ASSERT(!error.isNull());
 
     m_cacheEntryForValidation = nullptr;
+    m_requestForCacheEntryValidation = { };
 
     if (isSynchronous()) {
         m_synchronousLoadData->error = error;
@@ -2062,60 +2050,56 @@ void NetworkResourceLoader::continueWillSendRedirectedRequestAfterLocalNetworkAc
         redirectRequest.resetTimeoutInterval();
     }
 
-    if (m_networkLoadChecker) {
-        if (privateClickMeasurementAttributionTriggerData)
-            m_networkLoadChecker->enableContentExtensionsCheck();
-        m_networkLoadChecker->storeRedirectionIfNeeded(request, redirectResponse);
+    if (privateClickMeasurementAttributionTriggerData)
+        m_networkLoadChecker->enableContentExtensionsCheck();
+    m_networkLoadChecker->storeRedirectionIfNeeded(request, redirectResponse);
 
-        LOADER_RELEASE_LOG("willSendRedirectedRequest: Checking redirect using NetworkLoadChecker");
-        auto continueAfterRedirectionCheck = [
-            this,
-            protectedThis = Ref { *this },
-            storedCredentialsPolicy = m_networkLoadChecker->storedCredentialsPolicy(),
-            privateClickMeasurementAttributionTriggerData = WTF::move(privateClickMeasurementAttributionTriggerData),
-            completionHandler = WTF::move(completionHandler)
-        ] (auto&& result) mutable {
-            if (!result.has_value()) {
-                if (result.error().isCancellation()) {
-                    LOADER_RELEASE_LOG("willSendRedirectedRequest: NetworkLoadChecker::checkRedirection returned with a cancellation");
-                    return completionHandler({ });
-                }
-
-                LOADER_RELEASE_LOG_ERROR("willSendRedirectedRequest: NetworkLoadChecker::checkRedirection returned an error");
-                this->didFailLoading(result.error());
+    LOADER_RELEASE_LOG("willSendRedirectedRequest: Checking redirect using NetworkLoadChecker");
+    auto continueAfterRedirectionCheck = [
+        this,
+        protectedThis = Ref { *this },
+        storedCredentialsPolicy = m_networkLoadChecker->storedCredentialsPolicy(),
+        privateClickMeasurementAttributionTriggerData = WTF::move(privateClickMeasurementAttributionTriggerData),
+        completionHandler = WTF::move(completionHandler)
+    ] (auto&& result) mutable {
+        if (!result.has_value()) {
+            if (result.error().isCancellation()) {
+                LOADER_RELEASE_LOG("willSendRedirectedRequest: NetworkLoadChecker::checkRedirection returned with a cancellation");
                 return completionHandler({ });
             }
 
-            if (RefPtr networkLoad = m_networkLoad; networkLoad && m_networkLoadChecker && m_networkLoadChecker->timingAllowFailedFlag())
-                networkLoad->setTimingAllowFailedFlag();
+            LOADER_RELEASE_LOG_ERROR("willSendRedirectedRequest: NetworkLoadChecker::checkRedirection returned an error");
+            this->didFailLoading(result.error());
+            return completionHandler({ });
+        }
 
-            LOADER_RELEASE_LOG("willSendRedirectedRequest: NetworkLoadChecker::checkRedirection is done");
-            if (m_parameters.options.redirect == FetchOptions::Redirect::Manual) {
-                this->didFinishWithRedirectResponse(WTF::move(result->request), WTF::move(result->redirectRequest), WTF::move(result->redirectResponse));
-                return completionHandler({ });
-            }
+        if (RefPtr networkLoad = m_networkLoad; networkLoad && m_networkLoadChecker->timingAllowFailedFlag())
+            networkLoad->setTimingAllowFailedFlag();
 
-            if (this->isSynchronous()) {
-                if (storedCredentialsPolicy != m_networkLoadChecker->storedCredentialsPolicy()) {
-                    // We need to restart the load to update the session according the new credential policy.
-                    LOADER_RELEASE_LOG("willSendRedirectedRequest: Restarting network load due to credential policy change for synchronous load");
-                    this->restartNetworkLoad(WTF::move(result->redirectRequest), WTF::move(completionHandler));
-                    return;
-                }
+        LOADER_RELEASE_LOG("willSendRedirectedRequest: NetworkLoadChecker::checkRedirection is done");
+        if (m_parameters.options.redirect == FetchOptions::Redirect::Manual) {
+            this->didFinishWithRedirectResponse(WTF::move(result->request), WTF::move(result->redirectRequest), WTF::move(result->redirectResponse));
+            return completionHandler({ });
+        }
 
-                // We do not support prompting for credentials for synchronous loads. If we ever change this policy then
-                // we need to take care to prompt if and only if request and redirectRequest are not mixed content.
-                this->continueWillSendRequest(WTF::move(result->redirectRequest), false, WTF::move(completionHandler));
+        if (this->isSynchronous()) {
+            if (storedCredentialsPolicy != m_networkLoadChecker->storedCredentialsPolicy()) {
+                // We need to restart the load to update the session according the new credential policy.
+                LOADER_RELEASE_LOG("willSendRedirectedRequest: Restarting network load due to credential policy change for synchronous load");
+                this->restartNetworkLoad(WTF::move(result->redirectRequest), WTF::move(completionHandler));
                 return;
             }
 
-            m_shouldRestartLoad = storedCredentialsPolicy != m_networkLoadChecker->storedCredentialsPolicy();
-            this->continueWillSendRedirectedRequest(WTF::move(result->request), WTF::move(result->redirectRequest), WTF::move(result->redirectResponse), WTF::move(privateClickMeasurementAttributionTriggerData), WTF::move(completionHandler));
-        };
-        m_networkLoadChecker->checkRedirection(WTF::move(request), WTF::move(redirectRequest), WTF::move(redirectResponse), this, WTF::move(continueAfterRedirectionCheck));
-        return;
-    }
-    continueWillSendRedirectedRequest(WTF::move(request), WTF::move(redirectRequest), WTF::move(redirectResponse), WTF::move(privateClickMeasurementAttributionTriggerData), WTF::move(completionHandler));
+            // We do not support prompting for credentials for synchronous loads. If we ever change this policy then
+            // we need to take care to prompt if and only if request and redirectRequest are not mixed content.
+            this->continueWillSendRequest(WTF::move(result->redirectRequest), false, WTF::move(completionHandler));
+            return;
+        }
+
+        m_shouldRestartLoad = storedCredentialsPolicy != m_networkLoadChecker->storedCredentialsPolicy();
+        this->continueWillSendRedirectedRequest(WTF::move(result->request), WTF::move(result->redirectRequest), WTF::move(result->redirectResponse), WTF::move(privateClickMeasurementAttributionTriggerData), WTF::move(completionHandler));
+    };
+    m_networkLoadChecker->checkRedirection(WTF::move(request), WTF::move(redirectRequest), WTF::move(redirectResponse), this, WTF::move(continueAfterRedirectionCheck));
 }
 
 void NetworkResourceLoader::continueWillSendRedirectedRequest(ResourceRequest&& request, ResourceRequest&& redirectRequest, ResourceResponse&& redirectResponse, std::optional<WebCore::PCM::AttributionTriggerData>&& privateClickMeasurementAttributionTriggerData, CompletionHandler<void(WebCore::ResourceRequest&&)>&& completionHandler)
@@ -2212,6 +2196,8 @@ void NetworkResourceLoader::restartNetworkLoad(WebCore::ResourceRequest&& newReq
 {
     LOADER_RELEASE_LOG("restartNetworkLoad: (hasNetworkLoad=%d)", !!m_networkLoad);
 
+    m_isWaitingContinueWillSendRequestForCachedRedirect = false;
+
     if (RefPtr networkLoad = m_networkLoad) {
         LOADER_RELEASE_LOG("restartNetworkLoad: Cancelling existing network load so we can restart the load.");
         networkLoad->cancel();
@@ -2299,13 +2285,11 @@ void NetworkResourceLoader::continueWillSendRequest(ResourceRequest&& newRequest
         return;
     }
 
-    if (m_networkLoadChecker) {
-        // FIXME: We should be doing this check when receiving the redirection and not allow about protocol as per fetch spec.
-        if (!newRequest.url().protocolIsInHTTPFamily() && !newRequest.url().protocolIsAbout() && m_redirectCount) {
-            LOADER_RELEASE_LOG_ERROR("continueWillSendRequest: Failing load because it redirected to a scheme that is not HTTP(S)");
-            didFailLoading(ResourceError { String { }, 0, newRequest.url(), "Redirection to URL with a scheme that is not HTTP(S)"_s, ResourceError::Type::AccessControl });
-            return completionHandler({ });
-        }
+    // FIXME: We should be doing this check when receiving the redirection and not allow about protocol as per fetch spec.
+    if (!newRequest.url().protocolIsInHTTPFamily() && !newRequest.url().protocolIsAbout() && m_redirectCount) {
+        LOADER_RELEASE_LOG_ERROR("continueWillSendRequest: Failing load because it redirected to a scheme that is not HTTP(S)");
+        didFailLoading(ResourceError { String { }, 0, newRequest.url(), "Redirection to URL with a scheme that is not HTTP(S)"_s, ResourceError::Type::AccessControl });
+        return completionHandler({ });
     }
 
     m_isAllowedToAskUserForCredentials = isAllowedToAskUserForCredentials;
@@ -2618,13 +2602,11 @@ void NetworkResourceLoader::continueDidRetrieveCacheEntryAfterLocalNetworkAccess
         send(Messages::WebResourceLoader::StopLoadingAfterXFrameOptionsOrContentSecurityPolicyDenied { response });
         return;
     }
-    if (m_networkLoadChecker) {
-        auto error = m_networkLoadChecker->validateResponse(originalRequest(), response);
-        if (!error.isNull()) {
-            LOADER_RELEASE_LOG_ERROR("didRetrieveCacheEntry: Failing load due to NetworkLoadChecker::validateResponse");
-            didFailLoading(error);
-            return;
-        }
+    auto error = m_networkLoadChecker->validateResponse(originalRequest(), response);
+    if (!error.isNull()) {
+        LOADER_RELEASE_LOG_ERROR("didRetrieveCacheEntry: Failing load due to NetworkLoadChecker::validateResponse");
+        didFailLoading(error);
+        return;
     }
 
     if (auto error = doCrossOriginOpenerHandlingOfResponse(response)) {
@@ -2713,14 +2695,15 @@ void NetworkResourceLoader::sendResultForCacheEntry(std::unique_ptr<NetworkCache
     dispatchDidFinishResourceLoad();
 }
 
-void NetworkResourceLoader::validateCacheEntry(std::unique_ptr<NetworkCache::Entry> entry)
+void NetworkResourceLoader::validateCacheEntry(WebCore::ResourceRequest&& request, std::unique_ptr<NetworkCache::Entry> entry)
 {
     LOADER_RELEASE_LOG("validateCacheEntry:");
     ASSERT(!m_networkLoad);
 
     // If the request is already conditional then the revalidation was not triggered by the disk cache
     // and we should not overwrite the existing conditional headers.
-    ResourceRequest revalidationRequest = originalRequest();
+    ResourceRequest revalidationRequest = protocolHostAndPortAreEqual(originalRequest().url(), request.url()) ? originalRequest() : WTF::move(request);
+    m_requestForCacheEntryValidation = revalidationRequest;
     if (!revalidationRequest.isConditional()) {
         String eTag = entry->response().httpHeaderField(HTTPHeaderName::ETag);
         String lastModified = entry->response().httpHeaderField(HTTPHeaderName::LastModified);
@@ -2842,12 +2825,12 @@ static void logBlockedCookieInformation(NetworkConnectionToWebProcess& connectio
 
 #define LOCAL_LOG_IF_ALLOWED(fmt, ...) RELEASE_LOG_IF(connection.isAlwaysOnLoggingAllowed(), Network, "%p - %s::" fmt, loggedObject, label.characters(), ##__VA_ARGS__)
 #define LOCAL_LOG(str, ...) \
-    LOCAL_LOG_IF_ALLOWED("logCookieInformation: BLOCKED cookie access for webPageProxyID=%s, frameID=%s, resourceID=%s, firstParty=%s: " str, escapedWebPageProxyID.utf8(), escapedFrameID.utf8(), escapedIdentifier.utf8(), escapedFirstParty.utf8(), ##__VA_ARGS__)
+    LOCAL_LOG_IF_ALLOWED("logCookieInformation: BLOCKED cookie access for webPageProxyID=%s, frameID=%s, resourceID=%s, firstParty=%s: " str, makeUTF8CString(escapedWebPageProxyID), makeUTF8CString(escapedFrameID), makeUTF8CString(escapedIdentifier), makeUTF8CString(escapedFirstParty), ##__VA_ARGS__)
 
-    LOCAL_LOG("{ \"url\": \"%" PUBLIC_LOG_STRING "\",", escapedURL.utf8());
+    LOCAL_LOG("{ \"url\": \"%" PUBLIC_LOG_STRING "\",", makeUTF8CString(escapedURL));
     LOCAL_LOG("  \"partition\": \"%" PUBLIC_LOG_STRING "\",", "BLOCKED");
     LOCAL_LOG("  \"hasStorageAccess\": %" PUBLIC_LOG_STRING ",", "false");
-    LOCAL_LOG("  \"referer\": \"%" PUBLIC_LOG_STRING "\",", escapedReferrer.utf8());
+    LOCAL_LOG("  \"referer\": \"%" PUBLIC_LOG_STRING "\",", makeUTF8CString(escapedReferrer));
     LOCAL_LOG("  \"isSameSite\": \"%" PUBLIC_LOG_STRING "\",", sameSiteInfo.isSameSite ? "true" : "false");
     LOCAL_LOG("  \"isTopSite\": \"%" PUBLIC_LOG_STRING "\",", sameSiteInfo.isTopSite ? "true" : "false");
     LOCAL_LOG("  \"cookies\": []");
@@ -2874,12 +2857,12 @@ static void logCookieInformationInternal(NetworkConnectionToWebProcess& connecti
 
 #define LOCAL_LOG_IF_ALLOWED(fmt, ...) RELEASE_LOG_IF(connection.isAlwaysOnLoggingAllowed(), Network, "%p - %s::" fmt, loggedObject, label.characters(), ##__VA_ARGS__)
 #define LOCAL_LOG(str, ...) \
-    LOCAL_LOG_IF_ALLOWED("logCookieInformation: webPageProxyID=%s, frameID=%s, resourceID=%s: " str, escapedWebPageProxyID.utf8(), escapedFrameID.utf8(), escapedIdentifier.utf8(), ##__VA_ARGS__)
+    LOCAL_LOG_IF_ALLOWED("logCookieInformation: webPageProxyID=%s, frameID=%s, resourceID=%s: " str, makeUTF8CString(escapedWebPageProxyID), makeUTF8CString(escapedFrameID), makeUTF8CString(escapedIdentifier), ##__VA_ARGS__)
 
-    LOCAL_LOG("{ \"url\": \"%" PUBLIC_LOG_STRING "\",", escapedURL.utf8());
-    LOCAL_LOG("  \"partition\": \"%" PUBLIC_LOG_STRING "\",", escapedPartition.utf8());
+    LOCAL_LOG("{ \"url\": \"%" PUBLIC_LOG_STRING "\",", makeUTF8CString(escapedURL));
+    LOCAL_LOG("  \"partition\": \"%" PUBLIC_LOG_STRING "\",", makeUTF8CString(escapedPartition));
     LOCAL_LOG("  \"hasStorageAccess\": %" PUBLIC_LOG_STRING ",", hasStorageAccess ? "true" : "false");
-    LOCAL_LOG("  \"referer\": \"%" PUBLIC_LOG_STRING "\",", escapedReferrer.utf8());
+    LOCAL_LOG("  \"referer\": \"%" PUBLIC_LOG_STRING "\",", makeUTF8CString(escapedReferrer));
     LOCAL_LOG("  \"isSameSite\": \"%" PUBLIC_LOG_STRING "\",", sameSiteInfo.isSameSite ? "true" : "false");
     LOCAL_LOG("  \"isTopSite\": \"%" PUBLIC_LOG_STRING "\",", sameSiteInfo.isTopSite ? "true" : "false");
     LOCAL_LOG("  \"cookies\": [");
@@ -2899,17 +2882,17 @@ static void logCookieInformationInternal(NetworkConnectionToWebProcess& connecti
         auto escapedCommentURL = escapeForJSON(cookie.commentURL.string());
         // FIXME: Log Same-Site policy for each cookie. See <https://bugs.webkit.org/show_bug.cgi?id=184894>.
 
-        LOCAL_LOG("  { \"name\": \"%" PUBLIC_LOG_STRING "\",", escapedName.utf8());
-        LOCAL_LOG("    \"value\": \"%" PUBLIC_LOG_STRING "\",", escapedValue.utf8());
-        LOCAL_LOG("    \"domain\": \"%" PUBLIC_LOG_STRING "\",", escapedDomain.utf8());
-        LOCAL_LOG("    \"path\": \"%" PUBLIC_LOG_STRING "\",", escapedPath.utf8());
+        LOCAL_LOG("  { \"name\": \"%" PUBLIC_LOG_STRING "\",", makeUTF8CString(escapedName));
+        LOCAL_LOG("    \"value\": \"%" PUBLIC_LOG_STRING "\",", makeUTF8CString(escapedValue));
+        LOCAL_LOG("    \"domain\": \"%" PUBLIC_LOG_STRING "\",", makeUTF8CString(escapedDomain));
+        LOCAL_LOG("    \"path\": \"%" PUBLIC_LOG_STRING "\",", makeUTF8CString(escapedPath));
         LOCAL_LOG("    \"created\": %f,", cookie.created);
         LOCAL_LOG("    \"expires\": %f,", cookie.expires.value_or(0));
         LOCAL_LOG("    \"httpOnly\": %" PUBLIC_LOG_STRING ",", cookie.httpOnly ? "true" : "false");
         LOCAL_LOG("    \"secure\": %" PUBLIC_LOG_STRING ",", cookie.secure ? "true" : "false");
         LOCAL_LOG("    \"session\": %" PUBLIC_LOG_STRING ",", cookie.session ? "true" : "false");
-        LOCAL_LOG("    \"comment\": \"%" PUBLIC_LOG_STRING "\",", escapedComment.utf8());
-        LOCAL_LOG("    \"commentURL\": \"%" PUBLIC_LOG_STRING "\"", escapedCommentURL.utf8());
+        LOCAL_LOG("    \"comment\": \"%" PUBLIC_LOG_STRING "\",", makeUTF8CString(escapedComment));
+        LOCAL_LOG("    \"commentURL\": \"%" PUBLIC_LOG_STRING "\"", makeUTF8CString(escapedCommentURL));
         LOCAL_LOG("  }%" PUBLIC_LOG_STRING, trailingComma.characters());
     }
     LOCAL_LOG("]}");

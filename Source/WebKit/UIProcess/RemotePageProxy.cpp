@@ -241,6 +241,10 @@ void RemotePageProxy::injectPageIntoNewProcess()
 
     page->sendPageLevelStorageAccessToProcess(m_process, m_webPageID);
 
+#if ENABLE(WRITING_TOOLS)
+    page->sendWritingToolsAvailabilityToProcess(m_process, m_webPageID);
+#endif
+
     // frameTreeCreationParameters above contains the main frame's current frameViewportInfo.
     m_lastSentMainFrameViewportInfo = protect(page->mainFrame())->frameViewportInfo();
 
@@ -336,7 +340,7 @@ WebPageProxy* RemotePageProxy::page() const
     return m_page.get();
 }
 
-WebProcessActivityState& RemotePageProxy::processActivityState()
+WebProcessActivityState& RemotePageProxy::processActivityState() LIFETIME_BOUND
 {
     return m_processActivityState;
 }

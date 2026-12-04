@@ -46,8 +46,7 @@
 #include "StylePrimitiveNumericTypes+Conversions.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Font Metric Zoom
 
@@ -226,7 +225,7 @@ static double resolveViewportUnit(const auto& adaptor)
 {
     adaptor.setUsesViewportUnits();
 
-    auto* renderView = adaptor.renderViewForViewportUnits();
+    CheckedPtr renderView = adaptor.renderViewForViewportUnits();
     if (!renderView) {
         if constexpr (axis == ViewportDimension::Max || axis == ViewportDimension::Min)
             return 1;
@@ -255,7 +254,7 @@ static std::optional<double> resolveContainerUnit(CQ::Axis physicalAxis, const a
 
     // "The query container for each axis is the nearest ancestor container that accepts container size queries on that axis."
     while ((element = ContainerQueryEvaluator::selectContainer(CQ::ContainerRequirements { physicalAxis }, nullString(), *element, mode))) {
-        auto* containerRenderer = dynamicDowncast<RenderBox>(element->renderer());
+        CheckedPtr<const RenderBox> containerRenderer = dynamicDowncast<RenderBox>(element->renderer());
         if (containerRenderer && containerRenderer->hasEligibleContainmentForSizeQuery()) {
             auto size = ContainerQueryEvaluator::queryContainerSize(*containerRenderer);
             auto widthOrHeight = physicalAxis == CQ::Axis::Width ? size.width() : size.height();
@@ -363,12 +362,12 @@ struct CSSToLengthConversionDataAdaptor {
         return frame ? frame->textZoomFactor() : 1.0f;
     }
 
-    float textSizeAdjustMultiplier(const ComputedStyle& style) const
+    float textSizeAdjustMultiplier(TextSizeAdjust textSizeAdjust) const
     {
         RefPtr document = this->document();
         if (!document)
             return 1.0f;
-        return style.textSizeAdjust().usedFontSizeMultiplier(*document).value_or(1.0f);
+        return textSizeAdjust.usedFontSizeMultiplier(*document).value_or(1.0f);
     }
 
     // Text autosizing adjusts the used font size only. Font properties compute against the unadjusted size
@@ -377,7 +376,7 @@ struct CSSToLengthConversionDataAdaptor {
     {
         if (computingFontProperty())
             return 1.0f;
-        return textSizeAdjustMultiplier(conversionData.style());
+        return textSizeAdjustMultiplier(conversionData.style().textSizeAdjust());
     }
 
     float textSizeAdjustMultiplierForRootFontUnits() const
@@ -385,7 +384,7 @@ struct CSSToLengthConversionDataAdaptor {
         if (computingFontProperty())
             return 1.0f;
         if (CheckedPtr rootStyle = conversionData.rootStyle())
-            return textSizeAdjustMultiplier(*rootStyle);
+            return textSizeAdjustMultiplier(rootStyle->textSizeAdjust());
 
         // FIXME: This should fallback to the initial style, not the element style. To fix this, we will need to make the initial style (Document::initialStyle()) available to CSSToLengthConversionData.
         return textSizeAdjustMultiplierForFontUnits();
@@ -451,10 +450,13 @@ struct CSSToLengthConversionDataAdaptor {
 };
 
 struct DirectDataAdaptor {
+    // Stack-only: holds a reference to FontCascades that must outlive it.
+    WTF_FORBID_HEAP_ALLOCATION;
+public:
     CSSPropertyID propertyToCompute;
     const FontCascade& fontCascadeForUnit;
     const FontCascade& rootFontCascadeForUnit;
-    const RenderView* renderViewForUnit;
+    const CheckedPtr<const RenderView> renderViewForUnit;
 
     NODELETE void setUsesViewportUnits() const
     {
@@ -517,7 +519,7 @@ struct DirectDataAdaptor {
 
     NODELETE const RenderView* renderViewForViewportUnits() const
     {
-        return renderViewForUnit;
+        return renderViewForUnit.get();
     }
 
     NODELETE const ComputedStyle* styleForContainerUnits() const
@@ -572,7 +574,7 @@ static double resolveLengthWithoutTextZoom(double value, CSS::LengthUnit lengthU
         return value * resolveIc(adaptor.fontCascadeForFontUnits());
 
     case Lh:
-        return value * resolveLh(adaptor.styleForLineHeightUnits(), adaptor.fontCascadeForFontUnits(), adaptor);
+        return value * resolveLh(protect(adaptor.styleForLineHeightUnits()), adaptor.fontCascadeForFontUnits(), adaptor);
 
     // MARK: "root font dependent" resolution
 
@@ -588,7 +590,7 @@ static double resolveLengthWithoutTextZoom(double value, CSS::LengthUnit lengthU
         return value * resolveIc(adaptor.fontCascadeForRootFontUnits());
 
     case Rlh:
-        return value * resolveLh(adaptor.styleForRootLineHeightUnits(), adaptor.fontCascadeForRootFontUnits(), adaptor);
+        return value * resolveLh(protect(adaptor.styleForRootLineHeightUnits()), adaptor.fontCascadeForRootFontUnits(), adaptor);
 
     // MARK: "viewport-percentage" resolution
 
@@ -848,5 +850,4 @@ double emToPxDoubleZoomed(double value, const ComputedStyle& style)
     return value * style.fontCascade().fontDescription().usedSize();
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

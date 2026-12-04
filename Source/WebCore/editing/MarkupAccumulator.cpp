@@ -59,6 +59,7 @@
 #include "XMLNames.h"
 #include <algorithm>
 #include <memory>
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/URL.h>
 #include <wtf/unicode/CharacterNames.h>
@@ -278,6 +279,11 @@ void MarkupAccumulator::serializeNodesWithNamespaces(Node& targetNode, Serialize
     } else
         namespaceStack.constructAndAppend();
 
+    auto pushNamespaces = [&namespaceStack] {
+        auto namespaces = borrow(namespaceStack)->last();
+        namespaceStack.append(WTF::move(namespaces));
+    };
+
     auto firstChild = [&](auto& current) -> Node* {
         bool shouldSkipChidren = appendContentsForNode(m_markup, current);
         if (shouldSkipChidren)
@@ -294,7 +300,7 @@ void MarkupAccumulator::serializeNodesWithNamespaces(Node& targetNode, Serialize
 
         bool shouldAppendNode = !shouldSkipNode && !(current == &targetNode && root != SerializedNodes::SubtreeIncludingNode);
         if (shouldAppendNode)
-            startAppendingNode(*current, &namespaceStack.last());
+            startAppendingNode(*current, &borrow(namespaceStack)->last());
 
         bool shouldEmitCloseTag = m_serializationSyntax == SerializationSyntax::XML || !(targetNode.document().isHTMLDocument() && elementCannotHaveEndTag(*current));
         shouldSkipNode = shouldSkipNode || !shouldEmitCloseTag;
@@ -303,14 +309,14 @@ void MarkupAccumulator::serializeNodesWithNamespaces(Node& targetNode, Serialize
                 RefPtr shadowRoot = current->shadowRoot();
                 if (shadowRoot && includeShadowRoot(*shadowRoot)) {
                     current = shadowRoot;
-                    namespaceStack.append(namespaceStack.last());
+                    pushNamespaces();
                     continue;
                 }
             }
 
             if (RefPtr child = firstChild(*current)) {
                 current = child;
-                namespaceStack.append(namespaceStack.last());
+                pushNamespaces();
                 continue;
             }
         }
@@ -322,7 +328,7 @@ void MarkupAccumulator::serializeNodesWithNamespaces(Node& targetNode, Serialize
             if (RefPtr nextSibling = current->nextSibling()) {
                 current = WTF::move(nextSibling);
                 namespaceStack.removeLast();
-                namespaceStack.append(namespaceStack.last());
+                pushNamespaces();
                 break;
             }
 
@@ -331,7 +337,7 @@ void MarkupAccumulator::serializeNodesWithNamespaces(Node& targetNode, Serialize
                 if (m_serializeShadowRoots != SerializeShadowRoots::AllForInterchange) {
                     if (RefPtr child = firstChild(*current)) {
                         current = child;
-                        namespaceStack.append(namespaceStack.last());
+                        pushNamespaces();
                         break;
                     }
                 }
@@ -472,6 +478,31 @@ void MarkupAccumulator::appendAttributeValue(StringBuilder& result, const String
 
 void MarkupAccumulator::appendCustomAttributes(StringBuilder&, const Element&, Namespaces*)
 {
+}
+
+// https://html.spec.whatwg.org/#look-up-a-custom-element-registry
+static CustomElementRegistry* lookUpCustomElementRegistry(const Node& node)
+{
+    if (auto* element = dynamicDowncast<Element>(node))
+        return CustomElementRegistry::registryForElement(*element);
+    if (node.isTreeScope())
+        return node.treeScope().customElementRegistry();
+    return nullptr;
+}
+
+// https://html.spec.whatwg.org/#serialising-html-fragments
+static bool shouldAppendCustomElementRegistryAttribute(const Element& element)
+{
+    if (!element.isHTMLElement())
+        return false;
+    if (auto* registry = CustomElementRegistry::registryForElement(element); registry && !registry->isScoped()) [[likely]]
+        return false;
+    RefPtr parent = element.parentNode();
+    if (parent && parent->isDocumentFragment() && !parent->isShadowRoot())
+        parent = nullptr;
+    if (CustomElementRegistry::registryForElement(element) == (parent ? lookUpCustomElementRegistry(*parent) : element.document().customElementRegistry()))
+        return false;
+    return !element.hasAttributeWithoutSynchronization(HTMLNames::customelementregistryAttr);
 }
 
 static bool shouldAddNamespaceElement(const Element& element)
@@ -643,13 +674,16 @@ void MarkupAccumulator::appendStartTagWithURLReplacement(StringBuilder& result, 
     if (isURLReplaced)
         return;
 
-    for (auto& attribute : attributesToAppendIfURLNotReplaced)
+    for (auto& attribute : borrow(attributesToAppendIfURLNotReplaced))
         appendAttribute(result, element, attribute, namespaces);
 }
 
 void MarkupAccumulator::appendStartTag(StringBuilder& result, const Element& element, Namespaces* namespaces)
 {
     appendOpenTag(result, element, namespaces);
+
+    if (shouldAppendCustomElementRegistryAttribute(element)) [[unlikely]]
+        result.append(" customelementregistry=\"\""_s);
 
     if (m_serializationContext) {
         // This function might change ordering of attributes in markup, so it should only be used for URL replacement case.
@@ -766,7 +800,7 @@ QualifiedName MarkupAccumulator::xmlAttributeSerialization(const Attribute& attr
     return prefixedName;
 }
 
-LocalFrame* MarkupAccumulator::frameForAttributeReplacement(const Element& element) const
+Frame* MarkupAccumulator::frameForAttributeReplacement(const Element& element) const
 {
     if (inXMLFragmentSerialization())
         return nullptr;
@@ -775,7 +809,7 @@ LocalFrame* MarkupAccumulator::frameForAttributeReplacement(const Element& eleme
     if (!frameElement)
         return nullptr;
 
-    return dynamicDowncast<LocalFrame>(frameElement->contentFrame());
+    return frameElement->contentFrame();
 }
 
 Attribute MarkupAccumulator::replaceAttributeIfNecessary(const Element& element, const Attribute& attribute)
@@ -784,7 +818,7 @@ Attribute MarkupAccumulator::replaceAttributeIfNecessary(const Element& element,
         return attribute;
 
     if (element.isHTMLContentAttribute(attribute)) {
-        RefPtr frame = frameForAttributeReplacement(element);
+        RefPtr frame = dynamicDowncast<LocalFrame>(frameForAttributeReplacement(element));
         if (!frame || !frame->loader().documentLoader()->response().url().isAboutSrcDoc())
             return attribute;
 

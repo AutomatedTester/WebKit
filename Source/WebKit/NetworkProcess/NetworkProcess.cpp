@@ -344,12 +344,12 @@ void NetworkProcess::releaseDeferredFetchQuota(WebCore::DeferredFetchIdentifier 
     releaseDeferredFetchControlFrameIfUnused(reservation.pageIdentifier, reservation.controlFrameIdentifier);
 }
 
-AuthenticationManager& NetworkProcess::authenticationManager()
+AuthenticationManager& NetworkProcess::authenticationManager() LIFETIME_BOUND
 {
     return *supplement<AuthenticationManager>();
 }
 
-DownloadManager& NetworkProcess::downloadManager()
+DownloadManager& NetworkProcess::downloadManager() LIFETIME_BOUND
 {
     return m_downloadManager;
 }
@@ -685,6 +685,12 @@ bool NetworkProcess::allowsFirstPartyForCookies(WebCore::ProcessIdentifier proce
     return set.contains(firstPartyDomain);
 }
 
+bool NetworkProcess::hostsDomain(WebCore::ProcessIdentifier processIdentifier, const RegistrableDomain& domain) const
+{
+    RefPtr connection = webProcessConnection(processIdentifier);
+    return connection && connection->hostsDomain(domain);
+}
+
 // Dropped when the connection does not exist yet: NetworkProcessConnectionParameters carries the current value.
 void NetworkProcess::setHostedDomains(WebCore::ProcessIdentifier processIdentifier, std::optional<HashSet<WebCore::RegistrableDomain>>&& domains)
 {
@@ -701,7 +707,13 @@ bool NetworkProcess::allowsFirstPartySite(WebCore::ProcessIdentifier processIden
     if (iterator->value.loadedWebArchive == LoadedWebArchive::Yes)
         return true;
 
-    return iterator->value.sites.contains(site);
+    auto& sites = iterator->value.sites;
+    if (sites.contains(site))
+        return true;
+
+    // The web content process may upgrade an http navigation to https (HTTPS-by-default, content
+    // blocker make-https) after the UI process recorded the http site of the navigation request.
+    return site.protocol() == "https"_s && sites.contains(WebCore::Site { String { "http"_s }, WebCore::RegistrableDomain { site.domain() } });
 }
 
 void NetworkProcess::addAllowedWebPageProxyIdentifier(WebCore::ProcessIdentifier processIdentifier, WebPageProxyIdentifier pageID)
@@ -915,24 +927,24 @@ void NetworkProcess::forEachNetworkStorageSession(NOESCAPE const Function<void(N
 
 NetworkSession* NetworkProcess::networkSession(PAL::SessionID sessionID) const
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     return m_networkSessions.get(sessionID);
 }
 
 void NetworkProcess::setSession(PAL::SessionID sessionID, std::unique_ptr<NetworkSession>&& session)
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     m_networkSessions.set(sessionID, WTF::move(session));
 }
 
 void NetworkProcess::destroySession(PAL::SessionID sessionID, CompletionHandler<void()>&& completionHandler)
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     if (auto session = m_networkSessions.take(sessionID)) {
         auto dataStoreIdentifier = session->dataStoreIdentifier();
         UNUSED_PARAM(dataStoreIdentifier);
-        RELEASE_LOG(Storage, "%p - NetworkProcess::destroySession sessionID=%" PRIu64 " identifier=%" PUBLIC_LOG_STRING, this, sessionID.toUInt64(), dataStoreIdentifier ? dataStoreIdentifier->toString().utf8() : "null"_s);
+        RELEASE_LOG(Storage, "%p - NetworkProcess::destroySession sessionID=%" PRIu64 " identifier=%" PUBLIC_LOG_STRING, this, sessionID.toUInt64(), dataStoreIdentifier ? makeUTF8CString(dataStoreIdentifier->toString()) : "null"_s);
         session->invalidateAndCancel();
         Ref storageManager = session->storageManager();
         m_closingStorageManagers.add(storageManager.copyRef());
@@ -950,10 +962,10 @@ void NetworkProcess::destroySession(PAL::SessionID sessionID, CompletionHandler<
 
 void NetworkProcess::ensureSessionWithDataStoreIdentifierRemoved(WTF::UUID identifier, CompletionHandler<void()>&& completionHandler)
 {
-    RELEASE_LOG(Storage, "%p - NetworkProcess::ensureSessionWithDataStoreIdentifierRemoved identifier=%" PUBLIC_LOG_STRING, this, identifier.toString().utf8());
+    RELEASE_LOG(Storage, "%p - NetworkProcess::ensureSessionWithDataStoreIdentifierRemoved identifier=%" PUBLIC_LOG_STRING, this, makeUTF8CString(identifier.toString()));
     for (auto& session : m_networkSessions.values()) {
         if (session->dataStoreIdentifier() == identifier)
-            RELEASE_LOG_ERROR(Storage, "NetworkProcess::ensureSessionWithDataStoreIdentifierRemoved session still exists for identifier %" PUBLIC_LOG_STRING, identifier.toString().utf8());
+            RELEASE_LOG_ERROR(Storage, "NetworkProcess::ensureSessionWithDataStoreIdentifierRemoved session still exists for identifier %" PUBLIC_LOG_STRING, makeUTF8CString(identifier.toString()));
     }
 
     completionHandler();
@@ -3218,7 +3230,7 @@ void NetworkProcess::processPushMessage(PAL::SessionID sessionID, WebPushMessage
         auto origin = SecurityOriginData::fromURL(pushMessage.registrationURL);
 
         if (permissionState == PushPermissionState::Prompt) {
-            RELEASE_LOG(Push, "Push message from %" SENSITIVE_LOG_STRING " won't be processed since permission is in the prompt state; removing push subscription", origin.toString().utf8());
+            RELEASE_LOG(Push, "Push message from %" SENSITIVE_LOG_STRING " won't be processed since permission is in the prompt state; removing push subscription", makeUTF8CString(origin.toString()));
             session->notificationManager().removePushSubscriptionsForOrigin(SecurityOriginData { origin }, [callback = WTF::move(callback)](auto&&) mutable {
                 callback(false, std::nullopt);
             });
@@ -3226,7 +3238,7 @@ void NetworkProcess::processPushMessage(PAL::SessionID sessionID, WebPushMessage
         }
 
         if (permissionState == PushPermissionState::Denied) {
-            RELEASE_LOG(Push, "Push message from %" SENSITIVE_LOG_STRING " won't be processed since permission is in the denied state", origin.toString().utf8());
+            RELEASE_LOG(Push, "Push message from %" SENSITIVE_LOG_STRING " won't be processed since permission is in the denied state", makeUTF8CString(origin.toString()));
             // FIXME: move topic to ignore list in webpushd if permission is denied.
             callback(false, std::nullopt);
             return;
@@ -3240,7 +3252,7 @@ void NetworkProcess::processPushMessage(PAL::SessionID sessionID, WebPushMessage
             if (!builtInNotficationsEnabled &&!isDeclarative && !result) {
                 if (CheckedPtr session = networkSession(sessionID)) {
                     session->notificationManager().incrementSilentPushCount(WTF::move(origin), [scope = WTF::move(scope), callback = WTF::move(callback), result](unsigned newSilentPushCount) mutable {
-                        RELEASE_LOG_ERROR(Push, "Push message for scope %" SENSITIVE_LOG_STRING " not handled properly; new silent push count: %u", scope.utf8(), newSilentPushCount);
+                        RELEASE_LOG_ERROR(Push, "Push message for scope %" SENSITIVE_LOG_STRING " not handled properly; new silent push count: %u", makeUTF8CString(scope), newSilentPushCount);
                         callback(result, std::nullopt);
                     });
                     return;
@@ -3714,7 +3726,7 @@ void NetworkProcess::clearAppPrivacyReportTestingData(PAL::SessionID sessionID, 
 #endif
 
 #if ENABLE(WEB_RTC)
-RTCDataChannelRemoteManagerProxy& NetworkProcess::rtcDataChannelProxy()
+RTCDataChannelRemoteManagerProxy& NetworkProcess::rtcDataChannelProxy() LIFETIME_BOUND
 {
     ASSERT(isMainRunLoop());
     if (!m_rtcDataChannelProxy)

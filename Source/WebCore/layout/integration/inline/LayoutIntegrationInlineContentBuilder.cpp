@@ -44,8 +44,7 @@
 #include "UsedStyle.h"
 #include <WebCore/StyleShadow.h>
 
-namespace WebCore {
-namespace LayoutIntegration {
+namespace WebCore::LayoutIntegration {
 
 inline static float endPaddingQuirkValue(const RenderBlockFlow& flow)
 {
@@ -73,9 +72,9 @@ static std::tuple<float, float> glyphOverflowInInlineDirection(size_t firstTextB
             return FloatRect { };
         }
         auto character = isLeading ? textContent[0] : textContent[textContent.length() - 1];
-        CheckedRef fontCascade = textBox.style().fontCascade();
-        auto glyphData = fontCascade->glyphDataForCharacter(character, !isLeftToRightDirection);
-        return protect(glyphData.font ? *glyphData.font : fontCascade->primaryFont())->boundsForGlyph(glyphData.glyph);
+        auto& fontCascade = textBox.style().fontCascade();
+        auto glyphData = fontCascade.glyphDataForCharacter(character, !isLeftToRightDirection);
+        return protect(glyphData.font ? *glyphData.font : fontCascade.primaryFont())->boundsForGlyph(glyphData.glyph);
     };
 
     auto leadingOverflow = [&] {
@@ -367,10 +366,19 @@ void InlineContentBuilder::computeOverflowFromBoxes(InlineContent& inlineContent
     auto blockInkOverflowRect = FloatRect { };
     auto decoratingBoxesWithNegativePercentageInset = DecoratingBoxes { };
 
+    auto hasMultilinePaintOverlap = false;
+    auto paintOverlapsPreviousLine = [&](size_t lineIndex, const FloatRect& lineInkOverflowRect) {
+        if (!lineIndex)
+            return false;
+        auto& previousInkOverflow = lines[lineIndex - 1].inkOverflow();
+        return lineInkOverflowRect.y() <= previousInkOverflow.y() || previousInkOverflow.maxY() >= lineInkOverflowRect.maxY();
+    };
+
     for (size_t lineIndex = 0; lineIndex < startIndex; ++lineIndex) {
         auto& line = lines[lineIndex];
         blockScrollableOverflowRect.unite(line.scrollableOverflow());
         blockInkOverflowRect.unite(line.inkOverflow());
+        hasMultilinePaintOverlap = hasMultilinePaintOverlap || paintOverlapsPreviousLine(lineIndex, line.inkOverflow());
     }
 
     for (size_t lineIndex = startIndex; lineIndex < lines.size(); ++lineIndex) {
@@ -477,7 +485,7 @@ void InlineContentBuilder::computeOverflowFromBoxes(InlineContent& inlineContent
             if (auto ellipsis = inlineContent.displayContent().lineEllipsis(lineIndex); ellipsis && ellipsis->type == InlineDisplay::Line::Ellipsis::Type::Block) {
                 // Like text, the ellipsis overflows the line only in the inline direction: its rect is as tall as the root inline box, which
                 // can be taller than the line (e.g. with a small line-height).
-                auto ellipsisScrollableOverflowRect = ellipsis->visualRect;
+                auto ellipsisScrollableOverflowRect = ellipsis->blockStartRelativePhysicalRect;
                 if (line.isHorizontal()) {
                     ellipsisScrollableOverflowRect.setY(lineScrollableOverflowRect.y());
                     ellipsisScrollableOverflowRect.setHeight(lineScrollableOverflowRect.height());
@@ -486,7 +494,7 @@ void InlineContentBuilder::computeOverflowFromBoxes(InlineContent& inlineContent
                     ellipsisScrollableOverflowRect.setWidth(lineScrollableOverflowRect.width());
                 }
                 lineScrollableOverflowRect.unite(ellipsisScrollableOverflowRect);
-                lineInkOverflowRect.unite(ellipsis->visualRect);
+                lineInkOverflowRect.unite(ellipsis->blockStartRelativePhysicalRect);
             }
         }
 
@@ -499,12 +507,9 @@ void InlineContentBuilder::computeOverflowFromBoxes(InlineContent& inlineContent
 
         ASSERT(line.boxCount() == boxIndex - firstBoxIndex);
 
-        if (lineIndex) {
-            auto& lastInkOverflow = lines[lineIndex - 1].inkOverflow();
-            if (lineInkOverflowRect.y() <= lastInkOverflow.y() || lastInkOverflow.maxY() >= lineInkOverflowRect.maxY())
-                inlineContent.setHasMultilinePaintOverlap();
-        }
+        hasMultilinePaintOverlap = hasMultilinePaintOverlap || paintOverlapsPreviousLine(lineIndex, lineInkOverflowRect);
     }
+    inlineContent.setHasMultilinePaintOverlap(hasMultilinePaintOverlap);
     inlineContent.setScrollableOverflow(blockScrollableOverflowRect);
     inlineContent.setInkOverflow(blockInkOverflowRect);
 
@@ -792,5 +797,3 @@ FloatRect InlineContentBuilder::appendToTruncatedDisplayContent(Layout::InlineLa
 }
 
 }
-}
-

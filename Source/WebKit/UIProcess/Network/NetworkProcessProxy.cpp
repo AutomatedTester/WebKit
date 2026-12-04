@@ -139,7 +139,7 @@ static constexpr Seconds networkProcessResponsivenessTimeout = 6_s;
 
 NODELETE static WeakHashSet<NetworkProcessProxy>& networkProcessesSet()
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
     static NeverDestroyed<WeakHashSet<NetworkProcessProxy>> set;
     return set;
 }
@@ -253,7 +253,9 @@ void NetworkProcessProxy::sendCreationParametersToNewProcess()
     parameters.defaultRequestTimeoutInterval = API::URLRequest::defaultTimeoutInterval();
 
     WebProcessPool::platformInitializeNetworkProcess(parameters);
-    sendWithAsyncReply(Messages::NetworkProcess::InitializeNetworkProcess(WTF::move(parameters)), [weakThis = WeakPtr { *this }, initializationActivityAndGrant = initializationActivityAndGrant()] {
+    sendWithAsyncReply(Messages::NetworkProcess::InitializeNetworkProcess(WTF::move(parameters)), [weakThis = WeakPtr { *this }, initializationActivityAndGrant = initializationActivityAndGrant()](IPC::Connection* connection) {
+        if (!connection)
+            return;
         if (RefPtr protectedThis = weakThis.get())
             protectedThis->beginResponsivenessChecks();
     });
@@ -377,6 +379,9 @@ void NetworkProcessProxy::getNetworkProcessConnection(WebProcessProxy& webProces
         .hostedDomains = webProcessProxy.hostedDomains(),
         .corsDisablingPatternsPerPage = WTF::move(corsDisablingPatternsPerPage),
         .crossOriginIsolation = webProcessProxy.crossOriginIsolation(),
+#if PLATFORM(COCOA)
+        .webProcessAuditToken = webProcessProxy.auditToken().transform([](audit_token_t token) { return CoreIPCAuditToken { token }; }),
+#endif
     };
     sendWithAsyncReply(Messages::NetworkProcess::CreateNetworkConnectionToWebProcess { webProcessProxy.coreProcessIdentifier(), webProcessProxy.sessionID(), parameters }, [weakThis = WeakPtr { *this }, reply = WTF::move(reply)](auto&& identifier, auto cookieAcceptPolicy) mutable {
         RefPtr protectedThis = weakThis.get();

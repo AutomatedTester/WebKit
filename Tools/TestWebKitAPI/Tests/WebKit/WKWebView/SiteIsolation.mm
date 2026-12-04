@@ -77,6 +77,7 @@
 #import <WebKit/WKWebpagePreferencesPrivate.h>
 #import <WebKit/WKWebsiteDataRecordPrivate.h>
 #import <WebKit/WKWebsiteDataStorePrivate.h>
+#import <WebKit/_WKArchiveConfiguration.h>
 #import <WebKit/_WKAutomationSession.h>
 #import <WebKit/_WKAutomationSessionConfiguration.h>
 #import <WebKit/_WKAutomationSessionDelegate.h>
@@ -100,6 +101,10 @@
 #import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/text/MakeString.h>
 
+#if PLATFORM(MAC)
+#import "Helpers/mac/LocalEventMonitorSwizzler.h"
+#endif
+
 #if PLATFORM(IOS_FAMILY)
 #import "UIKitSPIForTesting.h"
 #import <CoreLocation/CLLocation.h>
@@ -117,10 +122,20 @@
 @end
 
 @interface SiteIsolationCoreLocationProvider : NSObject<_WKGeolocationCoreLocationProvider>
+@property (nonatomic) double latitude;
 @end
 
 @implementation SiteIsolationCoreLocationProvider {
     __unsafe_unretained id<_WKGeolocationCoreLocationListener> _listener;
+}
+
+- (instancetype)init
+{
+    if (!(self = [super init]))
+        return nil;
+    // TestWKWebViewForGeolocation uses these same coordinates (Cupertino's latitude)
+    _latitude = 37.3348;
+    return self;
 }
 
 - (void)setListener:(id<_WKGeolocationCoreLocationListener>)listener
@@ -135,7 +150,7 @@
 
 - (void)start
 {
-    RetainPtr location = adoptNS([[CLLocation alloc] initWithLatitude:37.3348 longitude:-122.009]);
+    RetainPtr location = adoptNS([[CLLocation alloc] initWithLatitude:_latitude longitude:-122.009]);
     [_listener positionChanged:[_WKGeolocationPosition positionWithLocation:location.get()]];
 }
 
@@ -145,6 +160,11 @@
 
 - (void)setEnableHighAccuracy:(BOOL)flag
 {
+}
+
+- (void)resetGeolocation
+{
+    [_listener resetGeolocation];
 }
 @end
 
@@ -515,19 +535,6 @@ std::pair<std::unique_ptr<InstanceMethodSwizzler>, std::unique_ptr<InstanceMetho
 
 @end
 
-// WebCore only dispatches beforeunload when the UI delegate can run its confirmation panel.
-@interface BeforeUnloadUIDelegate : TestUIDelegate
-@end
-
-@implementation BeforeUnloadUIDelegate
-
-- (void)_webView:(WKWebView *)webView runBeforeUnloadConfirmPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL result))completionHandler
-{
-    completionHandler(YES);
-}
-
-@end
-
 #if defined(NDEBUG) && PLATFORM(MAC) && ENABLE(REMOTE_INSPECTOR)
 @interface DebuggerPauseTestAutomationSessionDelegate : NSObject <_WKAutomationSessionDelegate>
 @end
@@ -727,7 +734,7 @@ static void printTree(_WKFrameTreeNode *n, size_t indent = 0)
 static void printTree(const ExpectedFrameTree& n, size_t indent = 0)
 {
     if (auto* s = std::get_if<String>(&n.remoteOrOrigin))
-        SAFE_WTFLOGALWAYS("%s%s", indentation(indent), s->utf8());
+        SAFE_WTFLOGALWAYS("%s%s", indentation(indent), makeUTF8CString(*s));
     else
         SAFE_WTFLOGALWAYS("%s(remote)", indentation(indent));
     for (const auto& c : n.children)
@@ -1960,226 +1967,6 @@ TEST(SiteIsolation, CloseAfterWindowOpen)
 // Also test when the opener frame (if it's an iframe) is removed from the tree and garbage collected.
 // That should probably do some teardown that should be visible from the API.
 
-TEST(SiteIsolation, PostMessageWithMessagePorts)
-{
-    auto exampleHTML = "<script>"
-    "    const channel = new MessageChannel();"
-    "    channel.port1.onmessage = function() {"
-    "        alert('parent frame received ' + event.data)"
-    "    };"
-    "    onload = () => {"
-    "        document.getElementById('webkit_frame').contentWindow.postMessage('ping', '*', [channel.port2]);"
-    "    }"
-    "</script>"
-    "<iframe id='webkit_frame' src='https://webkit.org/webkit'></iframe>"_s;
-
-    auto webkitHTML = "<script>"
-    "    window.addEventListener('message', (event) => {"
-    "        event.ports[0].postMessage('got port and message ' + event.data);"
-    "    }, false)"
-    "</script>"_s;
-
-    auto example2HTML = "<script>"
-    "    onload = () => {"
-    "        const channel = new MessageChannel();"
-    "        document.getElementById('webkit_frame').contentWindow.postMessage('ping', '*', [channel.port2]);"
-    "        channel.port1.postMessage('sent message after sending port');"
-    "    }"
-    "</script>"
-    "<iframe id='webkit_frame' src='https://webkit.org/webkit2'></iframe>"_s;
-
-    auto webkit2HTML = "<script>"
-    "    window.addEventListener('message', (event) => {"
-    "        event.ports[0].onmessage = (e)=>{ alert('port received message ' + event.data); }"
-    "    }, false)"
-    "</script>"_s;
-
-    HTTPServer server({
-        { "/example"_s, { exampleHTML } },
-        { "/webkit"_s, { webkitHTML } },
-        { "/example2"_s, { example2HTML } },
-        { "/webkit2"_s, { webkit2HTML } }
-    }, HTTPServer::Protocol::HttpsProxy);
-    // This test exercises MessagePort delivery across site-isolated processes, not BFCache.
-    // Disable BFCache so the same-site navigation does not cache the page holding the port.
-    auto *configuration = server.httpsProxyConfiguration();
-    configuration.processPool = processPoolWithBackForwardCacheDisabled().get();
-    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration);
-
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
-    EXPECT_WK_STREQ([webView _test_waitForAlert], "parent frame received got port and message ping");
-
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example2"]]];
-    EXPECT_WK_STREQ([webView _test_waitForAlert], "port received message ping");
-}
-
-TEST(SiteIsolation, PostMessageWithMessagePortsFromIFrameToMainFrame)
-{
-    auto exampleHTML = "<script>"
-    "    window.addEventListener('message', (event) => {"
-    "        alert('main frame received ' + event.data + ' with ' + event.ports.length + ' ports');"
-    "        if (event.ports.length)"
-    "            event.ports[0].postMessage('pong');"
-    "    }, false)"
-    "</script>"
-    "<iframe id='webkit_frame' src='https://webkit.org/webkit'></iframe>"_s;
-
-    auto webkitHTML = "<script>"
-    "    onload = () => {"
-    "        const channel = new MessageChannel();"
-    "        channel.port1.onmessage = (event) => {"
-    "            parent.postMessage('port message ' + event.data, '*');"
-    "        };"
-    "        parent.postMessage('ping', '*', [channel.port2]);"
-    "        parent.postMessage('message sent after transferring port', '*');"
-    "        parent.postMessage('another message sent after transferring port', '*');"
-    "    }"
-    "</script>"_s;
-
-    HTTPServer server({
-        { "/example"_s, { exampleHTML } },
-        { "/webkit"_s, { webkitHTML } }
-    }, HTTPServer::Protocol::HttpsProxy);
-    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server);
-
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
-
-    // The message transferring the port must be delivered before the messages sent right after it.
-    EXPECT_WK_STREQ([webView _test_waitForAlert], "main frame received ping with 1 ports");
-    EXPECT_WK_STREQ([webView _test_waitForAlert], "main frame received message sent after transferring port with 0 ports");
-    EXPECT_WK_STREQ([webView _test_waitForAlert], "main frame received another message sent after transferring port with 0 ports");
-    EXPECT_WK_STREQ([webView _test_waitForAlert], "main frame received port message pong with 0 ports");
-
-    auto mainFrame = [webView mainFrame];
-    pid_t mainFramePid = mainFrame.info._processIdentifier;
-    pid_t childFramePid = mainFrame.childFrames.firstObject.info._processIdentifier;
-    EXPECT_NE(mainFramePid, 0);
-    EXPECT_NE(childFramePid, 0);
-    EXPECT_NE(mainFramePid, childFramePid);
-}
-
-TEST(SiteIsolation, PostMessageWithNotAllowedTargetOrigin)
-{
-    auto exampleHTML = "<script>"
-    "    onload = () => {"
-    "        document.getElementById('webkit_frame').contentWindow.postMessage('ping', 'https://foo.org');"
-    "    }"
-    "</script>"
-    "<iframe id='webkit_frame' src='https://webkit.org/webkit'></iframe>"_s;
-
-    auto webkitHTML = "<script>"
-    "    window.addEventListener('message', (event) => {"
-    "        alert('child frame received ' + event.data)"
-    "    }, false);"
-    "    setTimeout(() => { alert('child did not receive message'); }, 1000);"
-    "</script>"_s;
-
-    bool finishedLoading { false };
-    HTTPServer server(HTTPServer::UseCoroutines::Yes, [&](Connection connection) -> ConnectionTask {
-        while (1) {
-            auto request = co_await connection.awaitableReceiveHTTPRequest();
-            auto path = HTTPServer::parsePath(request);
-            if (path == "/example"_s) {
-                co_await connection.awaitableSend(HTTPResponse(exampleHTML).serialize());
-                continue;
-            }
-            if (path == "/webkit"_s) {
-                co_await connection.awaitableSend(HTTPResponse(webkitHTML).serialize());
-                continue;
-            }
-            EXPECT_FALSE(true);
-        }
-    }, HTTPServer::Protocol::HttpsProxy);
-    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server);
-
-    navigationDelegate.get().didFinishNavigation = makeBlockPtr([&](WKWebView *, WKNavigation *navigation) {
-        if (navigation._request) {
-            EXPECT_WK_STREQ(navigation._request.URL.absoluteString, "https://example.com/example");
-            finishedLoading = true;
-        }
-    }).get();
-
-    __block RetainPtr<NSString> alert;
-    RetainPtr uiDelegate = adoptNS([TestUIDelegate new]);
-    uiDelegate.get().runJavaScriptAlertPanelWithMessage = ^(WKWebView *, NSString *message, WKFrameInfo *, void (^completionHandler)(void)) {
-        alert = message;
-        completionHandler();
-    };
-
-    webView.get().UIDelegate = uiDelegate.get();
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
-    Util::run(&finishedLoading);
-
-    while (!alert)
-        Util::spinRunLoop();
-    EXPECT_WK_STREQ(alert.get(), "child did not receive message");
-
-    auto mainFrame = [webView mainFrame];
-    pid_t mainFramePid = mainFrame.info._processIdentifier;
-    pid_t childFramePid = mainFrame.childFrames.firstObject.info._processIdentifier;
-    EXPECT_NE(mainFramePid, 0);
-    EXPECT_NE(childFramePid, 0);
-    EXPECT_NE(mainFramePid, childFramePid);
-}
-
-TEST(SiteIsolation, PostMessageToIFrameWithOpaqueOrigin)
-{
-    auto exampleHTML = "<script>"
-    "    onload = () => {"
-    "        try {"
-    "           document.getElementById('webkit_frame').contentWindow.postMessage('ping', 'data:');"
-    "        } catch (error) {"
-    "           alert(error);"
-    "        }"
-    "    }"
-    "</script>"
-    "<iframe id='webkit_frame' src='https://webkit.org/webkit'></iframe>"_s;
-
-    auto webkitHTML = "<script>"
-    "    window.addEventListener('message', (event) => {"
-    "        alert('child frame received ' + event.data)"
-    "    }, false);"
-    "</script>"_s;
-
-    bool finishedLoading { false };
-    
-    HTTPServer server({
-        { "/example"_s, { exampleHTML } },
-        { "/webkit"_s, { webkitHTML } }
-    }, HTTPServer::Protocol::HttpsProxy);
-
-    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server);
-
-    navigationDelegate.get().didFinishNavigation = makeBlockPtr([&](WKWebView *, WKNavigation *navigation) {
-        if (navigation._request) {
-            EXPECT_WK_STREQ(navigation._request.URL.absoluteString, "https://example.com/example");
-            finishedLoading = true;
-        }
-    }).get();
-
-    __block RetainPtr<NSString> alert;
-    RetainPtr uiDelegate = adoptNS([TestUIDelegate new]);
-    uiDelegate.get().runJavaScriptAlertPanelWithMessage = ^(WKWebView *, NSString *message, WKFrameInfo *, void (^completionHandler)(void)) {
-        alert = message;
-        completionHandler();
-    };
-
-    webView.get().UIDelegate = uiDelegate.get();
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
-    Util::run(&finishedLoading);
-
-    while (!alert)
-        Util::spinRunLoop();
-    EXPECT_WK_STREQ(alert.get(), "SyntaxError: The string did not match the expected pattern.");
-
-    auto mainFrame = [webView mainFrame];
-    pid_t mainFramePid = mainFrame.info._processIdentifier;
-    pid_t childFramePid = mainFrame.childFrames.firstObject.info._processIdentifier;
-    EXPECT_NE(mainFramePid, 0);
-    EXPECT_NE(childFramePid, 0);
-    EXPECT_NE(mainFramePid, childFramePid);
-}
-
 TEST(SiteIsolation, QueryFramesStateAfterNavigating)
 {
     HTTPServer server({
@@ -2294,279 +2081,6 @@ TEST(SiteIsolation, IframeNavigatesSelfWithoutChangingOrigin)
     EXPECT_NE(mainFramePid, childFramePid);
     EXPECT_WK_STREQ(mainFrame.info.securityOrigin.host, "example.com");
     EXPECT_WK_STREQ(childFrame.info.securityOrigin.host, "webkit.org");
-}
-
-TEST(SiteIsolation, IframeWithConfirm)
-{
-    HTTPServer server({
-        { "/example"_s, { "<iframe id='webkit_frame' src='https://webkit.org/webkit'></iframe>"_s } },
-        { "/webkit"_s, { "<script>confirm('confirm message')</script>"_s } },
-    }, HTTPServer::Protocol::HttpsProxy);
-    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server);
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
-    EXPECT_WK_STREQ([webView _test_waitForConfirm], "confirm message");
-
-    auto mainFrame = [webView mainFrame];
-    auto childFrame = mainFrame.childFrames.firstObject;
-    pid_t mainFramePid = mainFrame.info._processIdentifier;
-    pid_t childFramePid = childFrame.info._processIdentifier;
-    EXPECT_NE(mainFramePid, 0);
-    EXPECT_NE(childFramePid, 0);
-    EXPECT_NE(mainFramePid, childFramePid);
-    EXPECT_WK_STREQ(mainFrame.info.securityOrigin.host, "example.com");
-    EXPECT_WK_STREQ(childFrame.info.securityOrigin.host, "webkit.org");
-}
-
-TEST(SiteIsolation, IframeWithPrompt)
-{
-    HTTPServer server({
-        { "/example"_s, { "<iframe id='webkit_frame' src='https://webkit.org/webkit'></iframe>"_s } },
-        { "/webkit"_s, { "<script>prompt('prompt message', 'default input')</script>"_s } },
-    }, HTTPServer::Protocol::HttpsProxy);
-    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server);
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
-    EXPECT_WK_STREQ([webView _test_waitForPromptWithReply:@"default input"], "prompt message");
-
-    auto mainFrame = [webView mainFrame];
-    auto childFrame = mainFrame.childFrames.firstObject;
-    pid_t mainFramePid = mainFrame.info._processIdentifier;
-    pid_t childFramePid = childFrame.info._processIdentifier;
-    EXPECT_NE(mainFramePid, 0);
-    EXPECT_NE(childFramePid, 0);
-    EXPECT_NE(mainFramePid, childFramePid);
-    EXPECT_WK_STREQ(mainFrame.info.securityOrigin.host, "example.com");
-    EXPECT_WK_STREQ(childFrame.info.securityOrigin.host, "webkit.org");
-}
-
-// Make sure the main frame remains responsive even while a cross origin iframe is
-// displaying an alert.
-TEST(SiteIsolation, MainFrameHeartbeatContinuesWhileCrossSiteIframeDialogShown)
-{
-    HTTPServer server({
-        { "/example"_s, { "<script>"
-            "window.__heartbeat = 0;"
-            "setInterval(() => { window.__heartbeat++; }, 10);"
-            "</script>"
-            "<iframe src='https://webkit.org/webkit'></iframe>"_s } },
-        { "/webkit"_s, { "<script>alert('subframe alert')</script>"_s } },
-    }, HTTPServer::Protocol::HttpsProxy);
-
-    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server);
-    RetainPtr protectedWebView = webView;
-
-    // Hold the subframe's alert open; its WebContent process is now blocked in synchronous IPC.
-    __block bool receivedSubframeAlert = false;
-    __block BlockPtr<void()> heldCompletion;
-    RetainPtr uiDelegate = adoptNS([TestUIDelegate new]);
-    uiDelegate.get().runJavaScriptAlertPanelWithMessage = ^(WKWebView *, NSString *message, WKFrameInfo *frameInfo, void (^completionHandler)(void)) {
-        EXPECT_WK_STREQ(message, "subframe alert");
-        EXPECT_WK_STREQ(frameInfo.securityOrigin.host, "webkit.org");
-        heldCompletion = makeBlockPtr(completionHandler);
-        receivedSubframeAlert = true;
-    };
-    webView.get().UIDelegate = uiDelegate.get();
-
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
-    TestWebKitAPI::Util::run(&receivedSubframeAlert);
-
-    // Read window.__heartbeat from the main frame. Bounded wait: if the main frame's process were
-    // blocked by the subframe's dialog, evaluateJavaScript would not respond and this reports
-    // didRespond == false (a clean failure) rather than hanging.
-    auto readHeartbeat = [&](bool& didRespond) -> int {
-        __block bool done = false;
-        __block int value = -1;
-        [protectedWebView evaluateJavaScript:@"window.__heartbeat" completionHandler:^(id result, NSError *error) {
-            if (!error && [result isKindOfClass:[NSNumber class]])
-                value = [result intValue];
-            done = true;
-        }];
-        for (unsigned attempt = 0; attempt < 100 && !done; ++attempt)
-            TestWebKitAPI::Util::runFor(Seconds(0.05));
-        didRespond = done;
-        return value;
-    };
-
-    bool firstResponded = false;
-    int firstHeartbeat = readHeartbeat(firstResponded);
-    EXPECT_TRUE(firstResponded);
-
-    // The main frame's timer must keep firing while the dialog is held.
-    int laterHeartbeat = firstHeartbeat;
-    for (unsigned attempt = 0; laterHeartbeat <= firstHeartbeat && attempt < 40; ++attempt) {
-        TestWebKitAPI::Util::runFor(Seconds(0.05));
-        bool responded = false;
-        laterHeartbeat = readHeartbeat(responded);
-        if (!responded) {
-            EXPECT_TRUE(responded);
-            break;
-        }
-    }
-    EXPECT_GT(laterHeartbeat, firstHeartbeat);
-
-    if (heldCompletion)
-        heldCompletion();
-}
-
-// With site isolation, a single WKWebView can have more than one WebContent process at once hosting it.
-// Each of those processes can make a JS dialog request to the UI process simultaneously.
-// As far as WKWebView API is concerned, the client would only expect to see one dialog at a time.
-// This test verifies that WebKit queues the requests and sends them to the API client serially.
-TEST(SiteIsolation, SimultaneousDialogsFromMultipleCrossOriginFrames)
-{
-    HTTPServer server({
-        { "/example"_s, { "<iframe src='https://webkit.org/webkit'></iframe>"
-            "<iframe src='https://apple.com/apple'></iframe>"
-            "<script>setTimeout(() => alert('example dialog'), 0)</script>"_s } },
-        { "/webkit"_s, { "<script>alert('webkit dialog')</script>"_s } },
-        { "/apple"_s, { "<script>alert('apple dialog')</script>"_s } },
-    }, HTTPServer::Protocol::HttpsProxy);
-
-    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server);
-
-    // The three frames each request a dialog at roughly the same time, but WebKit must deliver
-    // them to the client one at a time: the next dialog should only appear after the previous
-    // one's completion handler has been called.
-    __block unsigned outstandingDialogs = 0;
-    __block unsigned totalDialogs = 0;
-    __block bool sawMoreThanOneAtOnce = false;
-    __block BlockPtr<void()> pendingCompletion;
-    RetainPtr receivedHosts = adoptNS([NSMutableSet new]);
-    RetainPtr uiDelegate = adoptNS([TestUIDelegate new]);
-    uiDelegate.get().runJavaScriptAlertPanelWithMessage = ^(WKWebView *, NSString *message, WKFrameInfo *frameInfo, void (^completionHandler)(void)) {
-        [receivedHosts addObject:frameInfo.securityOrigin.host];
-        totalDialogs++;
-        if (++outstandingDialogs > 1)
-            sawMoreThanOneAtOnce = true;
-        // Hold this dialog open; the test's run loop will release it, and only then should the
-        // next queued dialog be delivered.
-        pendingCompletion = makeBlockPtr(completionHandler);
-    };
-    webView.get().UIDelegate = uiDelegate.get();
-
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
-
-    // Release dialogs one at a time until all three have been delivered serially.
-    for (unsigned attempt = 0; attempt < 100 && totalDialogs < 3; ++attempt) {
-        TestWebKitAPI::Util::runFor(Seconds(0.05));
-        if (pendingCompletion) {
-            auto completion = std::exchange(pendingCompletion, nullptr);
-            --outstandingDialogs;
-            completion();
-        }
-    }
-
-    EXPECT_EQ(totalDialogs, 3u);
-    EXPECT_FALSE(sawMoreThanOneAtOnce);
-    EXPECT_TRUE([receivedHosts containsObject:@"example.com"]);
-    EXPECT_TRUE([receivedHosts containsObject:@"webkit.org"]);
-    EXPECT_TRUE([receivedHosts containsObject:@"apple.com"]);
-
-    if (pendingCompletion) {
-        auto completion = std::exchange(pendingCompletion, nullptr);
-        completion();
-    }
-}
-
-// Has two cross-origin iframes request a modal dialog, then navigates the main frame while one
-// of those requests is still queued. Makes sure the still-queued request cancels cleanly.
-TEST(SiteIsolation, QueuedDialogPurgedByMainFrameNavigation)
-{
-    HTTPServer server({
-        { "/example"_s, { "<iframe src='https://webkit.org/webkit'></iframe>"
-            "<iframe src='https://apple.com/apple'></iframe>"_s } },
-        { "/webkit"_s, { "<script>alert('webkit dialog')</script>"_s } },
-        { "/apple"_s, { "<script>alert('apple dialog')</script>"_s } },
-        { "/next"_s, { "<p>next</p>"_s } },
-    }, HTTPServer::Protocol::HttpsProxy);
-
-    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server);
-
-    __block unsigned totalDialogs = 0;
-    __block BlockPtr<void()> firstCompletion;
-    RetainPtr uiDelegate = adoptNS([TestUIDelegate new]);
-    uiDelegate.get().runJavaScriptAlertPanelWithMessage = ^(WKWebView *, NSString *message, WKFrameInfo *frameInfo, void (^completionHandler)(void)) {
-        if (!totalDialogs++) {
-            // Hold the first dialog open so the second stays queued in the UI process.
-            firstCompletion = makeBlockPtr(completionHandler);
-            return;
-        }
-        // Reaching here means a queued dialog was delivered after the navigation, which is the bug.
-        completionHandler();
-    };
-    webView.get().UIDelegate = uiDelegate.get();
-
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
-
-    // Wait for the first dialog to be shown and held.
-    while (!firstCompletion)
-        TestWebKitAPI::Util::runFor(Seconds(0.05));
-
-    // Give the second cross-origin frame time to get its dialog request queued behind the first. It
-    // cannot be shown while the first is held, so a longer wait here is harmless.
-    TestWebKitAPI::Util::runFor(Seconds(0.5));
-
-    // Waiting for the provisional load would be racy: the old frames are the page's tree until the commit.
-    __block bool navigationCommitted = false;
-    navigationDelegate.get().didCommitNavigation = ^(WKWebView *, WKNavigation *) {
-        navigationCommitted = true;
-    };
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/next"]]];
-    while (!navigationCommitted)
-        TestWebKitAPI::Util::runFor(Seconds(0.05));
-
-    // Release the first dialog. If the queued dialog had not been purged, dismissing the first would
-    // let it flow to the API client now.
-    std::exchange(firstCompletion, nullptr)();
-
-    // Let anything still in flight settle, then confirm only the first dialog was ever delivered.
-    TestWebKitAPI::Util::runFor(Seconds(0.5));
-    EXPECT_EQ(totalDialogs, 1u);
-}
-
-TEST(SiteIsolation, QueuedSameProcessDialogPurgedByMainFrameNavigation)
-{
-    // Same-site iframes share a process, so the first frame's modal run loop blocks the second frame's script.
-    HTTPServer server({
-        { "/example"_s, { "<iframe src='https://webkit.org/first'></iframe>"
-            "<iframe src='https://webkit.org/second'></iframe>"_s } },
-        { "/first"_s, { "<script>alert('first dialog')</script>"_s } },
-        { "/second"_s, { "<script>alert('second dialog')</script>"_s } },
-        { "/next"_s, { "<p>next</p>"_s } },
-    }, HTTPServer::Protocol::HttpsProxy);
-
-    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server);
-
-    __block unsigned totalDialogs = 0;
-    __block BlockPtr<void()> firstCompletion;
-    RetainPtr uiDelegate = adoptNS([TestUIDelegate new]);
-    uiDelegate.get().runJavaScriptAlertPanelWithMessage = ^(WKWebView *, NSString *message, WKFrameInfo *frameInfo, void (^completionHandler)(void)) {
-        if (!totalDialogs++) {
-            firstCompletion = makeBlockPtr(completionHandler);
-            return;
-        }
-        completionHandler();
-    };
-    webView.get().UIDelegate = uiDelegate.get();
-
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
-
-    while (!firstCompletion)
-        TestWebKitAPI::Util::runFor(Seconds(0.05));
-
-    TestWebKitAPI::Util::runFor(Seconds(0.5));
-
-    __block bool navigationCommitted = false;
-    navigationDelegate.get().didCommitNavigation = ^(WKWebView *, WKNavigation *) {
-        navigationCommitted = true;
-    };
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/next"]]];
-    while (!navigationCommitted)
-        TestWebKitAPI::Util::runFor(Seconds(0.05));
-
-    std::exchange(firstCompletion, nullptr)();
-
-    TestWebKitAPI::Util::runFor(Seconds(0.5));
-    EXPECT_EQ(totalDialogs, 1u);
 }
 
 TEST(SiteIsolation, GrandchildIframe)
@@ -3488,7 +3002,7 @@ static void runSubframeSwapDuringSameSiteMainFrameNavigation(SubframeCommit subf
                 auto prefix = "<html><body>"_s;
                 auto body = makeString(prefix, responseBody(path));
                 connection.send(makeString("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: "_s, body.length(), "\r\n\r\n"_s, prefix));
-                heldResponses.append({ path, connection, Vector<uint8_t> { byteCast<uint8_t>(responseBody(path).utf8().span()) } });
+                heldResponses.append({ path, connection, utf8Bytes(responseBody(path)) });
                 return;
             }
             connection.send(HTTPResponse(responseBody(path)).serialize(), [&, connection] {
@@ -5710,8 +5224,8 @@ TEST(SiteIsolation, OpenedWindowFocusDelegates)
     [opener.webView.get() evaluateJavaScript:@"w.focus()" completionHandler:nil];
     Util::run(&calledFocusWebView);
 
-    [opener.webView.get() evaluateJavaScript:@"w.blur()" completionHandler:nil];
-    Util::run(&calledUnfocusWebView);
+    [opener.webView objectByEvaluatingJavaScript:@"w.blur()"];
+    EXPECT_FALSE(calledUnfocusWebView);
 }
 
 TEST(SiteIsolation, PopunderPreventedByConsumedAction)
@@ -5784,6 +5298,87 @@ TEST(SiteIsolation, PopunderPreventedByConsumedAction)
     // have called the focus delegate because the user gesture was already consumed
     // during popup creation. This exercises the FocusRemoteFrame IPC path.
     EXPECT_FALSE(focusCalled);
+}
+
+TEST(SiteIsolation, CrossOriginSubframeCannotFocusTopWindow)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { "<iframe src='https://domain2.com/subframe'></iframe>"_s } },
+        { "/subframe"_s, { ""_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server, CGRectMake(0, 0, 800, 600));
+
+    __block bool focusCalled = false;
+    RetainPtr uiDelegate = adoptNS([TestUIDelegate new]);
+    [uiDelegate setFocusWebView:^(WKWebView *) {
+        focusCalled = true;
+    }];
+    webView.get().UIDelegate = uiDelegate.get();
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://domain1.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    [webView objectByEvaluatingJavaScript:@"top.focus()" inFrame:[webView firstChildFrame]];
+    EXPECT_FALSE(focusCalled);
+
+    [webView objectByEvaluatingJavaScriptWithUserGesture:@"top.focus()" inFrame:[webView firstChildFrame]];
+    EXPECT_FALSE(focusCalled);
+}
+
+TEST(SiteIsolation, CrossOriginSubframeFocusingTopMovesFocusWithoutRaisingWindow)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { "<iframe src='https://domain2.com/subframe'></iframe>"_s } },
+        { "/subframe"_s, { "<body><input id='input'></body>"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server, CGRectMake(0, 0, 800, 600));
+
+    __block bool focusCalled = false;
+    RetainPtr uiDelegate = adoptNS([TestUIDelegate new]);
+    [uiDelegate setFocusWebView:^(WKWebView *) {
+        focusCalled = true;
+    }];
+    webView.get().UIDelegate = uiDelegate.get();
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://domain1.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    [webView waitForNextPresentationUpdate];
+    [webView focus];
+
+    RetainPtr childFrame = [webView firstChildFrame];
+    [webView objectByEvaluatingJavaScriptWithUserGesture:@"document.getElementById('input').focus()" inFrame:childFrame.get()];
+    ASSERT_TRUE(Util::waitFor([&] {
+        return [[webView firstChildFrame] _isFocused] && ![[[webView mainFrame] info] _isFocused];
+    }));
+
+    [webView objectByEvaluatingJavaScript:@"top.focus()" inFrame:childFrame.get()];
+    EXPECT_TRUE(Util::waitFor([&] {
+        return [[[webView mainFrame] info] _isFocused];
+    }));
+    EXPECT_FALSE(focusCalled);
+}
+
+TEST(SiteIsolation, CrossOriginSubframeCannotBlurTopWindow)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { "<iframe src='https://domain2.com/subframe'></iframe>"_s } },
+        { "/subframe"_s, { ""_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server, CGRectMake(0, 0, 800, 600));
+
+    __block bool unfocusCalled = false;
+    RetainPtr uiDelegate = adoptNS([TestUIDelegate new]);
+    [uiDelegate setUnfocusWebView:^(WKWebView *) {
+        unfocusCalled = true;
+    }];
+    webView.get().UIDelegate = uiDelegate.get();
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://domain1.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    [webView objectByEvaluatingJavaScript:@"top.blur()" inFrame:[webView firstChildFrame]];
+    EXPECT_FALSE(unfocusCalled);
 }
 #endif
 
@@ -7223,6 +6818,81 @@ TEST(SiteIsolation, SubframeBackForwardAcrossDocumentIsolationPolicy)
     EXPECT_NE([webView firstChildFrame]._processIdentifier, mainProcess);
 }
 
+static void testFrameServerTrustAfterDocumentIsolationPolicyProcessSwap(ASCIILiteral frameURL)
+{
+    HTTPServer server({
+        { "/main"_s, { makeString("<iframe src='"_s, frameURL, "'></iframe>"_s) } },
+        { "/isolated"_s, documentIsolationPolicyResponse("<script>alert('isolated')</script>"_s) },
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegateWithDocumentIsolationPolicy(server);
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/main"]]];
+    EXPECT_WK_STREQ([webView _test_waitForAlert], "isolated");
+    EXPECT_NE([webView firstChildFrame]._processIdentifier, [webView _webProcessIdentifier]);
+    EXPECT_TRUE([TestCertificates verifyCertificateAndPublicKeyOfTrust:[webView firstChildFrame]._serverTrust]);
+}
+
+TEST(SiteIsolation, SameOriginFrameServerTrustAfterDocumentIsolationPolicyProcessSwap)
+{
+    testFrameServerTrustAfterDocumentIsolationPolicyProcessSwap("https://example.com/isolated"_s);
+}
+
+TEST(SiteIsolation, CrossSiteFrameServerTrustAfterDocumentIsolationPolicyProcessSwap)
+{
+    testFrameServerTrustAfterDocumentIsolationPolicyProcessSwap("https://webkit.org/isolated"_s);
+}
+
+TEST(SiteIsolation, ServerTrustAfterDocumentIsolationPolicyProcessSwap)
+{
+    HTTPServer server({
+        { "/plain"_s, { "plain"_s } },
+        { "/isolated"_s, documentIsolationPolicyResponse("isolated"_s) },
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegateWithDocumentIsolationPolicy(server);
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/plain"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+    pid_t plainProcess = [webView _webProcessIdentifier];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/isolated"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+    EXPECT_NE([webView _webProcessIdentifier], plainProcess);
+    EXPECT_TRUE([TestCertificates verifyCertificateAndPublicKeyOfTrust:[webView serverTrust]]);
+}
+
+TEST(SiteIsolation, ServerTrustAfterDocumentIsolationPolicyProcessSwapOfOpener)
+{
+    HTTPServer server({
+        { "/opener"_s, { "<script>window.open('https://example.com/plain')</script>"_s } },
+        { "/plain"_s, { "plain"_s } },
+        { "/isolated"_s, documentIsolationPolicyResponse("isolated"_s) },
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegateWithDocumentIsolationPolicy(server);
+    __block RetainPtr<TestWKWebView> openedWebView;
+    RetainPtr openedNavigationDelegate = adoptNS([TestNavigationDelegate new]);
+    [openedNavigationDelegate allowAnyTLSCertificate];
+    RetainPtr uiDelegate = adoptNS([TestUIDelegate new]);
+    uiDelegate.get().createWebViewWithConfiguration = ^(WKWebViewConfiguration *configuration, WKNavigationAction *, WKWindowFeatures *) {
+        openedWebView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectZero configuration:configuration]);
+        openedWebView.get().navigationDelegate = openedNavigationDelegate.get();
+        return openedWebView.get();
+    };
+    webView.get().UIDelegate = uiDelegate.get();
+    webView.get().configuration.preferences.javaScriptCanOpenWindowsAutomatically = YES;
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/opener"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+    while (!openedWebView)
+        Util::spinRunLoop();
+    [openedNavigationDelegate waitForDidFinishNavigation];
+    pid_t openerProcess = [webView _webProcessIdentifier];
+
+    [webView evaluateJavaScript:@"location = 'https://example.com/isolated'" completionHandler:nil];
+    [navigationDelegate waitForDidFinishNavigation];
+    EXPECT_NE([webView _webProcessIdentifier], openerProcess);
+    EXPECT_TRUE([TestCertificates verifyCertificateAndPublicKeyOfTrust:[webView serverTrust]]);
+}
+
 static void testNavigationToPrefetchedDocument(bool destinationHasDocumentIsolationPolicy)
 {
     auto speculationRules = "<script type='speculationrules'>{\"prefetch\":[{\"source\":\"list\",\"urls\":[\"/destination\"]}]}</script>"_s;
@@ -8217,12 +7887,12 @@ TEST(SiteIsolation, CrossSiteIframeReplaceKeepsItemURLBeforeCommit)
     };
     [webView setUIDelegate:uiDelegate.get()];
 
-    // Hiding the view makes both processes save state to the frame's history item. Hold the webkit.org process in
-    // an alert so it does so after the example.com process, which still has the frame's document.
+    // Removing the view from its window makes both processes save state to the frame's history item. Hold the
+    // webkit.org process in an alert so it does so after the example.com process, which still has the frame's document.
     [webView evaluateJavaScript:@"alert()" inFrame:webKitFrame.get() inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
     while (!dismissAlert)
         Util::spinRunLoop();
-    [webView setHidden:YES];
+    [webView removeFromSuperview];
     EXPECT_TRUE(Util::waitFor([&] {
         return [[webView objectByEvaluatingJavaScript:@"document.visibilityState"] isEqualToString:@"hidden"];
     }));
@@ -9076,6 +8746,84 @@ TEST(SiteIsolation, CrossSiteIframeUnsafeURLReferrerPolicyAfterPersistedSessionR
     testCrossSiteIframeReferrerAfterPersistedSessionRestore("unsafe-url"_s, @"https://example.com/main");
 }
 
+TEST(SiteIsolation, PostMessageToCrossSiteIframeAfterPersistedSessionRestoreWithSameSiteRedirectAndCOOP)
+{
+    HTTPServer server({
+        { "/start"_s, { "<script>history.replaceState(null, '', '/redirect'); alert('ready');</script>"_s } },
+        { "/redirect"_s, { 302, { { "Location"_s, "https://example.com/final"_s } }, "redirecting..."_s } },
+        { "/final"_s, { { { "Content-Type"_s, "text/html"_s }, { "Cross-Origin-Opener-Policy"_s, "same-origin"_s } }, "<iframe src='https://webkit.org/frame' onload='this.contentWindow.postMessage(\"ping\", \"*\")'></iframe>"_s } },
+        { "/frame"_s, { "<script>onmessage = (event) => alert(event.origin + ' ' + event.data);</script>"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server);
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://www.example.com/start"]]];
+    EXPECT_WK_STREQ("ready", [webView _test_waitForAlert]);
+    EXPECT_WK_STREQ("https://www.example.com/redirect", [webView URL].absoluteString);
+
+    RetainPtr persistedSessionState = adoptNS([[_WKSessionState alloc] initWithData:[[webView _sessionState] data]]);
+    auto [newWebView, newNavigationDelegate] = siteIsolatedViewAndDelegate(server);
+    [newWebView _restoreSessionState:persistedSessionState.get() andNavigate:YES];
+    EXPECT_WK_STREQ("https://example.com ping", [newWebView _test_waitForAlert]);
+
+    EXPECT_WK_STREQ("https://example.com/final", [newWebView URL].absoluteString);
+    EXPECT_WK_STREQ("https://www.example.com/redirect", [newWebView backForwardList].currentItem.initialURL.absoluteString);
+    EXPECT_WK_STREQ("back_forward", [newWebView objectByEvaluatingJavaScript:@"performance.getEntriesByType('navigation')[0].type"]);
+}
+
+TEST(SiteIsolation, GoBackWithCrossSiteRedirect)
+{
+    Vector<String> requestedPaths;
+    HTTPServer server(HTTPServer::UseCoroutines::Yes, [&](Connection connection) -> ConnectionTask {
+        while (1) {
+            auto request = co_await connection.awaitableReceiveHTTPRequest();
+            auto path = HTTPServer::parsePath(request);
+            requestedPaths.append(path);
+            if (path == "/start"_s) {
+                co_await connection.awaitableSend(HTTPResponse("<script>history.replaceState(null, '', '/redirect'); alert('ready');</script>"_s).serialize());
+                continue;
+            }
+            if (path == "/other"_s) {
+                co_await connection.awaitableSend(HTTPResponse("other"_s).serialize());
+                continue;
+            }
+            if (path == "/redirect"_s) {
+                co_await connection.awaitableSend(HTTPResponse(302, { { "Location"_s, "https://webkit.org/final"_s } }, "redirecting..."_s).serialize());
+                continue;
+            }
+            if (path == "/final"_s) {
+                co_await connection.awaitableSend(HTTPResponse("<script>alert(location.href + ' ' + origin)</script>"_s).serialize());
+                continue;
+            }
+            EXPECT_FALSE(true);
+        }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    RetainPtr configuration = server.httpsProxyConfiguration();
+    [configuration setProcessPool:processPoolWithBackForwardCacheDisabled().get()];
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration);
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://www.example.com/start"]]];
+    EXPECT_WK_STREQ("ready", [webView _test_waitForAlert]);
+    EXPECT_TRUE(Util::waitFor([&] { return ![webView isLoading]; }));
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://www.example.com/other"]]];
+    EXPECT_TRUE(Util::waitFor([&] { return [[webView URL].absoluteString isEqualToString:@"https://www.example.com/other"] && ![webView isLoading]; }));
+    EXPECT_WK_STREQ("https://www.example.com/redirect", [webView backForwardList].backItem.URL.absoluteString);
+
+    requestedPaths.clear();
+    [webView goBack];
+    EXPECT_WK_STREQ("https://webkit.org/final https://webkit.org", [webView _test_waitForAlert]);
+
+    EXPECT_EQ(requestedPaths.size(), 2u);
+    if (requestedPaths.size() == 2) {
+        EXPECT_WK_STREQ("/redirect", requestedPaths[0]);
+        EXPECT_WK_STREQ("/final", requestedPaths[1]);
+    }
+    EXPECT_WK_STREQ("https://webkit.org/final", [webView URL].absoluteString);
+    EXPECT_WK_STREQ("https://www.example.com/redirect", [webView backForwardList].currentItem.initialURL.absoluteString);
+    EXPECT_WK_STREQ("back_forward", [webView objectByEvaluatingJavaScript:@"performance.getEntriesByType('navigation')[0].type"]);
+}
+
 TEST(SiteIsolation, AdvancedPrivacyProtectionsHideScreenMetricsFromBindings)
 {
     auto frameHTML = [NSString stringWithContentsOfFile:[NSBundle.test_resourcesBundle pathForResource:@"simple" ofType:@"html"] encoding:NSUTF8StringEncoding error:NULL];
@@ -9172,6 +8920,41 @@ TEST(SiteIsolation, MainFrameRedirectBackToCommittedProcessKeepsBackForwardCache
     EXPECT_EQ([webView _webProcessIdentifier], examplePID);
     EXPECT_TRUE([[webView objectByEvaluatingJavaScript:@"window.__marker === true"] boolValue]);
     EXPECT_TRUE([[webView objectByEvaluatingJavaScript:@"window.__pageshowPersisted === true"] boolValue]);
+}
+
+// A custom scheme main frame with an opaque origin (here via CSP sandbox) has a real URL but no site. The UI process
+// used to tell the network process only about the opaque site for a cross-site subframe's process, while the subframe's
+// WebContent process derives firstPartyForCookies from the main frame URL, so its loads were rejected as invalid IPC.
+TEST(SiteIsolation, CrossSiteIframeOfOpaqueOriginCustomSchemeMainFrame)
+{
+    HTTPServer server({
+        { "/iframe"_s, { "<script>fetch('/fetched');</script>"_s } },
+        { "/fetched"_s, { "ok"_s } },
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    RetainPtr configuration = server.httpsProxyConfiguration();
+    RetainPtr handler = adoptNS([TestURLSchemeHandler new]);
+    handler.get().startURLSchemeTaskHandler = ^(WKWebView *, id<WKURLSchemeTask> task) {
+        RetainPtr headers = @{
+            @"Content-Type": @"text/html",
+            @"Content-Security-Policy": @"sandbox allow-scripts"
+        };
+        RetainPtr response = adoptNS([[NSHTTPURLResponse alloc] initWithURL:task.request.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:headers.get()]);
+        [task didReceiveResponse:response.get()];
+        [task didReceiveData:[@"<iframe src='https://webkit.org/iframe'></iframe>" dataUsingEncoding:NSUTF8StringEncoding]];
+        [task didFinish];
+    };
+    [configuration setURLSchemeHandler:handler.get() forURLScheme:@"customscheme"];
+
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration);
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"customscheme://example.com/main"]]];
+
+    // If the iframe's WebContent process is terminated for an invalid ScheduleResourceLoad, the server never sees
+    // the iframe's document request, let alone the subresource request that its script makes.
+    // (Alerts are not usable as a signal because the CSP sandbox on the main frame does not allow modals.)
+    EXPECT_TRUE(Util::waitFor([&] {
+        return server.totalRequests() >= 2u;
+    }));
 }
 
 TEST(SiteIsolation, URLSchemeTask)
@@ -11261,8 +11044,7 @@ static void enableDebuggingOnTarget(DebuggerPauseTestFixture& fixture, NSString 
 static DebuggerPauseTestFixture webViewWithAutomationSession(const HTTPServer& server, bool useSiteIsolation)
 {
     RetainPtr configuration = server.httpsProxyConfiguration();
-    if (useSiteIsolation)
-        enableSiteIsolation(configuration.get());
+    setFeatureEnabled(configuration.get(), @"SiteIsolationEnabled", useSiteIsolation);
 
     // Use a dedicated process pool: the automation session turns off process swapping, which would leak into
     // later tests through the shared default pool.
@@ -12006,6 +11788,53 @@ TEST(SiteIsolation, MediaCapturePermissionUsesRemoteFrameOrigin)
     EXPECT_WK_STREQ([captureResultInFrame(childFrame.get()) UTF8String], "denied");
     EXPECT_WK_STREQ([delegate lastRequestFrameHost], "webkit.org");
 }
+
+#if ENABLE(MEDIA_SESSION)
+TEST(SiteIsolation, VoiceActivityDetectedInCrossOriginIframe)
+{
+    auto mainFrameHTML = "<iframe allow='microphone *' src='https://webkit.org/subframe'></iframe>"_s;
+    auto subFrameHTML = "<script>"
+        "window.voiceActivityCount = 0;"
+        "async function startCaptureAndMute() {"
+        "    window.stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });"
+        "    navigator.mediaSession.setActionHandler('voiceactivity', () => window.voiceActivityCount++);"
+        "    await navigator.mediaSession.setMicrophoneActive(false);"
+        "}"
+        "</script>"_s;
+
+    HTTPServer server({
+        { "/mainframe"_s, { { { "Content-Type"_s, "text/html"_s } }, mainFrameHTML } },
+        { "/subframe"_s, { { { "Content-Type"_s, "text/html"_s } }, subFrameHTML } },
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    RetainPtr configuration = server.httpsProxyConfiguration();
+    [configuration _setMediaCaptureEnabled:YES];
+
+    RetainPtr preferences = [configuration preferences];
+    [preferences _setMediaCaptureRequiresSecureConnection:NO];
+    [preferences _setMockCaptureDevicesEnabled:YES];
+    [preferences _setGetUserMediaRequiresFocus:NO];
+
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration, CGRectMake(0, 0, 800, 600));
+    RetainPtr delegate = adoptNS([[UserMediaCaptureUIDelegate alloc] init]);
+    [webView setUIDelegate:delegate.get()];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    RetainPtr childFrame = [webView firstChildFrame];
+    __block bool done = false;
+    [webView callAsyncJavaScript:@"return startCaptureAndMute()" arguments:nil inFrame:childFrame.get() inContentWorld:WKContentWorld.pageWorld completionHandler:^(id, NSError *error) {
+        EXPECT_NULL(error);
+        done = true;
+    }];
+    TestWebKitAPI::Util::run(&done);
+
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return [[webView objectByEvaluatingJavaScript:@"window.voiceActivityCount" inFrame:childFrame.get()] intValue] > 0;
+    }));
+}
+#endif // ENABLE(MEDIA_SESSION)
 
 #endif // ENABLE(MEDIA_STREAM)
 
@@ -12880,6 +12709,67 @@ TEST(SiteIsolation, CreateWebArchiveNestedFrameForCopy)
     EXPECT_NOT_NULL(actualNestedFrameArchives);
     EXPECT_EQ(actualNestedFrameArchives.count, 1u);
     validateWebArchiveMainResource([actualNestedFrameArchives.firstObject objectForKey:@"WebMainResource"], expectedNestedFrameResource);
+}
+
+static void runArchiveWithConfigurationCrossSiteIframeTest(bool siteIsolationEnabled)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { "<div>mainframe content</div><iframe src='https://webkit.org/iframe'></iframe>"_s } },
+        { "/iframe"_s, { { { "Content-Type"_s, "text/html"_s } }, "<link rel='stylesheet' href='style.css'><div>iframe content</div>"_s } },
+        { "/style.css"_s, { { { "Content-Type"_s, "text/css"_s } }, "div { color: green; }"_s } },
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server.httpsProxyConfiguration(), CGRectZero, siteIsolationEnabled);
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    RetainPtr directoryURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
+    RetainPtr archiveConfiguration = adoptNS([[_WKArchiveConfiguration alloc] init]);
+    [archiveConfiguration setDirectory:directoryURL.get()];
+    [archiveConfiguration setSuggestedFileName:@"host"];
+    [archiveConfiguration setOriginalURLsFileName:@"originalURLs.json"];
+
+    __block bool saved = false;
+    __block RetainPtr<NSError> saveError;
+    [webView _archiveWithConfiguration:archiveConfiguration.get() completionHandler:^(NSError *error) {
+        saveError = error;
+        saved = true;
+    }];
+    Util::run(&saved);
+    EXPECT_NULL(saveError.get());
+
+    RetainPtr mainResource = [NSString stringWithContentsOfURL:[directoryURL URLByAppendingPathComponent:@"host.html"] encoding:NSUTF8StringEncoding error:nil];
+    EXPECT_TRUE([mainResource containsString:@"mainframe content"]);
+    EXPECT_FALSE([mainResource containsString:@"https://webkit.org/iframe"]);
+
+    RetainPtr originalURLsData = [NSData dataWithContentsOfURL:[directoryURL URLByAppendingPathComponent:@"originalURLs.json"]];
+    ASSERT_NOT_NULL(originalURLsData.get());
+    RetainPtr<NSDictionary<NSString *, NSString *>> originalURLs = [NSJSONSerialization JSONObjectWithData:originalURLsData.get() options:0 error:nil];
+    EXPECT_EQ([originalURLs count], 3u);
+    EXPECT_WK_STREQ([originalURLs objectForKey:@"host.html"], "https://example.com/mainframe");
+    EXPECT_WK_STREQ([originalURLs objectForKey:@"host_files/style.css"], "https://webkit.org/style.css");
+
+    RetainPtr<NSString> iframeResourcePath;
+    for (NSString *path in originalURLs.get()) {
+        if ([path hasPrefix:@"host_files/frame_"])
+            iframeResourcePath = path;
+    }
+    ASSERT_NOT_NULL(iframeResourcePath.get());
+    EXPECT_WK_STREQ([originalURLs objectForKey:iframeResourcePath.get()], "https://webkit.org/iframe");
+    EXPECT_TRUE([mainResource containsString:iframeResourcePath.get()]);
+
+    RetainPtr iframeResource = [NSString stringWithContentsOfURL:[directoryURL URLByAppendingPathComponent:iframeResourcePath.get()] encoding:NSUTF8StringEncoding error:nil];
+    EXPECT_TRUE([iframeResource containsString:@"iframe content"]);
+    EXPECT_TRUE([iframeResource containsString:@"href=\"style.css\""]);
+    EXPECT_TRUE([[NSFileManager defaultManager] fileExistsAtPath:[directoryURL URLByAppendingPathComponent:@"host_files/style.css"].path]);
+
+    [[NSFileManager defaultManager] removeItemAtURL:directoryURL.get() error:nil];
+}
+
+TEST(SiteIsolation, ArchiveWithConfigurationCrossSiteIframe)
+{
+    runArchiveWithConfigurationCrossSiteIframeTest(false);
+    runArchiveWithConfigurationCrossSiteIframeTest(true);
 }
 
 #if !PLATFORM(WATCHOS) && !PLATFORM(APPLETV)
@@ -15850,6 +15740,122 @@ TEST(SiteIsolation, DragSourceEndedAtCoordinateTransformation)
     }
 }
 
+#if ENABLE(IPC_TESTING_API)
+
+// When a web process's hit test for a drag, an immediate action or a dictionary lookup reaches a frame hosted by another
+// process, it replies with that frame and the point in its coordinates, and the UI process re-sends the request there.
+// A web process controls that reply, so the UI process must only follow it to a frame inside the part of this page it
+// hosts. Each test below answers with the frame the request was sent to; following that would loop.
+
+static RetainPtr<WKWebViewConfiguration> redispatchToItselfConfiguration(const HTTPServer& server)
+{
+    RetainPtr configuration = server.httpsProxyConfiguration();
+    enableSiteIsolation(configuration.get());
+    setFeatureEnabled(configuration.get(), @"IPCTestingAPIEnabled", true);
+    setFeatureEnabled(configuration.get(), @"IgnoreInvalidMessageWhenIPCTestingAPIEnabled", true);
+    return configuration;
+}
+
+static void loadForRedispatchToItself(TestWKWebView *webView, TestNavigationDelegate *navigationDelegate)
+{
+    [navigationDelegate allowAnyTLSCertificate];
+    [webView setNavigationDelegate:navigationDelegate];
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+    [webView waitForNextPresentationUpdate];
+}
+
+// Counts the requests with the given message name that the main frame's process receives, and answers the first few as if
+// the hit test had found the main frame itself, hosted by another process. Stopping after a few keeps a UI process that
+// follows every answer from looping forever. In the reply arguments, `remote` stands for the encoded
+// RemoteUserInputEventData.
+static void countRequestsAndForgeRedispatchToItself(TestWKWebView *webView, NSString *messageName, NSString *replyArguments)
+{
+    [webView objectByEvaluatingJavaScript:[NSString stringWithFormat:@"(() => {"
+        "    window.redispatchToItselfCounts = window.redispatchToItselfCounts ?? { };"
+        "    window.redispatchToItselfCounts['%1$@'] = 0;"
+        "    const requestName = IPC.messages['%1$@'].name;"
+        "    const replyName = IPC.messages['%1$@Reply'].name;"
+        "    const remote = ["
+        "        { type: 'FrameID', value: [BigInt(IPC.frameID[0])] },"
+        "        { type: 'double', value: 10 },"
+        "        { type: 'double', value: 10 },"
+        "    ];"
+        "    IPC.addIncomingMessageListener('UI', message => {"
+        "        if (message.name !== requestName || message.listenerID === undefined)"
+        "            return;"
+        "        if (++window.redispatchToItselfCounts['%1$@'] > 3)"
+        "            return;"
+        "        IPC.sendMessage('UI', message.listenerID, replyName, %2$@);"
+        "    });"
+        "})(); true", messageName, replyArguments]];
+}
+
+static int redispatchToItselfRequestCount(TestWKWebView *webView, NSString *messageName)
+{
+    return [[webView objectByEvaluatingJavaScript:[NSString stringWithFormat:@"window.redispatchToItselfCounts['%@']", messageName]] intValue];
+}
+
+static RetainPtr<NSString> takeInvalidMessageStringAfterRedispatchToItself(TestWKWebView *webView)
+{
+    return [webView stringByEvaluatingJavaScript:@"(() => {"
+        "const reply = IPC.sendSyncMessage('UI', 0, IPC.messages.WebProcessProxy_TakeInvalidMessageStringForTesting.name, 1000, []);"
+        "return reply?.arguments?.[0]?.value ?? '';"
+        "})()"];
+}
+
+static constexpr auto draggableMainFrameWithCrossOriginIframe = "<body style='margin: 0'><div draggable='true' style='width: 100px; height: 100px; background-color: blue;'>Drag me</div>"
+    "<iframe src='https://webkit.org/iframe' style='position: absolute; left: 300px; top: 300px; width: 200px; height: 200px; border: none'></iframe></body>"_s;
+
+TEST(SiteIsolation, DragEndedRedispatchToTheSourceFrameIsRejected)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { draggableMainFrameWithCrossOriginIframe } },
+        { "/iframe"_s, { "<body>subframe text</body>"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    RetainPtr simulator = adoptNS([[DragAndDropSimulator alloc] initWithWebViewFrame:NSMakeRect(0, 0, 600, 600) configuration:redispatchToItselfConfiguration(server).get()]);
+    RetainPtr webView = [simulator webView];
+    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
+    loadForRedispatchToItself(webView.get(), navigationDelegate.get());
+
+    // std::optional<RemoteUserInputEventData>.
+    countRequestsAndForgeRedispatchToItself(webView.get(), @"WebPage_DragEnded", @"[{ type: 'bool', value: 1 }, ...remote]");
+    [simulator runFrom:CGPointMake(50, 50) to:CGPointMake(150, 150)];
+
+    EXPECT_TRUE(Util::waitFor([&] {
+        return redispatchToItselfRequestCount(webView.get(), @"WebPage_DragEnded") >= 1;
+    }));
+    Util::runFor(0.5_s);
+    EXPECT_EQ(1, redispatchToItselfRequestCount(webView.get(), @"WebPage_DragEnded"));
+    EXPECT_TRUE([takeInvalidMessageStringAfterRedispatchToItself(webView.get()) containsString:@"Message check failed"]);
+}
+
+TEST(SiteIsolation, DictionaryLookupRedispatchToTheSourceFrameIsRejected)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { mainFrameTextWithCrossOriginIframe } },
+        { "/iframe"_s, { "<body>subframe text</body>"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:redispatchToItselfConfiguration(server).get()]);
+    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
+    loadForRedispatchToItself(webView.get(), navigationDelegate.get());
+
+    // std::optional<RemoteUserInputEventData>.
+    countRequestsAndForgeRedispatchToItself(webView.get(), @"WebPage_PerformDictionaryLookupAtLocation", @"[{ type: 'bool', value: 1 }, ...remote]");
+    [webView _performDictionaryLookupAtLocationForTesting:CGPointMake(10, 10)];
+
+    EXPECT_TRUE(Util::waitFor([&] {
+        return redispatchToItselfRequestCount(webView.get(), @"WebPage_PerformDictionaryLookupAtLocation") >= 1;
+    }));
+    Util::runFor(0.5_s);
+    EXPECT_EQ(1, redispatchToItselfRequestCount(webView.get(), @"WebPage_PerformDictionaryLookupAtLocation"));
+    EXPECT_TRUE([takeInvalidMessageStringAfterRedispatchToItself(webView.get()) containsString:@"Message check failed"]);
+}
+
+#endif // ENABLE(IPC_TESTING_API)
+
 TEST(SiteIsolation, DragSourceEndedAtCoordinateTransformationNested)
 {
     static constexpr ASCIILiteral mainframeHTML =
@@ -17134,152 +17140,6 @@ TEST(SiteIsolation, CommitsFromCrossSiteIframeDoNotReparentItsLayers)
     [webView waitForNextPresentationUpdate];
 
     EXPECT_EQ(redundantAddSublayerCount, 0u);
-}
-
-TEST(SiteIsolation, FileOpenPanelRequestWhileAnotherFramesPanelIsOpen)
-{
-    HTTPServer server({
-        { "/mainframe"_s, { "<iframe src='https://domain2.com/subframe'></iframe>"
-            "<iframe src='https://domain3.com/subframe'></iframe>"_s } },
-        { "/subframe"_s, { "<!DOCTYPE html>"
-            "<input type='file'>"
-            "<script>"
-            "window.cancelCount = 0;"
-            "document.querySelector('input').addEventListener('cancel', () => { window.cancelCount++; });"
-            "</script>"_s } }
-    }, HTTPServer::Protocol::HttpsProxy);
-
-    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegateWithoutSharedProcess(server);
-
-    __block unsigned openPanelCount = 0;
-    __block RetainPtr<WKFrameInfo> openPanelFrame;
-    __block BlockPtr<void(NSArray<NSURL *> *)> completeOpenPanel;
-    RetainPtr uiDelegate = adoptNS([TestUIDelegate new]);
-    [uiDelegate setRunOpenPanelWithParameters:^(WKWebView *, WKOpenPanelParameters *, WKFrameInfo *frame, void (^completionHandler)(NSArray<NSURL *> *)) {
-        openPanelCount++;
-        openPanelFrame = frame;
-        completeOpenPanel = makeBlockPtr(completionHandler);
-    }];
-    [webView setUIDelegate:uiDelegate.get()];
-
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
-    [navigationDelegate waitForDidFinishNavigation];
-
-    ASSERT_TRUE(Util::waitFor([&] {
-        return [webView mainFrame].childFrames.count >= 2;
-    }));
-
-    RetainPtr<WKFrameInfo> firstFrame = [webView mainFrame].childFrames[0].info;
-    RetainPtr<WKFrameInfo> secondFrame = [webView mainFrame].childFrames[1].info;
-    EXPECT_NE([firstFrame _processIdentifier], [secondFrame _processIdentifier]);
-
-    auto showPicker = [&](WKFrameInfo *frame) {
-        [webView objectByEvaluatingJavaScriptWithUserGesture:@"document.querySelector('input').showPicker()" inFrame:frame];
-    };
-    // A cancel event means that frame's process is no longer waiting on a panel.
-    auto waitForCancelCount = [&](WKFrameInfo *frame, int count) {
-        EXPECT_TRUE(Util::waitFor([&] {
-            return [[webView objectByEvaluatingJavaScript:@"window.cancelCount" inFrame:frame] intValue] >= count;
-        }));
-    };
-
-    showPicker(firstFrame.get());
-    EXPECT_TRUE(Util::waitFor(^{
-        return openPanelCount >= 1;
-    }));
-    EXPECT_WK_STREQ([openPanelFrame securityOrigin].host, "domain2.com");
-
-    // The second frame's request is refused, and the open panel is left alone.
-    showPicker(secondFrame.get());
-    waitForCancelCount(secondFrame.get(), 1);
-    EXPECT_EQ(openPanelCount, 1u);
-
-    // The open panel still delivers its files to the frame that opened it.
-    // On iOS, the chosen files are copied, and a file that does not exist is dropped.
-    RetainPtr<NSString> filePath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"test"];
-    [[NSFileManager defaultManager] createFileAtPath:filePath.get() contents:nil attributes:nil];
-    completeOpenPanel(@[ [NSURL fileURLWithPath:filePath.get()] ]);
-    EXPECT_TRUE(Util::waitFor([&] {
-        return [[webView objectByEvaluatingJavaScript:@"document.querySelector('input').files.length" inFrame:firstFrame.get()] intValue] == 1;
-    }));
-
-    // Both processes can still open a panel.
-    showPicker(secondFrame.get());
-    EXPECT_TRUE(Util::waitFor(^{
-        return openPanelCount >= 2;
-    }));
-    EXPECT_WK_STREQ([openPanelFrame securityOrigin].host, "domain3.com");
-    completeOpenPanel(nil);
-
-    showPicker(firstFrame.get());
-    EXPECT_TRUE(Util::waitFor(^{
-        return openPanelCount >= 3;
-    }));
-    EXPECT_WK_STREQ([openPanelFrame securityOrigin].host, "domain2.com");
-    completeOpenPanel(nil);
-}
-
-TEST(SiteIsolation, FileOpenPanelRequestAfterTheOpeningFramesProcessExits)
-{
-    HTTPServer server({
-        { "/mainframe"_s, { "<iframe src='https://domain2.com/subframe'></iframe>"
-            "<iframe src='https://domain3.com/subframe'></iframe>"_s } },
-        { "/subframe"_s, { "<!DOCTYPE html>"
-            "<input type='file'>"_s } }
-    }, HTTPServer::Protocol::HttpsProxy);
-
-    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegateWithoutSharedProcess(server);
-
-    __block unsigned openPanelCount = 0;
-    __block RetainPtr<WKFrameInfo> openPanelFrame;
-    __block BlockPtr<void(NSArray<NSURL *> *)> completeOpenPanel;
-    RetainPtr uiDelegate = adoptNS([TestUIDelegate new]);
-    [uiDelegate setRunOpenPanelWithParameters:^(WKWebView *, WKOpenPanelParameters *, WKFrameInfo *frame, void (^completionHandler)(NSArray<NSURL *> *)) {
-        openPanelCount++;
-        openPanelFrame = frame;
-        completeOpenPanel = makeBlockPtr(completionHandler);
-    }];
-    [webView setUIDelegate:uiDelegate.get()];
-
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
-    [navigationDelegate waitForDidFinishNavigation];
-
-    ASSERT_TRUE(Util::waitFor([&] {
-        return [webView mainFrame].childFrames.count >= 2;
-    }));
-
-    RetainPtr<WKFrameInfo> firstFrame = [webView mainFrame].childFrames[0].info;
-    RetainPtr<WKFrameInfo> secondFrame = [webView mainFrame].childFrames[1].info;
-    EXPECT_NE([firstFrame _processIdentifier], [secondFrame _processIdentifier]);
-
-    [webView objectByEvaluatingJavaScriptWithUserGesture:@"document.querySelector('input').showPicker()" inFrame:firstFrame.get()];
-    EXPECT_TRUE(Util::waitFor(^{
-        return openPanelCount >= 1;
-    }));
-    auto completeStalePanel = completeOpenPanel;
-
-    pid_t firstFramePID = [firstFrame _processIdentifier];
-    kill(firstFramePID, SIGKILL);
-    EXPECT_TRUE(Util::waitFor([&] {
-        return !processStillRunning(firstFramePID);
-    }));
-
-    // Nothing is waiting on the first panel any more, so the second frame's request replaces it.
-    [webView objectByEvaluatingJavaScriptWithUserGesture:@"document.querySelector('input').showPicker()" inFrame:secondFrame.get()];
-    EXPECT_TRUE(Util::waitFor(^{
-        return openPanelCount >= 2;
-    }));
-    EXPECT_WK_STREQ([openPanelFrame securityOrigin].host, "domain3.com");
-
-    // Closing the stale panel does not disturb the one that replaced it.
-    completeStalePanel(nil);
-    // On iOS, the chosen files are copied, and a file that does not exist is dropped.
-    RetainPtr<NSString> filePath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"test"];
-    [[NSFileManager defaultManager] createFileAtPath:filePath.get() contents:nil attributes:nil];
-    completeOpenPanel(@[ [NSURL fileURLWithPath:filePath.get()] ]);
-    EXPECT_TRUE(Util::waitFor([&] {
-        return [[webView objectByEvaluatingJavaScript:@"document.querySelector('input').files.length" inFrame:secondFrame.get()] intValue] == 1;
-    }));
 }
 
 #if PLATFORM(IOS_FAMILY)
@@ -18734,6 +18594,42 @@ TEST(SiteIsolation, ClearGeolocationWatchInCrossOriginIframe)
         return !!uiDelegate.get().alertMessage;
     });
     EXPECT_WK_STREQ(uiDelegate.get().alertMessage, "CLEARED");
+}
+
+TEST(SiteIsolation, ResetGeolocationPermissionInCrossOriginIframe)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { "<script>onmessage = (event) => alert(event.data);</script><iframe allow='geolocation' src='https://webkit.org/iframe'></iframe>"_s } },
+        { "/iframe"_s, { "<script>"
+            "navigator.geolocation.watchPosition("
+            "(position) => parent.postMessage('position ' + position.coords.latitude, '*'),"
+            "(error) => parent.postMessage('error ' + error.code, '*'));"
+            "</script>"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    RetainPtr coreLocationProvider = adoptNS([SiteIsolationCoreLocationProvider new]);
+    RetainPtr processPool = adoptNS([WKProcessPool new]);
+    processPool.get()._coreLocationProvider = coreLocationProvider.get();
+
+    RetainPtr configuration = server.httpsProxyConfiguration();
+    configuration.get().processPool = processPool.get();
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration, CGRectMake(0, 0, 800, 600));
+
+    RetainPtr uiDelegate = adoptNS([SiteIsolationGeolocationUIDelegate new]);
+    [webView setUIDelegate:uiDelegate.get()];
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
+
+    EXPECT_TRUE(Util::waitFor([&] {
+        return [uiDelegate.get().alertMessage isEqualToString:@"position 37.3348"];
+    }));
+    EXPECT_NE([webView mainFrame].info._processIdentifier, [webView firstChildFrame]._processIdentifier);
+
+    coreLocationProvider.get().latitude = 40;
+    [coreLocationProvider resetGeolocation];
+    EXPECT_TRUE(Util::waitFor([&] {
+        return [uiDelegate.get().alertMessage isEqualToString:@"position 40"];
+    }));
 }
 
 #endif // PLATFORM(IOS_FAMILY)
@@ -21991,8 +21887,9 @@ TEST(SiteIsolation, UserGesture)
 
 static bool waitForHistoryTraversalToFinish(WKWebView *webView, NSString *urlString)
 {
+    // Each of these can reach its final value while a split traversal's second load is still pending.
     return Util::waitFor([&] {
-        return ![webView isLoading] && [webView.backForwardList.currentItem.URL.absoluteString isEqualToString:urlString];
+        return ![webView isLoading] && [webView.URL.absoluteString isEqualToString:urlString] && [webView.backForwardList.currentItem.URL.absoluteString isEqualToString:urlString];
     });
 }
 
@@ -22898,8 +22795,7 @@ static std::pair<RetainPtr<TestWKWebView>, RetainPtr<TestNavigationDelegate>> si
     [viewConfiguration setWebsiteDataStore:dataStore.get()];
     enableSiteIsolation(viewConfiguration.get());
     setFeatureEnabled(viewConfiguration.get(), @"SiteIsolationSharedProcessEnabled", true);
-    if (enabled == SiteIsolationHighValueFraudTargetDomainsEnabled::Yes)
-        setFeatureEnabled(viewConfiguration.get(), @"SiteIsolationHighValueFraudTargetDomainsEnabled", true);
+    setFeatureEnabled(viewConfiguration.get(), @"SiteIsolationHighValueFraudTargetDomainsEnabled", enabled == SiteIsolationHighValueFraudTargetDomainsEnabled::Yes);
 
     RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:CGRectMake(0, 0, 800, 600) configuration:viewConfiguration.get()]);
     webView.get().navigationDelegate = navigationDelegate.get();
@@ -23697,6 +23593,7 @@ TEST(SiteIsolation, DrawPagesToPDFKeepsGrayAndCMYKImagesInCrossSiteFrames8Bit)
     auto print = [&](bool siteIsolationAndRemoteSnapshotting) -> RetainPtr<NSData> {
         RetainPtr configuration = server.httpsProxyConfiguration();
         setFeatureEnabled(configuration.get(), @"RemoteSnapshottingEnabled", siteIsolationAndRemoteSnapshotting);
+        setFeatureEnabled(configuration.get(), @"SiteIsolationEnabled", siteIsolationAndRemoteSnapshotting);
         auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration, CGRectMake(0, 0, 800, 600), siteIsolationAndRemoteSnapshotting);
         [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://a.com/mainframe"]]];
         [navigationDelegate waitForDidFinishNavigationAndLoadInSubframe];
@@ -24250,7 +24147,7 @@ TEST(SiteIsolation, PrintProcessDrawsDuringDOMPrint)
     EXPECT_EQ(counts.second, drawnAfterPrintProcessFailed);
 }
 
-TEST(SiteIsolation, GPUProcessDrawsWhatPrintProcessCannot)
+TEST(SiteIsolation, PrintProcessDrawsImages)
 {
     HTTPServer server({
         { "/mainframe"_s, { "<body>Mainframe<iframe src='https://b.com/subframe'></iframe></body>"_s } },
@@ -24262,6 +24159,155 @@ TEST(SiteIsolation, GPUProcessDrawsWhatPrintProcessCannot)
     RetainPtr data = createPDF(webView.get());
     ASSERT_NOT_NULL(data.get());
     expectPDFText(data.get(), @[ @"Mainframe", @"Subframe" ]);
+
+    auto counts = printProcessDrawingCounts(webView.get());
+    EXPECT_EQ(counts.first, drawnInPrintProcess + 1);
+    EXPECT_EQ(counts.second, drawnAfterPrintProcessFailed);
+}
+
+TEST(SiteIsolation, GPUProcessDrawsWhenPrintProcessDoesNotReply)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { "<body>Mainframe<iframe src='https://b.com/subframe'></iframe></body>"_s } },
+        { "/subframe"_s, { "<body>Subframe</body>"_s } },
+    }, HTTPServer::Protocol::HttpsProxy);
+    auto [webView, navigationDelegate] = loadPageForPrintProcess(server);
+
+    computePagesForPrinting(webView.get());
+    auto printProcess = printProcessIdentifier(webView.get());
+    ASSERT_NE(printProcess, 0);
+
+    auto [drawnInPrintProcess, drawnAfterPrintProcessFailed] = printProcessDrawingCounts(webView.get());
+    kill(printProcess, SIGSTOP);
+    RetainPtr data = createPDF(webView.get());
+    kill(printProcess, SIGCONT);
+    ASSERT_NOT_NULL(data.get());
+    expectPDFText(data.get(), @[ @"Mainframe", @"Subframe" ]);
+
+    auto counts = printProcessDrawingCounts(webView.get());
+    EXPECT_EQ(counts.first, drawnInPrintProcess);
+    EXPECT_EQ(counts.second, drawnAfterPrintProcessFailed + 1);
+
+    Util::runFor(100_ms);
+    counts = printProcessDrawingCounts(webView.get());
+    EXPECT_EQ(counts.first, drawnInPrintProcess);
+    EXPECT_EQ(counts.second, drawnAfterPrintProcessFailed + 1);
+}
+
+static constexpr auto embeddedPDFMainframeHTML = "<body>Mainframe<iframe src='https://b.com/subframe' width='500' height='300'></iframe></body>"_s;
+// Not <embed>, which Lockdown Mode disables.
+static constexpr auto embeddedPDFSubframeHTML = "<body>Subframe<object data='/text.pdf' type='application/pdf' width='420' height='220'></object></body>"_s;
+static NSString * const embeddedPDFText = @"Visit our website for details";
+
+static HTTPResponse pdfWithTextResponse()
+{
+    return { { { "Content-Type"_s, "application/pdf"_s } }, testPDFDataWithLink().get() };
+}
+
+static bool pdfHasText(NSData *data, NSString *string)
+{
+    RetainPtr document = adoptNS([[TestPDFDocument alloc] initFromData:data]);
+    return [[[document pageAtIndex:0] text] containsString:string];
+}
+
+static void waitForEmbeddedPDF(TestWKWebView *webView)
+{
+    EXPECT_TRUE(Util::waitFor([&] {
+        RetainPtr data = createPDF(webView);
+        return pdfHasText(data.get(), embeddedPDFText) || !imageBitsPerComponentOnFirstPage(data.get()).isEmpty();
+    }));
+}
+
+TEST(SiteIsolation, PrintProcessDrawsEmbeddedPDFAsVectors)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { embeddedPDFMainframeHTML } },
+        { "/subframe"_s, { embeddedPDFSubframeHTML } },
+        { "/text.pdf"_s, pdfWithTextResponse() },
+    }, HTTPServer::Protocol::HttpsProxy);
+    auto [webView, navigationDelegate] = loadPageForPrintProcess(server, true, false, nil, false);
+    waitForEmbeddedPDF(webView.get());
+
+    auto [drawnInPrintProcess, drawnAfterPrintProcessFailed] = printProcessDrawingCounts(webView.get());
+    RetainPtr data = createPDF(webView.get());
+    ASSERT_NOT_NULL(data.get());
+    expectPDFText(data.get(), @[ @"Mainframe", @"Subframe", embeddedPDFText ]);
+    EXPECT_TRUE(imageBitsPerComponentOnFirstPage(data.get()).isEmpty());
+
+    auto counts = printProcessDrawingCounts(webView.get());
+    EXPECT_EQ(counts.first, drawnInPrintProcess + 1);
+    EXPECT_EQ(counts.second, drawnAfterPrintProcessFailed);
+}
+
+// Where Lockdown Mode stops CoreGraphics from parsing PDFs, the page can't show the PDF and prints the
+// page without it, like it does without Site Isolation. Elsewhere (iOS simulator), the PDF prints as vectors.
+TEST(SiteIsolation, PrintProcessDrawsPageWithEmbeddedPDFInLockdownMode)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { embeddedPDFMainframeHTML } },
+        { "/subframe"_s, { embeddedPDFSubframeHTML } },
+        { "/text.pdf"_s, pdfWithTextResponse() },
+    }, HTTPServer::Protocol::HttpsProxy);
+    auto [webView, navigationDelegate] = loadPageForPrintProcess(server, true, true, nil, false);
+    EXPECT_TRUE(Util::waitFor([&] {
+        return printingLaunchesPrintProcess(webView.get());
+    }));
+
+    auto [drawnInPrintProcess, drawnAfterPrintProcessFailed] = printProcessDrawingCounts(webView.get());
+    RetainPtr data = createPDF(webView.get());
+    ASSERT_NOT_NULL(data.get());
+    expectPDFText(data.get(), @[ @"Mainframe", @"Subframe" ]);
+#if HAVE(LOCKDOWN_MODE_PDF_ADDITIONS)
+    EXPECT_FALSE(pdfHasText(data.get(), embeddedPDFText));
+#else
+    EXPECT_TRUE(pdfHasText(data.get(), embeddedPDFText));
+#endif
+    EXPECT_TRUE(imageBitsPerComponentOnFirstPage(data.get()).isEmpty());
+
+    auto counts = printProcessDrawingCounts(webView.get());
+    EXPECT_EQ(counts.first, drawnInPrintProcess + 1);
+    EXPECT_EQ(counts.second, drawnAfterPrintProcessFailed);
+}
+
+TEST(SiteIsolation, GPUProcessDrawsEmbeddedPDFAsImageWithoutPrintProcess)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { embeddedPDFMainframeHTML } },
+        { "/subframe"_s, { embeddedPDFSubframeHTML } },
+        { "/text.pdf"_s, pdfWithTextResponse() },
+    }, HTTPServer::Protocol::HttpsProxy);
+    auto [webView, navigationDelegate] = loadPageForPrintProcess(server, false, false, nil, false);
+    waitForEmbeddedPDF(webView.get());
+
+    RetainPtr data = createPDF(webView.get());
+    ASSERT_NOT_NULL(data.get());
+    expectPDFText(data.get(), @[ @"Mainframe", @"Subframe" ]);
+    EXPECT_FALSE(pdfHasText(data.get(), embeddedPDFText));
+    EXPECT_FALSE(imageBitsPerComponentOnFirstPage(data.get()).isEmpty());
+}
+
+TEST(SiteIsolation, GPUProcessDrawsEmbeddedPDFAsImageWhenPrintProcessDoesNotReply)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { embeddedPDFMainframeHTML } },
+        { "/subframe"_s, { embeddedPDFSubframeHTML } },
+        { "/text.pdf"_s, pdfWithTextResponse() },
+    }, HTTPServer::Protocol::HttpsProxy);
+    auto [webView, navigationDelegate] = loadPageForPrintProcess(server, true, false, nil, false);
+    waitForEmbeddedPDF(webView.get());
+
+    computePagesForPrinting(webView.get());
+    auto printProcess = printProcessIdentifier(webView.get());
+    ASSERT_NE(printProcess, 0);
+
+    auto [drawnInPrintProcess, drawnAfterPrintProcessFailed] = printProcessDrawingCounts(webView.get());
+    kill(printProcess, SIGSTOP);
+    RetainPtr data = createPDF(webView.get());
+    kill(printProcess, SIGCONT);
+    ASSERT_NOT_NULL(data.get());
+    expectPDFText(data.get(), @[ @"Mainframe", @"Subframe" ]);
+    EXPECT_FALSE(pdfHasText(data.get(), embeddedPDFText));
+    EXPECT_FALSE(imageBitsPerComponentOnFirstPage(data.get()).isEmpty());
 
     auto counts = printProcessDrawingCounts(webView.get());
     EXPECT_EQ(counts.first, drawnInPrintProcess);
@@ -24758,6 +24804,127 @@ TEST(SiteIsolation, CrossSiteIframeProcessesDoNotReportMainFrameScroll)
     EXPECT_EQ(pageScrollsForMainFrameScrollTo(300), 1u);
 }
 
+#if ENABLE(IPC_TESTING_API)
+
+// When a web process's hit test for a mouse, wheel or modifier-flags event reaches a frame hosted by another process, it
+// replies with that frame and the point in its coordinates, and the UI process re-sends the event there. A web process
+// controls that reply, so the UI process must only follow it to a frame inside the part of this page it hosts.
+
+static std::pair<RetainPtr<TestWKWebView>, RetainPtr<TestNavigationDelegate>> loadedViewForEventRedispatch(const HTTPServer& server)
+{
+    RetainPtr configuration = server.httpsProxyConfiguration();
+    setFeatureEnabled(configuration.get(), @"IPCTestingAPIEnabled", true);
+    setFeatureEnabled(configuration.get(), @"IgnoreInvalidMessageWhenIPCTestingAPIEnabled", true);
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration, CGRectMake(0, 0, 800, 600));
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+    [webView waitForNextPresentationUpdate];
+    return { webView, navigationDelegate };
+}
+
+// Counts the requests with the given message name that the main frame's process receives, and answers each one as if the
+// event were over the main frame itself, hosted by another process. The reply arguments are a JavaScript array expression
+// in which `remote` stands for the encoded RemoteUserInputEventData.
+static void countEventRequestsAndForgeRedispatchToTheSourceFrame(TestWKWebView *webView, NSString *messageName, NSString *replyArguments)
+{
+    [webView objectByEvaluatingJavaScript:[NSString stringWithFormat:@"(() => {"
+        "    window.eventRequestCounts = window.eventRequestCounts ?? { };"
+        "    window.eventRequestCounts['%1$@'] = 0;"
+        "    const requestName = IPC.messages['%1$@'].name;"
+        "    const replyName = IPC.messages['%1$@Reply'].name;"
+        "    const target = BigInt(IPC.frameID[0]);"
+        "    IPC.addIncomingMessageListener('UI', message => {"
+        "        if (message.name !== requestName || message.listenerID === undefined)"
+        "            return;"
+        "        if (++window.eventRequestCounts['%1$@'] > 3)"
+        "            return;"
+        "        const remote = ["
+        "            { type: 'FrameID', value: [target] },"
+        "            { type: 'double', value: 10 },"
+        "            { type: 'double', value: 10 },"
+        "        ];"
+        "        IPC.sendMessage('UI', message.listenerID, replyName, %2$@);"
+        "    });"
+        "})(); true", messageName, replyArguments]];
+}
+
+static int eventRequestCount(TestWKWebView *webView, NSString *messageName)
+{
+    return [[webView objectByEvaluatingJavaScript:[NSString stringWithFormat:@"window.eventRequestCounts['%@']", messageName]] intValue];
+}
+
+// Following the forged reply would send the same event back to the same process.
+static void expectEventRedispatchToTheSourceFrameIsRejected(TestWKWebView *webView, NSString *messageName)
+{
+    EXPECT_TRUE(Util::waitFor([&] {
+        return eventRequestCount(webView, messageName) >= 1;
+    }));
+    Util::runFor(0.5_s);
+    EXPECT_EQ(1, eventRequestCount(webView, messageName));
+    RetainPtr invalidMessage = [webView stringByEvaluatingJavaScript:@"(() => {"
+        "const reply = IPC.sendSyncMessage('UI', 0, IPC.messages.WebProcessProxy_TakeInvalidMessageStringForTesting.name, 1000, []);"
+        "return reply?.arguments?.[0]?.value ?? '';"
+        "})()"];
+    EXPECT_TRUE([invalidMessage containsString:@"Message check failed"]);
+}
+
+TEST(SiteIsolation, MouseEventRedispatchToTheSourceFrameIsRejected)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { mainFrameTextWithCrossOriginIframe } },
+        { "/iframe"_s, { "<body>subframe text</body>"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    auto [webView, navigationDelegate] = loadedViewForEventRedispatch(server);
+    // bool handled, then std::optional<RemoteUserInputEventData>.
+    countEventRequestsAndForgeRedispatchToTheSourceFrame(webView.get(), @"WebPage_MouseEvent", @"[{ type: 'bool', value: 0 }, { type: 'bool', value: 1 }, ...remote]");
+    [webView mouseMoveToPoint:NSMakePoint(10, 590) withFlags:0];
+    expectEventRedispatchToTheSourceFrameIsRejected(webView.get(), @"WebPage_MouseEvent");
+}
+
+TEST(SiteIsolation, WheelEventRedispatchToTheSourceFrameIsRejected)
+{
+    HTTPServer server({
+        // A non-passive wheel listener makes the main frame's process handle the event, rather than only the UI process.
+        { "/mainframe"_s, { makeString("<script>addEventListener('wheel', () => { }, { passive: false })</script>"_s, mainFrameTextWithCrossOriginIframe) } },
+        { "/iframe"_s, { "<body>subframe text</body>"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    auto [webView, navigationDelegate] = loadedViewForEventRedispatch(server);
+    // std::optional<ScrollingNodeID>, std::optional<WheelScrollGestureState>, bool handled, then std::optional<RemoteUserInputEventData>.
+    countEventRequestsAndForgeRedispatchToTheSourceFrame(webView.get(), @"WebPage_HandleWheelEvent", @"[{ type: 'bool', value: 0 }, { type: 'bool', value: 0 }, { type: 'bool', value: 0 }, { type: 'bool', value: 1 }, ...remote]");
+    [webView wheelEventAtPoint:CGPointMake(10, 590) wheelDelta:CGSizeMake(0, -10)];
+    expectEventRedispatchToTheSourceFrameIsRejected(webView.get(), @"WebPage_HandleWheelEvent");
+}
+
+TEST(SiteIsolation, ModifierFlagsHitTestRedispatchToTheSourceFrameIsRejected)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { mainFrameTextWithCrossOriginIframe } },
+        { "/iframe"_s, { "<body>subframe text</body>"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    auto location = NSMakePoint(10, 590);
+    LocalEventMonitorSwizzler localMonitorSwizzler;
+    // The flags-changed monitor takes the mouse location from the window, which a test can't move.
+    InstanceMethodSwizzler mouseLocationSwizzler {
+        NSWindow.class,
+        @selector(mouseLocationOutsideOfEventStream),
+        imp_implementationWithBlock(^{
+            return location;
+        })
+    };
+
+    auto [webView, navigationDelegate] = loadedViewForEventRedispatch(server);
+    [webView _createFlagsChangedEventMonitorForTesting];
+    // Variant<WebHitTestResultData, RemoteUserInputEventData>, then OptionSet<WebEventModifier>.
+    countEventRequestsAndForgeRedispatchToTheSourceFrame(webView.get(), @"WebPage_PerformHitTestForModifierFlagsChangeOnMouseEvent", @"[{ type: 'uint8_t', value: 1 }, ...remote, { type: 'uint8_t', value: 0 }]");
+    localMonitorSwizzler.sendEventToMonitor([NSEvent mouseEventWithType:NSEventTypeMouseMoved location:location modifierFlags:NSEventModifierFlagCommand timestamp:0 windowNumber:[[webView hostWindow] windowNumber] context:nil eventNumber:0 clickCount:0 pressure:0]);
+    expectEventRedispatchToTheSourceFrameIsRejected(webView.get(), @"WebPage_PerformHitTestForModifierFlagsChangeOnMouseEvent");
+}
+
+#endif // ENABLE(IPC_TESTING_API)
+
 TEST(SiteIsolation, CloseWhileDispatchingNavigateEventBeforeProcessSwap)
 {
     HTTPServer server({
@@ -24784,6 +24951,184 @@ TEST(SiteIsolation, CloseWhileDispatchingNavigateEventBeforeProcessSwap)
     // Give the reply a chance to arrive. This used to crash in WebPageProxy::continueNavigationInNewProcess.
     Util::runFor(0.5_s);
 }
+
+#if ENABLE(IPC_TESTING_API)
+
+// acceptsFirstMouse asks the main frame's process, then each process that answers with a frame hosted by another
+// process, in a loop that blocks the UI process. A web process controls those answers, so the UI process must only
+// follow one to a frame inside the part of this page that the answering process hosts, and must kill a process that
+// sends any other.
+
+static std::pair<RetainPtr<TestWKWebView>, RetainPtr<TestNavigationDelegate>> loadedViewForAcceptsFirstMouseRedispatch(WKWebViewConfiguration *configuration, NSString *url)
+{
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration, CGRectMake(0, 0, 800, 600));
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:url]]];
+    [navigationDelegate waitForDidFinishNavigation];
+    return { webView, navigationDelegate };
+}
+
+static RetainPtr<WKWebViewConfiguration> acceptsFirstMouseRedispatchConfiguration(const HTTPServer& server)
+{
+    RetainPtr configuration = server.httpsProxyConfiguration();
+    setFeatureEnabled(configuration.get(), @"IPCTestingAPIEnabled", true);
+    return configuration;
+}
+
+// AppKit only asks a view in an inactive window whether it accepts the first mouse, and WebKit only says yes over a
+// range selection. TestWKWebView's own window is always key.
+static RetainPtr<NSWindow> moveToInactiveWindowWithSelection(TestWKWebView *webView)
+{
+    [webView objectByEvaluatingJavaScript:@"getSelection().setBaseAndExtent(document.body.firstChild, 0, document.body.firstChild, 4); true"];
+    RetainPtr window = adoptNS([[NSWindow alloc] initWithContentRect:[webView frame] styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO]);
+    [[window contentView] addSubview:webView];
+    [webView waitForNextPresentationUpdate];
+    EXPECT_FALSE([window isKeyWindow]);
+    return window;
+}
+
+static void sendAcceptsFirstMouseOverMainFrameText(TestWKWebView *webView, NSWindow *window)
+{
+    // The window's coordinates are flipped.
+    NSPoint location = NSMakePoint(10, NSHeight([webView frame]) - 10);
+    [webView acceptsFirstMouse:[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:location modifierFlags:0 timestamp:0 windowNumber:window.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1]];
+}
+
+static RetainPtr<NSString> acceptsFirstMouseFrameIdentifier(TestWKWebView *webView)
+{
+    return [webView stringByEvaluatingJavaScript:@"IPC.frameID[0].toString()"];
+}
+
+// Counts the RequestAcceptsFirstMouse messages the web view's main frame process receives. If a target frame is given,
+// answers the first few as if the mouse were over that frame, hosted by another process. Stopping after a few keeps a
+// UI process that follows every answer from looping forever.
+static void countAcceptsFirstMouseRequestsAndForgeRedispatch(TestWKWebView *webView, NSString *forgedTargetFrameID = nil)
+{
+    // The forged answer has to arrive within the UI process's 250 ms wait, so look up the message names up front.
+    [webView objectByEvaluatingJavaScript:[NSString stringWithFormat:@"window.acceptsFirstMouseRequestCount = 0;"
+        "const requestName = IPC.messages.WebPage_RequestAcceptsFirstMouse.name;"
+        "const answerName = IPC.messages.WebPageProxy_HandleAcceptsFirstMouse.name;"
+        "IPC.addIncomingMessageListener('UI', message => {"
+        "    if (message.name !== requestName)"
+        "        return;"
+        "    ++window.acceptsFirstMouseRequestCount;"
+        "    const target = '%@';"
+        "    if (!target || window.acceptsFirstMouseRequestCount > 3)"
+        "        return;"
+        "    IPC.sendMessage('UI', IPC.pageID, answerName, ["
+        "        { type: 'uint8_t', value: 1 },"
+        "        { type: 'FrameID', value: [BigInt(target)] },"
+        "        { type: 'double', value: 10 },"
+        "        { type: 'double', value: 10 },"
+        "    ]);"
+        "}); true", forgedTargetFrameID ?: @""]];
+}
+
+static int acceptsFirstMouseRequestCount(TestWKWebView *webView)
+{
+    return [[webView objectByEvaluatingJavaScript:@"window.acceptsFirstMouseRequestCount"] intValue];
+}
+
+TEST(SiteIsolation, AcceptsFirstMouseRedispatchToTheSourceFrameIsRejected)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { mainFrameTextWithCrossOriginIframe } },
+        { "/iframe"_s, { "<body>subframe text</body>"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    auto [webView, navigationDelegate] = loadedViewForAcceptsFirstMouseRedispatch(acceptsFirstMouseRedispatchConfiguration(server).get(), @"https://example.com/mainframe");
+    RetainPtr window = moveToInactiveWindowWithSelection(webView.get());
+    __block bool didTerminate = false;
+    navigationDelegate.get().webContentProcessDidTerminate = ^(WKWebView *, _WKProcessTerminationReason) {
+        didTerminate = true;
+    };
+
+    // Following this answer would send the same request back to the same process, so the process that sent it is killed.
+    countAcceptsFirstMouseRequestsAndForgeRedispatch(webView.get(), acceptsFirstMouseFrameIdentifier(webView.get()).get());
+    sendAcceptsFirstMouseOverMainFrameText(webView.get(), window.get());
+    EXPECT_TRUE(Util::runFor(&didTerminate, 5_s));
+}
+
+TEST(SiteIsolation, AcceptsFirstMouseRedispatchToFrameInAnotherPageIsRejected)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { mainFrameTextWithCrossOriginIframe } },
+        { "/iframe"_s, { "<body>subframe text</body>"_s } },
+        { "/other"_s, { "<body>another page</body>"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    RetainPtr configuration = acceptsFirstMouseRedispatchConfiguration(server);
+    auto [webView, navigationDelegate] = loadedViewForAcceptsFirstMouseRedispatch(configuration.get(), @"https://example.com/mainframe");
+    auto [otherWebView, otherNavigationDelegate] = loadedViewForAcceptsFirstMouseRedispatch(configuration.get(), @"https://apple.com/other");
+    EXPECT_NE([webView _webProcessIdentifier], [otherWebView _webProcessIdentifier]);
+    RetainPtr window = moveToInactiveWindowWithSelection(webView.get());
+    __block bool didTerminate = false;
+    navigationDelegate.get().webContentProcessDidTerminate = ^(WKWebView *, _WKProcessTerminationReason) {
+        didTerminate = true;
+    };
+
+    // Following this answer would send the request into the other page's process, so the process that sent it is killed.
+    countAcceptsFirstMouseRequestsAndForgeRedispatch(otherWebView.get());
+    countAcceptsFirstMouseRequestsAndForgeRedispatch(webView.get(), acceptsFirstMouseFrameIdentifier(otherWebView.get()).get());
+    sendAcceptsFirstMouseOverMainFrameText(webView.get(), window.get());
+    EXPECT_TRUE(Util::runFor(&didTerminate, 5_s));
+    EXPECT_EQ(0, acceptsFirstMouseRequestCount(otherWebView.get()));
+}
+
+#endif // ENABLE(IPC_TESTING_API)
+
+#if USE(RUNNINGBOARD)
+TEST(SiteIsolation, IFrameProcessFollowsInactiveSchedulingPolicy)
+{
+    HTTPServer server({
+        { "/example"_s, { "<iframe src='https://webkit.org/iframe'></iframe>"_s } },
+        { "/iframe"_s, { "hi"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    RetainPtr configuration = server.httpsProxyConfiguration();
+    configuration.get().preferences.inactiveSchedulingPolicy = WKInactiveSchedulingPolicyThrottle;
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration, CGRectMake(0, 0, 800, 600));
+
+    [webView setHidden:YES];
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    pid_t iframeProcess = [webView firstChildFrame]._processIdentifier;
+    EXPECT_NE(iframeProcess, [webView _webProcessIdentifier]);
+
+    EXPECT_TRUE(Util::waitFor([&] {
+        return [[webView _processAssertionTypeForTesting] isEqualToString:@"near-suspended"]
+            && [[webView _processAssertionTypeForTestingInProcess:iframeProcess] isEqualToString:@"near-suspended"];
+    }));
+}
+
+TEST(SiteIsolation, InactiveSchedulingPolicyChangeAfterLoadApplies)
+{
+    HTTPServer server({
+        { "/example"_s, { "<iframe src='https://webkit.org/iframe'></iframe>"_s } },
+        { "/iframe"_s, { "hi"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    RetainPtr configuration = server.httpsProxyConfiguration();
+    configuration.get().preferences.inactiveSchedulingPolicy = WKInactiveSchedulingPolicySuspend;
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration, CGRectMake(0, 0, 800, 600));
+
+    [webView setHidden:YES];
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+    pid_t iframeProcess = [webView firstChildFrame]._processIdentifier;
+    EXPECT_NE(iframeProcess, [webView _webProcessIdentifier]);
+
+    EXPECT_TRUE(Util::waitFor([&] {
+        return ![webView _processAssertionTypeForTesting] && ![webView _processAssertionTypeForTestingInProcess:iframeProcess];
+    }));
+
+    [webView configuration].preferences.inactiveSchedulingPolicy = WKInactiveSchedulingPolicyThrottle;
+    EXPECT_TRUE(Util::waitFor([&] {
+        return [[webView _processAssertionTypeForTesting] isEqualToString:@"near-suspended"]
+            && [[webView _processAssertionTypeForTestingInProcess:iframeProcess] isEqualToString:@"near-suspended"];
+    }));
+}
+#endif
 
 } // namespace TestWebKitAPI
 

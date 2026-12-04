@@ -36,6 +36,7 @@
 #import <WebCore/TextRecognitionResult.h>
 #import <pal/spi/cocoa/FeatureFlagsSPI.h>
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/MonotonicTime.h>
 #import <wtf/RobinHoodHashSet.h>
 #import <wtf/RunLoop.h>
@@ -168,7 +169,7 @@ static TextRecognitionResult makeTextRecognitionResult(VKCImageAnalysisTranslati
 
     for (VKCTranslatedParagraph *paragraph in paragraphs.get()) {
         if (!paragraph.text.length) {
-            RELEASE_LOG(Translation, "[#%{public}s] Skipping empty translation paragraph", transactionID.loggingString().utf8());
+            RELEASE_LOG(Translation, "[#%{public}s] Skipping empty translation paragraph", makeUTF8CString(transactionID.loggingString()));
             continue;
         }
 
@@ -203,20 +204,20 @@ void requestVisualTranslation(VKCImageAnalyzer *analyzer, NSURL *imageURL, const
     static auto imageAnalysisRequestID = TransactionID::generateMonotonic();
     auto currentRequestID = imageAnalysisRequestID.increment();
     if (shouldLogFullImageTranslationResults())
-        RELEASE_LOG(Translation, "[#%{public}s] Image translation started for %{private}@", currentRequestID.loggingString().utf8(), imageURL);
+        RELEASE_LOG(Translation, "[#%{public}s] Image translation started for %{private}@", makeUTF8CString(currentRequestID.loggingString()), imageURL);
     else
-        RELEASE_LOG(Translation, "[#%{public}s] Image translation started", currentRequestID.loggingString().utf8());
+        RELEASE_LOG(Translation, "[#%{public}s] Image translation started", makeUTF8CString(currentRequestID.loggingString()));
     auto request = createImageAnalyzerRequest(image, VKAnalysisTypeText);
     [analyzer processRequest:request.get() progressHandler:nil completionHandler:makeBlockPtr([completion = WTF::move(completion), sourceLocale, targetLocale, currentRequestID, startTime] (VKCImageAnalysis *analysis, NSError *analysisError) mutable {
         callOnMainRunLoop([completion = WTF::move(completion), analysis = RetainPtr { analysis }, analysisError = RetainPtr { analysisError }, sourceLocale, targetLocale, currentRequestID, startTime] () mutable {
             auto imageAnalysisDelay = MonotonicTime::now() - startTime;
             if (!analysis) {
-                RELEASE_LOG(Translation, "[#%{public}s] Image translation failed in %.3f sec. (error: %{public}@)", currentRequestID.loggingString().utf8(), imageAnalysisDelay.seconds(), analysisError.get());
+                RELEASE_LOG(Translation, "[#%{public}s] Image translation failed in %.3f sec. (error: %{public}@)", makeUTF8CString(currentRequestID.loggingString()), imageAnalysisDelay.seconds(), analysisError.get());
                 return completion({ });
             }
 
             if (![analysis hasResultsForAnalysisTypes:VKAnalysisTypeText]) {
-                RELEASE_LOG(Translation, "[#%{public}s] Image translation completed in %.3f sec. (no text)", currentRequestID.loggingString().utf8(), imageAnalysisDelay.seconds());
+                RELEASE_LOG(Translation, "[#%{public}s] Image translation completed in %.3f sec. (no text)", makeUTF8CString(currentRequestID.loggingString()), imageAnalysisDelay.seconds());
                 return completion({ });
             }
 
@@ -230,15 +231,15 @@ void requestVisualTranslation(VKCImageAnalyzer *analyzer, NSURL *imageURL, const
                     stringToLog.append(String { info.string });
                     firstLine = false;
                 }
-                RELEASE_LOG(Translation, "[#%{public}s] Image translation recognized text in %.3f sec. (line count: %zu): \"%{private}s\"", currentRequestID.loggingString().utf8(), imageAnalysisDelay.seconds(), allLines.get().count, stringToLog.toString().utf8());
+                RELEASE_LOG(Translation, "[#%{public}s] Image translation recognized text in %.3f sec. (line count: %zu): \"%{private}s\"", makeUTF8CString(currentRequestID.loggingString()), imageAnalysisDelay.seconds(), allLines.get().count, makeUTF8CString(stringToLog.toString()));
             } else
-                RELEASE_LOG(Translation, "[#%{public}s] Image translation recognized text in %.3f sec. (line count: %zu)", currentRequestID.loggingString().utf8(), imageAnalysisDelay.seconds(), allLines.get().count);
+                RELEASE_LOG(Translation, "[#%{public}s] Image translation recognized text in %.3f sec. (line count: %zu)", makeUTF8CString(currentRequestID.loggingString()), imageAnalysisDelay.seconds(), allLines.get().count);
 
             auto translationStartTime = MonotonicTime::now();
             auto completionBlock = makeBlockPtr([completion = WTF::move(completion), currentRequestID, translationStartTime](VKCImageAnalysisTranslation *translation, NSError *error) mutable {
                 auto translationDelay = MonotonicTime::now() - translationStartTime;
                 if (error) {
-                    RELEASE_LOG(Translation, "[#%{public}s] Image translation failed in %.3f sec. (error: %{public}@)", currentRequestID.loggingString().utf8(), translationDelay.seconds(), error);
+                    RELEASE_LOG(Translation, "[#%{public}s] Image translation failed in %.3f sec. (error: %{public}@)", makeUTF8CString(currentRequestID.loggingString()), translationDelay.seconds(), error);
                     return completion({ });
                 }
 
@@ -251,9 +252,9 @@ void requestVisualTranslation(VKCImageAnalyzer *analyzer, NSURL *imageURL, const
                         stringToLog.append(String { paragraph.text });
                         firstLine = false;
                     }
-                    RELEASE_LOG(Translation, "[#%{public}s] Image translation completed in %.3f sec. (paragraph count: %zu): \"%{private}s\"", currentRequestID.loggingString().utf8(), translationDelay.seconds(), translation.paragraphs.count, stringToLog.toString().utf8());
+                    RELEASE_LOG(Translation, "[#%{public}s] Image translation completed in %.3f sec. (paragraph count: %zu): \"%{private}s\"", makeUTF8CString(currentRequestID.loggingString()), translationDelay.seconds(), translation.paragraphs.count, makeUTF8CString(stringToLog.toString()));
                 } else
-                    RELEASE_LOG(Translation, "[#%{public}s] Image translation completed in %.3f sec. (paragraph count: %zu)", currentRequestID.loggingString().utf8(), translationDelay.seconds(), translation.paragraphs.count);
+                    RELEASE_LOG(Translation, "[#%{public}s] Image translation completed in %.3f sec. (paragraph count: %zu)", makeUTF8CString(currentRequestID.loggingString()), translationDelay.seconds(), translation.paragraphs.count);
 
                 completion(makeTextRecognitionResult(translation, currentRequestID));
             });
@@ -421,10 +422,10 @@ static WorkQueue& textRecognitionQueueSingleton()
     return queue.get();
 }
 
-void recognizeText(CGImageRef image, std::optional<TextRecognitionLevel> level, CompletionHandler<void(NSString *, NSError *)>&& completion)
+void recognizeTextLines(CGImageRef image, std::optional<TextRecognitionLevel> level, CompletionHandler<void(Vector<RecognizedTextLine>&&, NSError *)>&& completion)
 {
     textRecognitionQueueSingleton().dispatch([level, image = retainPtr(image), completion = WTF::move(completion)] mutable {
-        __block RetainPtr<NSString> resultText;
+        __block Vector<RecognizedTextLine> lines;
         __block RetainPtr<NSError> error;
         RetainPtr request = adoptNS([PAL::allocVNRecognizeTextRequestInstance() initWithCompletionHandler:^(VNRequest *request, NSError *requestError) {
             if (requestError) {
@@ -433,24 +434,15 @@ void recognizeText(CGImageRef image, std::optional<TextRecognitionLevel> level, 
             }
 
             RetainPtr observations = dynamic_objc_cast<NSArray>(request.results);
-            if (![observations count]) {
-                resultText = @"";
-                return;
-            }
-
-            RetainPtr resultBuffer = adoptNS([NSMutableString new]);
             for (VNRecognizedTextObservation *observation in observations.get()) {
                 RetainPtr best = [[observation topCandidates:1] firstObject];
                 if (!best)
                     continue;
 
-                if ([resultBuffer length])
-                    [resultBuffer appendString:@" "];
-
-                [resultBuffer appendString:retainPtr([best string]).get()];
+                WebCore::FloatRect rect { observation.boundingBox };
+                rect.setY(1 - rect.maxY());
+                lines.append({ String { retainPtr([best string]).get() }, rect });
             }
-
-            resultText = resultBuffer;
         }]);
 
         if (level) {
@@ -478,12 +470,25 @@ void recognizeText(CGImageRef image, std::optional<TextRecognitionLevel> level, 
             }];
         }
 
-        RunLoop::mainSingleton().dispatch([resultText = WTF::move(resultText), error = WTF::move(error), completion = WTF::move(completion)] mutable {
-            if (error)
-                completion(nil, error.get());
-            else
-                completion(resultText.get(), nil);
+        RunLoop::mainSingleton().dispatch([lines = WTF::move(lines), error = WTF::move(error), completion = WTF::move(completion)] mutable {
+            completion(WTF::move(lines), error.get());
         });
+    });
+}
+
+void recognizeText(CGImageRef image, std::optional<TextRecognitionLevel> level, CompletionHandler<void(NSString *, NSError *)>&& completion)
+{
+    recognizeTextLines(image, level, [completion = WTF::move(completion)](auto&& lines, NSError *error) mutable {
+        if (error)
+            return completion(nil, error);
+
+        SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr text = adoptNS([NSMutableString new]);
+        for (auto& line : borrow(lines)) {
+            if ([text length])
+                [text appendString:@" "];
+            [text appendString:line.text.createNSString().get()];
+        }
+        completion(text.get(), nil);
     });
 }
 

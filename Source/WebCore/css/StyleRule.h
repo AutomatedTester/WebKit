@@ -126,7 +126,7 @@ public:
     ~StyleRule();
 
     const CSSSelectorList& selectorList() const LIFETIME_BOUND { return m_selectorList; }
-    const StyleProperties& properties() const { return m_properties.get(); }
+    const StyleProperties& properties() const LIFETIME_BOUND { return m_properties.get(); }
     MutableStyleProperties& mutableProperties();
 
     bool isSplitRule() const { return m_isSplitRule; }
@@ -143,7 +143,9 @@ public:
 
     void adoptSelectorList(CSSSelectorList&&);
 #if ENABLE(CSS_SELECTOR_JIT)
-    CompiledSelector& compiledSelectorForListIndex(unsigned index) const;
+    bool hasCompiledSelectors() const { return !m_compiledSelectors.isEmpty(); }
+    void ensureCompiledSelectors() const;
+    NODELETE CompiledSelector& compiledSelectorForListIndex(unsigned index) const;
     void releaseCompiledSelectors() const { m_compiledSelectors = { }; }
 #endif
 
@@ -213,7 +215,7 @@ public:
     static Ref<StyleRuleFontFace> create(Ref<StyleProperties>&& properties) { return adoptRef(*new StyleRuleFontFace(WTF::move(properties))); }
     ~StyleRuleFontFace();
 
-    const StyleProperties& properties() const { return m_properties; }
+    const StyleProperties& properties() const LIFETIME_BOUND { return m_properties; }
     MutableStyleProperties& mutableProperties();
 
     Ref<StyleRuleFontFace> copy() const { return adoptRef(*new StyleRuleFontFace(*this)); }
@@ -293,7 +295,7 @@ public:
     ~StyleRulePage();
 
     const CSSSelector& selector() const LIFETIME_BOUND { return m_selectorList.first(); }
-    const StyleProperties& properties() const { return m_properties; }
+    const StyleProperties& properties() const LIFETIME_BOUND { return m_properties; }
     MutableStyleProperties& mutableProperties();
 
     void wrapperAdoptSelectorList(CSSSelectorList&& selectors) { m_selectorList = WTF::move(selectors); }
@@ -503,12 +505,14 @@ inline void StyleRule::adoptSelectorList(CSSSelectorList&& selectors)
 
 #if ENABLE(CSS_SELECTOR_JIT)
 
-inline CompiledSelector& StyleRule::compiledSelectorForListIndex(unsigned index) const
+inline void StyleRule::ensureCompiledSelectors() const
 {
-    ASSERT(index < m_selectorList.size());
-
     if (m_compiledSelectors.isEmpty())
         m_compiledSelectors = FixedVector<CompiledSelector>(m_selectorList.size());
+}
+
+inline CompiledSelector& StyleRule::compiledSelectorForListIndex(unsigned index) const
+{
     return m_compiledSelectors[index];
 }
 

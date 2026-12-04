@@ -142,7 +142,7 @@ enum class DOMPasteAccessCategory : uint8_t;
 enum class DOMPasteAccessResponse : uint8_t;
 enum class DOMPasteRequiresInteraction : bool;
 enum class ScrollIsAnimated : bool;
-enum class InterruptScrollAnimation : bool;
+enum class InterruptScrollAnimation : uint8_t;
 
 struct AppHighlight;
 struct AriaNotifyData;
@@ -498,6 +498,9 @@ public:
     virtual void doneWithKeyEvent(const NativeWebKeyboardEvent&, bool wasEventHandled) = 0;
 #if ENABLE(TOUCH_EVENTS)
     virtual void doneWithTouchEvent(const WebTouchEvent&, bool wasEventHandled) = 0;
+#endif
+#if ENABLE(COORDINATED_TOUCH_EVENTS)
+    virtual bool isTouchPanInProgress() const { return false; }
 #endif
 #if ENABLE(IOS_TOUCH_EVENTS)
     virtual void doneDeferringTouchStart(bool preventNativeGestures) = 0;

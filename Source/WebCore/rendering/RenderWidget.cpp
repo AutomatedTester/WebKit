@@ -273,6 +273,18 @@ void RenderWidget::styleDidChange(Style::Difference diff, const Style::ComputedS
         if (RefPtr frameView = dynamicDowncast<LocalFrameView>(m_widget))
             protect(frameView->frame())->frameOwnerZoomDidChange();
     }
+
+    // This is a subset of RenderElement::visibleToHitTesting(), only considering styles. Keep in sync.
+    auto isStyleVisibleToHitTesting = [](const Style::ComputedStyle& style) {
+        return style.visibility() == Visibility::Visible && !style.isForceHidden() && style.usedPointerEvents() != PointerEvents::None;
+    };
+
+    // If this is a frame and its own or an ancestor's visibility to hit testing changes, the
+    // iframe needs to check if it becomes scrollable.
+    if (oldStyle && isStyleVisibleToHitTesting(*oldStyle) != isStyleVisibleToHitTesting(style())) {
+        if (RefPtr frameView = dynamicDowncast<LocalFrameView>(m_widget))
+            frameView->frameOwnerVisibleToHitTestingDidChange();
+    }
 }
 
 void RenderWidget::paintContents(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
@@ -330,17 +342,18 @@ void RenderWidget::paintContents(PaintInfo& paintInfo, const LayoutPoint& paintO
         paintRect.move(-widgetPaintOffset.width(), -widgetPaintOffset.height());
     }
 
-    if (paintInfo.regionContext) {
+    CheckedPtr regionContext = paintInfo.regionContext;
+    if (regionContext) {
         AffineTransform transform;
         transform.translate(snappedPaintOffset);
-        paintInfo.regionContext->pushTransform(transform);
+        regionContext->pushTransform(transform);
     }
 
     // FIXME: Remove repaintrect enclosing/integral snapping when RenderWidget becomes device pixel snapped.
-    protect(m_widget)->paint(paintInfo.context(), enclosingIntRect(paintRect), paintInfo.requireSecurityOriginAccessForWidgets ? Widget::SecurityOriginPaintPolicy::AccessibleOriginOnly : Widget::SecurityOriginPaintPolicy::AnyOrigin, paintInfo.regionContext);
+    protect(m_widget)->paint(paintInfo.context(), enclosingIntRect(paintRect), paintInfo.requireSecurityOriginAccessForWidgets ? Widget::SecurityOriginPaintPolicy::AccessibleOriginOnly : Widget::SecurityOriginPaintPolicy::AnyOrigin, regionContext);
 
-    if (paintInfo.regionContext)
-        paintInfo.regionContext->popTransform();
+    if (regionContext)
+        regionContext->popTransform();
 
     if (!widgetPaintOffset.isZero())
         paintInfo.context().translate(-widgetPaintOffset);
@@ -353,69 +366,6 @@ void RenderWidget::paintContents(PaintInfo& paintInfo, const LayoutPoint& paintO
         }
         if (paintInfo.paintBehavior & PaintBehavior::DefaultAsynchronousImageDecode)
             frameView->setPaintBehavior(oldBehavior);
-    }
-}
-
-void RenderWidget::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-{
-    if (!shouldPaint(paintInfo, paintOffset))
-        return;
-
-    if (paintInfo.context().detectingContentfulPaint())
-        return;
-
-    LayoutPoint adjustedPaintOffset = paintOffset + location();
-
-    if (hasVisibleBoxDecorations() && (paintInfo.phase == PaintPhase::Foreground || paintInfo.phase == PaintPhase::Selection))
-        Paint::BoxDecorationPainter { *this, paintInfo, adjustedPaintOffset }.paintBoxDecorations();
-
-    if (paintInfo.phase == PaintPhase::Mask) {
-        Paint::MaskPainter { *this, paintInfo, adjustedPaintOffset }.paintMask();
-        return;
-    }
-
-    if ((paintInfo.phase == PaintPhase::Outline || paintInfo.phase == PaintPhase::SelfOutline) && hasOutline())
-        paintOutline(paintInfo, LayoutRect(adjustedPaintOffset, borderBoxSize()));
-
-    // FIXME: Shouldn't check if the frame view needs layout during event region painting. This is a workaround
-    // for the fact that non-composited frames depend on their enclosing compositing layer to perform an event
-    // region update on their behalf. See <https://webkit.org/b/210311> for more details.
-    RefPtr frameView = dynamicDowncast<LocalFrameView>(m_widget);
-    bool needsEventRegionContentPaint = paintInfo.phase == PaintPhase::EventRegion && frameView && !frameView->needsLayout();
-    if (paintInfo.phase != PaintPhase::Foreground && !needsEventRegionContentPaint)
-        return;
-
-    if (usedStyle().hasBorderRadius()) {
-        LayoutRect borderRect = LayoutRect(adjustedPaintOffset, borderBoxSize());
-
-        if (borderRect.isEmpty())
-            return;
-
-        // Push a clip if we have a border radius, since we want to round the foreground content that gets painted.
-        paintInfo.context().save();
-        clipToContentBoxShape(paintInfo.context(), adjustedPaintOffset, document().deviceScaleFactor());
-    }
-
-    if (m_widget && !isSkippedContentRoot(*this))
-        paintContents(paintInfo, paintOffset);
-
-    if (usedStyle().hasBorderRadius())
-        paintInfo.context().restore();
-
-    if (paintInfo.phase == PaintPhase::EventRegion || paintInfo.phase == PaintPhase::Accessibility)
-        return;
-
-    // Paint a partially transparent wash over selected widgets.
-    if (isSelected() && !document().printing()) {
-        LayoutRect rect = localSelectionRect();
-        rect.moveBy(adjustedPaintOffset);
-        paintInfo.context().fillRect(snappedIntRect(rect), selectionBackgroundColor());
-    }
-
-    if (hasLayer() && layer()->canResize()) {
-        ASSERT(layer()->scrollableArea());
-        auto controlsRects = layer()->scrollableArea()->overflowControlsRects();
-        layer()->scrollableArea()->paintResizer(paintInfo.context(), roundedIntPoint(adjustedPaintOffset), controlsRects.resizer, paintInfo.rect);
     }
 }
 
@@ -466,49 +416,6 @@ void RenderWidget::setSelectionState(HighlightState state)
 RenderWidget* RenderWidget::find(const Widget& widget)
 {
     return widgetRendererMap().get(&widget);
-}
-
-bool RenderWidget::nodeAtPoint(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction action)
-{
-    auto shouldHitTestChildFrameContent = request.allowsChildFrameContent() || (request.allowsVisibleChildFrameContent() && visibleToHitTesting(request));
-    RefPtr childFrameView = dynamicDowncast<LocalFrameView>(widget());
-    auto visibleWidgetRect = intersection(replacedContentPaintRect(), contentBoxRect());
-    auto childFrameContentIsVisibleAtLocation = [&] {
-        if (request.ignoreClipping())
-            return true;
-        auto rect = visibleWidgetRect;
-        rect.moveBy(accumulatedOffset + location());
-        return locationInContainer.intersects(rect);
-    };
-    if (shouldHitTestChildFrameContent && childFrameView && childFrameView->renderView() && childFrameContentIsVisibleAtLocation()) {
-        LayoutPoint adjustedLocation = accumulatedOffset + location();
-        LayoutPoint contentOffset = widgetContentLocation() - toIntSize(childFrameView->scrollPosition());
-        HitTestLocation newHitTestLocation(locationInContainer, -adjustedLocation - contentOffset);
-        HitTestRequest newHitTestRequest(request.type() | HitTestRequest::Type::ChildFrameHitTest);
-        HitTestResult childFrameResult(newHitTestLocation);
-
-        RefPtr document = childFrameView->frame().document();
-        if (!document)
-            return false;
-        bool isInsideChildFrame = document->hitTest(newHitTestRequest, newHitTestLocation, childFrameResult);
-
-        if (request.resultIsElementList())
-            result.append(childFrameResult, request);
-        else if (isInsideChildFrame)
-            result = childFrameResult;
-
-        if (isInsideChildFrame)
-            return true;
-    }
-
-    bool hadResult = result.innerNode();
-    bool inside = RenderReplaced::nodeAtPoint(request, result, locationInContainer, accumulatedOffset, action);
-
-    // Check to see if we are really over the widget itself (and not just in the border/padding area or the part of
-    // the content box that 'object-fit' and 'object-position' leave uncovered).
-    if ((inside || result.isRectBasedTest()) && !hadResult && result.innerNode() == &frameOwnerElement())
-        result.setIsOverWidget(visibleWidgetRect.contains(result.localPoint()));
-    return inside;
 }
 
 bool RenderWidget::requiresLayer() const

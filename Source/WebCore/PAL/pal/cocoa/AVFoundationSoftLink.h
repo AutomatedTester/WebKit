@@ -327,8 +327,6 @@ SOFT_LINK_CONSTANT_FOR_HEADER(PAL, AVFoundation, AVURLAssetClientBundleIdentifie
 #define AVURLAssetClientBundleIdentifierKey PAL::get_AVFoundation_AVURLAssetClientBundleIdentifierKeySingleton()
 SOFT_LINK_CONSTANT_MAY_FAIL_FOR_HEADER(PAL, AVFoundation, AVURLAssetHTTPCookiesKey, NSString *)
 #define AVURLAssetHTTPCookiesKey PAL::get_AVFoundation_AVURLAssetHTTPCookiesKeySingleton()
-SOFT_LINK_CONSTANT_MAY_FAIL_FOR_HEADER(PAL, AVFoundation, AVURLAssetRequiresCustomURLLoadingKey, NSString *)
-#define AVURLAssetRequiresCustomURLLoadingKey PAL::get_AVFoundation_AVURLAssetRequiresCustomURLLoadingKeySingleton()
 SOFT_LINK_CONSTANT_FOR_HEADER(PAL, AVFoundation, AVCaptureSessionRuntimeErrorNotification, NSString *)
 #define AVCaptureSessionRuntimeErrorNotification PAL::get_AVFoundation_AVCaptureSessionRuntimeErrorNotificationSingleton()
 SOFT_LINK_CONSTANT_FOR_HEADER(PAL, AVFoundation, AVCaptureSessionWasInterruptedNotification, NSString *)
@@ -459,6 +457,7 @@ SOFT_LINK_CONSTANT_MAY_FAIL_FOR_HEADER(PAL, AVFoundation, AVContentKeyRequestSho
 SOFT_LINK_CONSTANT_MAY_FAIL_FOR_HEADER(PAL, AVFoundation, AVContentKeyRequestRandomDeviceIdentifierSeedKey, NSString *)
 #define AVContentKeyRequestRandomDeviceIdentifierSeedKey PAL::get_AVFoundation_AVContentKeyRequestRandomDeviceIdentifierSeedKeySingleton()
 
+SPECIALIZE_OBJC_TYPE_TRAITS(AVAssetImageGenerator, PAL::getAVAssetImageGeneratorClassSingleton())
 SPECIALIZE_OBJC_TYPE_TRAITS(AVSampleBufferAudioRenderer, PAL::getAVSampleBufferAudioRendererClassSingleton())
 SPECIALIZE_OBJC_TYPE_TRAITS(AVSampleBufferDisplayLayer, PAL::getAVSampleBufferDisplayLayerClassSingleton())
 SPECIALIZE_OBJC_TYPE_TRAITS(AVSampleBufferVideoRenderer, PAL::getAVSampleBufferVideoRendererClassSingleton())
@@ -468,6 +467,10 @@ SPECIALIZE_OBJC_TYPE_TRAITS(AVContentKeySession, PAL::getAVContentKeySessionClas
 SPECIALIZE_OBJC_TYPE_TRAITS(AVMetadataItem, PAL::getAVMetadataItemClassSingleton())
 SPECIALIZE_OBJC_TYPE_TRAITS(AVPlayerItem, PAL::getAVPlayerItemClassSingleton())
 SPECIALIZE_OBJC_TYPE_TRAITS(AVSpeechUtterance, PAL::getAVSpeechUtteranceClassSingleton())
+
+#if HAVE(AVCAPTUREDEVICE)
+SPECIALIZE_OBJC_TYPE_TRAITS(AVCapturePhotoSettings, PAL::getAVCapturePhotoSettingsClassSingleton())
+#endif
 
 #endif // USE(AVFOUNDATION)
 

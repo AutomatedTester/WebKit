@@ -35,9 +35,7 @@
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleGridTrackSizingDirection.h"
 
-namespace WebCore {
-
-namespace GridLayoutFunctions {
+namespace WebCore::GridLayoutFunctions {
 
 NODELETE static inline bool marginStartIsAuto(const RenderBox& gridItem, Style::GridTrackSizingDirection direction)
 {
@@ -93,17 +91,17 @@ static ExtraMarginsFromSubgrids extraMarginForSubgrid(const RenderGrid& parent, 
     if (!hasRelativeOrKeywordOrAutoSizeForGridItem(parent, direction))
         availableSpace = parent.availableSpaceForGutters(direction);
 
-    RenderGrid& grandParent = downcast<RenderGrid>(*parent.parent());
+    CheckedRef grandParent = downcast<RenderGrid>(*parent.parent());
     ExtraMarginsFromSubgrids extraMargins;
     if (!startLine)
         extraMargins.addTrackStartMargin((direction == Style::GridTrackSizingDirection::Columns) ? parent.marginAndBorderAndPaddingStart() : parent.marginAndBorderAndPaddingBefore());
     else
-        extraMargins.addTrackStartMargin((parent.gridGap(direction, availableSpace) - grandParent.gridGap(direction)) / 2);
+        extraMargins.addTrackStartMargin((parent.gridGap(direction, availableSpace) - grandParent->gridGap(direction)) / 2);
 
     if (endLine == numTracks)
         extraMargins.addTrackEndMargin((direction == Style::GridTrackSizingDirection::Columns) ? parent.marginAndBorderAndPaddingEnd() : parent.marginAndBorderAndPaddingAfter());
     else
-        extraMargins.addTrackEndMargin((parent.gridGap(direction, availableSpace) - grandParent.gridGap(direction)) / 2);
+        extraMargins.addTrackEndMargin((parent.gridGap(direction, availableSpace) - grandParent->gridGap(direction)) / 2);
 
     return extraMargins;
 }
@@ -111,8 +109,8 @@ static ExtraMarginsFromSubgrids extraMarginForSubgrid(const RenderGrid& parent, 
 ExtraMarginsFromSubgrids extraMarginForSubgridAncestors(Style::GridTrackSizingDirection direction, const RenderBox& gridItem)
 {
     ExtraMarginsFromSubgrids extraMargins;
-    for (auto& currentAncestorSubgrid : ancestorSubgridsOfGridItem(gridItem, direction)) {
-        GridSpan span = currentAncestorSubgrid.gridSpanForGridItem(gridItem, direction);
+    for (CheckedRef currentAncestorSubgrid : ancestorSubgridsOfGridItem(gridItem, direction)) {
+        GridSpan span = currentAncestorSubgrid->gridSpanForGridItem(gridItem, direction);
         extraMargins += extraMarginForSubgrid(currentAncestorSubgrid, span.startLine(), span.endLine(), direction);
     }
     return extraMargins;
@@ -253,7 +251,8 @@ bool hasStretchableSizeInColumnAxis(const RenderBox& gridItem, const RenderGrid&
     if (!(columnAxisSize.isAuto() || columnAxisSize.isStretch()))
         return false;
 
-    if (gridItem.style().aspectRatio().hasRatio() && !gridContainer.selfAlignmentForGridItem(gridItem, LogicalBoxAxis::Block, StretchingMode::Explicit).isStretch()) {
+    CheckedRef gridStyle { gridContainer.style() };
+    if (gridItem.style().aspectRatio().hasRatio() && !gridContainer.selfAlignmentForGridItem(gridItem, LogicalBoxAxis::Block, gridStyle, StretchingMode::Explicit).isStretch()) {
         if (gridContainer.isHorizontalWritingMode() == gridItem.isHorizontalWritingMode()) {
             // A non-auto inline size means the same for block size (column axis size) because of the aspect ratio.
             if (!gridItem.style().logicalWidth().isAuto())
@@ -278,7 +277,8 @@ bool hasStretchableSizeInRowAxis(const RenderBox& gridItem, const RenderGrid& gr
     if (!(rowAxisSize.isAuto() || rowAxisSize.isStretch()))
         return false;
 
-    if (gridItem.style().aspectRatio().hasRatio() && !gridContainer.selfAlignmentForGridItem(gridItem, LogicalBoxAxis::Inline, StretchingMode::Explicit).isStretch()) {
+    CheckedRef gridStyle { gridContainer.style() };
+    if (gridItem.style().aspectRatio().hasRatio() && !gridContainer.selfAlignmentForGridItem(gridItem, LogicalBoxAxis::Inline, gridStyle, StretchingMode::Explicit).isStretch()) {
         if (gridContainer.isHorizontalWritingMode() != gridItem.isHorizontalWritingMode()) {
             // A non-auto inline size (column axis size) means the same for block size (row axis size) because of the aspect ratio.
             if (!gridItem.style().logicalWidth().isAuto())
@@ -413,6 +413,4 @@ const Style::GridTrackSize& rawGridTrackSize(const Style::ComputedStyle& renderS
     return trackStyles[untranslatedIndex - autoRepeatTracksCount];
 }
 
-} // namespace GridLayoutFunctions
-
-} // namespace WebCore
+} // namespace WebCore::GridLayoutFunctions

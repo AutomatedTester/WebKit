@@ -443,7 +443,7 @@ static void hideRedirectTimingForNoReferrerNavigation(const DocumentLoader& load
 
 void DocumentLoader::notifyFinished(CachedResource& resource, const NetworkLoadMetrics& fetchMetrics, LoadWillContinueInAnotherProcess loadWillContinueInAnotherProcess)
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(isMainThread());
+    RELEASE_ASSERT(isMainThread());
 #if ENABLE(CONTENT_FILTERING)
     if (RefPtr contentFilter = m_contentFilter; contentFilter && !contentFilter->continueAfterNotifyFinished(resource))
         return;
@@ -629,7 +629,7 @@ void DocumentLoader::matchRegistration(const URL& url, SWClientConnection::Regis
 
     RefPtr frame = m_frame.get();
     auto origin = (!frame->isMainFrame() && frame->document() && !hasUnpartitionedStorageAccess(url)) ? protect(frame->document())->topOrigin().data() : SecurityOriginData::fromURL(url);
-    if (!protect(ServiceWorkerProvider::singleton().serviceWorkerConnection())->mayHaveServiceWorkerRegisteredForOrigin(origin)) {
+    if (!ServiceWorkerProvider::singleton().serviceWorkerConnection()->mayHaveServiceWorkerRegisteredForOrigin(origin)) {
         callback(std::nullopt);
         return;
     }
@@ -1421,7 +1421,7 @@ void DocumentLoader::commitData(const SharedBuffer& data)
             }
 
             if (m_frame->document()->activeServiceWorker() || document->url().protocolIsInHTTPFamily() || LegacySchemeRegistry::shouldTreatURLSchemeAsAllowingServiceWorkerClients(document->url().protocol()) || (document->page() && document->page()->isServiceWorkerPage()) || (document->parentDocument() && shouldUseActiveServiceWorkerFromParent(document, *protect(document->parentDocument()))))
-                document->setServiceWorkerConnection(&ServiceWorkerProvider::singleton().serviceWorkerConnection());
+                document->setServiceWorkerConnection(ServiceWorkerProvider::singleton().serviceWorkerConnection());
 
             if (m_resultingClientId) {
                 if (*m_resultingClientId != document->identifier())
@@ -1553,7 +1553,9 @@ void DocumentLoader::checkLoadComplete()
     if (!m_frame || isLoading())
         return;
 
-    ASSERT(this == frameLoader()->activeDocumentLoader());
+    if (this != frameLoader()->activeDocumentLoader())
+        return;
+
     protect(protect(*m_frame)->document()->window())->runPrintWhenLoadedSteps();
 }
 
@@ -2490,7 +2492,7 @@ void DocumentLoader::willContinueMainResourceLoadAfterRedirect(const ResourceReq
 
 void DocumentLoader::clearMainResource()
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     if (m_mainResource && m_mainResource->hasClient(*this))
         protect(*m_mainResource)->removeClient(*this);
 #if ENABLE(CONTENT_FILTERING)

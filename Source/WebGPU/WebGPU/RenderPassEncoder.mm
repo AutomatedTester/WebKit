@@ -617,13 +617,13 @@ void RenderPassEncoder::setCachedRenderPassState(id<MTLRenderCommandEncoder> com
     }
     if (m_blendColor)
         [commandEncoder setBlendColorRed:m_blendColor->r green:m_blendColor->g blue:m_blendColor->b alpha:m_blendColor->a];
-    if (m_stencilReferenceValue) {
+    if (m_stencilReferenceValue && m_stencilReferenceValueNeedsApplying) {
         [commandEncoder setStencilReferenceValue:*m_stencilReferenceValue];
-        m_stencilReferenceValue = std::nullopt;
+        m_stencilReferenceValueNeedsApplying = false;
     }
-    if (m_scissorRect) {
+    if (m_scissorRect && m_scissorRectNeedsApplying) {
         [commandEncoder setScissorRect:*m_scissorRect];
-        m_scissorRect = std::nullopt;
+        m_scissorRectNeedsApplying = false;
     }
 }
 
@@ -1528,7 +1528,10 @@ void RenderPassEncoder::executeBundles(std::span<const Ref<WebGPU::RenderBundle>
                     id<MTLRenderPipelineState> renderPipelineState = protect(m_device)->icbCommandClampPipeline(data.indexType, m_rasterSampleCount);
                     id<MTLBuffer> indirectCommandBufferContainer = icb.indirectCommandBufferContainer;
                     CHECKED_SET_PSO(commandEncoder, m_device, renderPipelineState);
-                    setVertexBytes(commandEncoder, asByteSpan(data.indexData), 0);
+                    auto clampIndexData = data.indexData;
+                    if (minVertexCount == RenderBundleEncoder::invalidVertexInstanceCount)
+                        clampIndexData.minVertexCount -= primitiveOffset;
+                    setVertexBytes(commandEncoder, asByteSpan(clampIndexData), 0);
                     m_parentEncoder->addBuffer(indirectCommandBufferContainer);
                     setVertexBuffer(commandEncoder, indirectCommandBufferContainer, 0, 1);
                     m_parentEncoder->addBuffer(indexBuffer->buffer());
@@ -1854,6 +1857,11 @@ void RenderPassEncoder::makeInvalid(NSString* errorString)
     m_renderCommandEncoder = nil;
 }
 
+void RenderPassEncoder::makeInvalid(String&& error)
+{
+    makeInvalid(error.createNSString().get());
+}
+
 void RenderPassEncoder::popDebugGroup()
 {
     // https://gpuweb.github.io/gpuweb/#dom-gpudebugcommandsmixin-popdebuggroup
@@ -2083,17 +2091,20 @@ void RenderPassEncoder::setScissorRect(uint32_t x, uint32_t y, uint32_t width, u
             std::min(screenSize.width, static_cast<NSUInteger>(roundf(scissorEnd.x - scissorStart.x))),
             std::min(screenSize.height, static_cast<NSUInteger>(roundf(scissorEnd.y - scissorStart.y))),
         };
+        m_scissorRectNeedsApplying = true;
 
         return;
     }
 
     m_scissorRect = MTLScissorRect { x, y, width, height };
+    m_scissorRectNeedsApplying = true;
 }
 
 void RenderPassEncoder::setStencilReference(uint32_t reference)
 {
     RETURN_IF_FINISHED();
     m_stencilReferenceValue = reference & 0xFF;
+    m_stencilReferenceValueNeedsApplying = true;
 }
 
 void RenderPassEncoder::setVertexBuffer(uint32_t slot, const Buffer* optionalBuffer, uint64_t offset, std::optional<uint64_t> optionalSize)
@@ -2190,169 +2201,3 @@ void RenderPassEncoder::setLabel(String&& label)
 #undef RETURN_IF_FINISHED
 
 } // namespace WebGPU::Metal
-
-#pragma mark WGPU Stubs
-
-NODELETE void wgpuRenderPassEncoderAddRef(WGPURenderPassEncoder renderPassEncoder)
-{
-    WebGPU::Metal::fromAPI(renderPassEncoder).ref();
-}
-
-void wgpuRenderPassEncoderRelease(WGPURenderPassEncoder renderPassEncoder)
-{
-    @autoreleasepool {
-        WebGPU::Metal::fromAPI(renderPassEncoder).deref();
-    }
-}
-
-void wgpuRenderPassEncoderBeginOcclusionQuery(WGPURenderPassEncoder renderPassEncoder, uint32_t queryIndex)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(renderPassEncoder))->beginOcclusionQuery(queryIndex);
-    }
-}
-
-void wgpuRenderPassEncoderDraw(WGPURenderPassEncoder renderPassEncoder, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(renderPassEncoder))->draw(vertexCount, instanceCount, firstVertex, firstInstance);
-    }
-}
-
-void wgpuRenderPassEncoderDrawIndexed(WGPURenderPassEncoder renderPassEncoder, uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t baseVertex, uint32_t firstInstance)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(renderPassEncoder))->drawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
-    }
-}
-
-void wgpuRenderPassEncoderDrawIndexedIndirect(WGPURenderPassEncoder renderPassEncoder, WGPUBuffer indirectBuffer, uint64_t indirectOffset)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(renderPassEncoder))->drawIndexedIndirect(protect(WebGPU::Metal::fromAPI(indirectBuffer)), indirectOffset);
-    }
-}
-
-void wgpuRenderPassEncoderDrawIndirect(WGPURenderPassEncoder renderPassEncoder, WGPUBuffer indirectBuffer, uint64_t indirectOffset)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(renderPassEncoder))->drawIndirect(protect(WebGPU::Metal::fromAPI(indirectBuffer)), indirectOffset);
-    }
-}
-
-void wgpuRenderPassEncoderEndOcclusionQuery(WGPURenderPassEncoder renderPassEncoder)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(renderPassEncoder))->endOcclusionQuery();
-    }
-}
-
-void wgpuRenderPassEncoderEnd(WGPURenderPassEncoder renderPassEncoder)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(renderPassEncoder))->endPass();
-    }
-}
-
-void wgpuRenderPassEncoderExecuteBundles(WGPURenderPassEncoder renderPassEncoder, size_t bundlesCount, const WGPURenderBundle* bundles)
-{
-    @autoreleasepool {
-        auto apiBundles = WTF::map(unsafeMakeSpan(bundles, bundlesCount), [](auto bundle) {
-            return Ref { WebGPU::fromAPI(bundle) };
-        });
-        protect(WebGPU::Metal::fromAPI(renderPassEncoder))->executeBundles(borrow(apiBundles)->span());
-    }
-}
-
-void wgpuRenderPassEncoderInsertDebugMarker(WGPURenderPassEncoder renderPassEncoder, WGPUStringView markerLabel)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(renderPassEncoder))->insertDebugMarker(WebGPU::Metal::fromAPI(markerLabel));
-    }
-}
-
-void wgpuRenderPassEncoderPopDebugGroup(WGPURenderPassEncoder renderPassEncoder)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(renderPassEncoder))->popDebugGroup();
-    }
-}
-
-void wgpuRenderPassEncoderPushDebugGroup(WGPURenderPassEncoder renderPassEncoder, WGPUStringView groupLabel)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(renderPassEncoder))->pushDebugGroup(WebGPU::Metal::fromAPI(groupLabel));
-    }
-}
-
-// No dynamic offsets is std::nullopt.
-void wgpuRenderPassEncoderSetBindGroup(WGPURenderPassEncoder renderPassEncoder, uint32_t groupIndex, WGPUBindGroup group, size_t dynamicOffsetCount, const uint32_t* dynamicOffsets)
-{
-    @autoreleasepool {
-        auto offsets = dynamicOffsetCount ? std::optional { unsafeMakeSpan(dynamicOffsets, dynamicOffsetCount) } : std::nullopt;
-        protect(WebGPU::Metal::fromAPI(renderPassEncoder))->setBindGroup(groupIndex, group ? protect(WebGPU::Metal::fromAPI(group)).ptr() : nullptr, offsets);
-    }
-}
-
-void wgpuRenderPassEncoderSetBlendConstant(WGPURenderPassEncoder renderPassEncoder, const WGPUColor* color)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(renderPassEncoder))->setBlendConstant(WebGPU::Metal::fromAPI(*color));
-    }
-}
-
-void wgpuRenderPassEncoderSetIndexBuffer(WGPURenderPassEncoder renderPassEncoder, WGPUBuffer buffer, WGPUIndexFormat format, uint64_t offset, uint64_t size)
-{
-    @autoreleasepool {
-        Ref protectedRenderPassEncoder = WebGPU::Metal::fromAPI(renderPassEncoder);
-        auto apiFormat = WebGPU::Metal::fromAPI(format);
-        if (!apiFormat)
-            return protectedRenderPassEncoder->makeInvalid(@"setIndexBuffer: invalid index format");
-        protectedRenderPassEncoder->setIndexBuffer(protect(WebGPU::Metal::fromAPI(buffer)), *apiFormat, offset, size == WGPU_WHOLE_SIZE ? std::nullopt : std::optional { size });
-    }
-}
-
-void wgpuRenderPassEncoderSetPipeline(WGPURenderPassEncoder renderPassEncoder, WGPURenderPipeline pipeline)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(renderPassEncoder))->setPipeline(protect(WebGPU::Metal::fromAPI(pipeline)));
-    }
-}
-
-void wgpuRenderPassEncoderSetScissorRect(WGPURenderPassEncoder renderPassEncoder, uint32_t x, uint32_t y, uint32_t width, uint32_t height)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(renderPassEncoder))->setScissorRect(x, y, width, height);
-    }
-}
-
-void wgpuRenderPassEncoderSetStencilReference(WGPURenderPassEncoder renderPassEncoder, uint32_t reference)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(renderPassEncoder))->setStencilReference(reference);
-    }
-}
-
-void wgpuRenderPassEncoderSetVertexBuffer(WGPURenderPassEncoder renderPassEncoder, uint32_t slot, WGPUBuffer buffer, uint64_t offset, uint64_t size)
-{
-    @autoreleasepool {
-        RefPtr<WebGPU::Metal::Buffer> optionalBuffer;
-        if (buffer)
-            optionalBuffer = protect(WebGPU::Metal::fromAPI(buffer)).ptr();
-        protect(WebGPU::Metal::fromAPI(renderPassEncoder))->setVertexBuffer(slot, optionalBuffer.get(), offset, size == WGPU_WHOLE_SIZE ? std::nullopt : std::optional { size });
-    }
-}
-
-void wgpuRenderPassEncoderSetViewport(WGPURenderPassEncoder renderPassEncoder, float x, float y, float width, float height, float minDepth, float maxDepth)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(renderPassEncoder))->setViewport(x, y, width, height, minDepth, maxDepth);
-    }
-}
-
-void wgpuRenderPassEncoderSetLabel(WGPURenderPassEncoder renderPassEncoder, WGPUStringView label)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(renderPassEncoder))->setLabel(WebGPU::Metal::fromAPI(label));
-    }
-}

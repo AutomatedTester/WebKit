@@ -627,6 +627,11 @@ ledger
 legal
 letter
 
+// @page page-orientation
+// upright
+rotate-left
+rotate-right
+
 //
 // Unordered rest
 //
@@ -1872,6 +1877,10 @@ layout
 // size
 inline-size
 scroll-state
+
+// -internal-border-radius-percentage-basis
+// normal
+block-size
 
 // offset-path
 // https://drafts.fxtf.org/motion-1/#offset-path-property

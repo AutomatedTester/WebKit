@@ -26,6 +26,7 @@
 #pragma once
 
 #include <WebCore/LayoutRoundedRect.h>
+#include <WebCore/RenderObjectDocument.h>
 #include <WebCore/RenderObjectStyle.h>
 #include <WebCore/StyleComputedStyle+GettersInlines.h>
 #include <WebCore/StylePrimitiveNumericTypes+Evaluation.h>
@@ -35,8 +36,7 @@ namespace WebCore {
 
 // A lightweight, non-owning view of a renderer's used values, as defined by CSS Cascade &
 // Inheritance: the computed value with any remaining layout-time calculations completed. It wraps
-// a renderer and either its style or the style of one of its non-box pseudo-elements, such as
-// ::first-line, available via computedStyle().
+// a renderer and a style the renderer has or would have, available via computedStyle().
 //
 // Getters mirror the Style::ComputedStyle getter names but return used values. Properties opt in
 // via the `used-style` codegen property in CSSProperties.json (see UsedStyleProperties). Used
@@ -48,6 +48,13 @@ public:
     {
     }
 
+    // The style must be one the renderer has or would have: its own, one of its non-box pseudo-element
+    // styles, or a candidate style being evaluated for it, such as a position-try option.
+    UsedStyle(const RenderObject& renderer LIFETIME_BOUND, const Style::ComputedStyle& computedStyle LIFETIME_BOUND)
+        : UsedStyleProperties(renderer, computedStyle)
+    {
+    }
+
     // Used values that need bespoke logic, defined out-of-line in UsedStyle.cpp.
     // float/clear map logical and writing-mode-relative values to physical
     // left/right using the containing block's writing mode.
@@ -55,6 +62,8 @@ public:
     UsedClear clear() const;
 
     inline UsedVisibility visibility() const;
+    // The visibility seen by script. The user's visibility adjustment is not observable to the page.
+    inline UsedVisibility scriptObservableVisibility() const;
 
     // The box's own border widths, zoomed and snapped to device pixels. Formatting-context
     // adjustments, like collapsed table borders, are applied by RenderBoxModelObject::borderTop()
@@ -70,11 +79,11 @@ public:
     LayoutUnit borderWidthAfter() const { return computedStyle().hasZeroEffectiveBorderWidths() ? 0_lu : evaluateZoomed<LayoutUnit>(Style::effectiveBorderWidths(computedStyle()).after(computedStyle().writingMode())); }
 
     bool hasBorderRadius() const { return computedStyle().border().hasBorderRadius(); }
-    LayoutRoundedRectRadii borderRadii(const LayoutSize& borderBoxSize) const { return Style::evaluate<LayoutRoundedRectRadii>(computedStyle().borderRadii(), borderBoxSize, computedStyle().usedZoomForLength()); }
-    LayoutSize borderTopLeftRadius(const LayoutSize& borderBoxSize) const { return Style::evaluate<LayoutSize>(computedStyle().borderTopLeftRadius(), borderBoxSize, computedStyle().usedZoomForLength()); }
-    LayoutSize borderTopRightRadius(const LayoutSize& borderBoxSize) const { return Style::evaluate<LayoutSize>(computedStyle().borderTopRightRadius(), borderBoxSize, computedStyle().usedZoomForLength()); }
-    LayoutSize borderBottomLeftRadius(const LayoutSize& borderBoxSize) const { return Style::evaluate<LayoutSize>(computedStyle().borderBottomLeftRadius(), borderBoxSize, computedStyle().usedZoomForLength()); }
-    LayoutSize borderBottomRightRadius(const LayoutSize& borderBoxSize) const { return Style::evaluate<LayoutSize>(computedStyle().borderBottomRightRadius(), borderBoxSize, computedStyle().usedZoomForLength()); }
+    LayoutRoundedRectRadii borderRadii(const LayoutSize& borderBoxSize) const { return Style::evaluate<LayoutRoundedRectRadii>(computedStyle().borderRadii(), borderRadiusReferenceSize(borderBoxSize), computedStyle().usedZoomForLength()); }
+    LayoutSize borderTopLeftRadius(const LayoutSize& borderBoxSize) const { return Style::evaluate<LayoutSize>(computedStyle().borderTopLeftRadius(), borderRadiusReferenceSize(borderBoxSize), computedStyle().usedZoomForLength()); }
+    LayoutSize borderTopRightRadius(const LayoutSize& borderBoxSize) const { return Style::evaluate<LayoutSize>(computedStyle().borderTopRightRadius(), borderRadiusReferenceSize(borderBoxSize), computedStyle().usedZoomForLength()); }
+    LayoutSize borderBottomLeftRadius(const LayoutSize& borderBoxSize) const { return Style::evaluate<LayoutSize>(computedStyle().borderBottomLeftRadius(), borderRadiusReferenceSize(borderBoxSize), computedStyle().usedZoomForLength()); }
+    LayoutSize borderBottomRightRadius(const LayoutSize& borderBoxSize) const { return Style::evaluate<LayoutSize>(computedStyle().borderBottomRightRadius(), borderRadiusReferenceSize(borderBoxSize), computedStyle().usedZoomForLength()); }
 
     // Zoomed and snapped to device pixels, like the border widths.
     template<typename T = LayoutUnit> T outlineWidth() const { return evaluateZoomed<T>(Style::effectiveOutlineWidth(computedStyle())); }
@@ -84,14 +93,21 @@ public:
     template<typename T = LayoutUnit> T columnRuleWidth() const { return evaluateZoomed<T>(Style::effectiveColumnRuleWidth(computedStyle())); }
 
 private:
-    friend class RenderObject;
-
-    float deviceScaleFactor() const { return computedStyle().deviceScaleFactor(); }
-    template<typename T, typename Value> T evaluateZoomed(const Value& value) const { return Style::evaluate<T>(value, computedStyle().usedZoomForLength(), deviceScaleFactor()); }
-
-    UsedStyle(const RenderObject& renderer LIFETIME_BOUND, const Style::ComputedStyle& pseudoElementStyle LIFETIME_BOUND)
-        : UsedStyleProperties(renderer, pseudoElementStyle)
+    NODELETE float deviceScaleFactor() const { return m_renderer->document().deviceScaleFactor(); }
+    template<typename T, typename Value> T evaluateZoomed(const Value& value) const
     {
+        // Zero snaps to zero, so skip fetching the device scale factor.
+        if (value.isZero())
+            return { };
+        return Style::evaluate<T>(value, computedStyle().usedZoomForLength(), deviceScaleFactor());
+    }
+
+    LayoutSize borderRadiusReferenceSize(const LayoutSize& borderBoxSize) const
+    {
+        if (computedStyle().borderRadiusPercentageBasis() == BorderRadiusPercentageBasis::Normal)
+            return borderBoxSize;
+        auto blockSize = computedStyle().writingMode().isHorizontal() ? borderBoxSize.height() : borderBoxSize.width();
+        return { blockSize, blockSize };
     }
 };
 
@@ -106,10 +122,17 @@ template<typename T> RectEdges<T> UsedStyle::borderWidths() const
 
 inline UsedVisibility UsedStyle::visibility() const
 {
+    if (computedStyle().isHiddenByVisibilityAdjustment()) [[unlikely]]
+        return UsedVisibility::Hidden;
+    return scriptObservableVisibility();
+}
+
+inline UsedVisibility UsedStyle::scriptObservableVisibility() const
+{
     // Text is hidden with its parent.
     const RenderObject& renderer = m_renderer;
     auto& element = renderer.isRenderElement() ? uncheckedDowncast<RenderElement>(renderer) : *renderer.parent();
-    if (element.isForceHiddenByLineClamp() || computedStyle().isForceHidden()) [[unlikely]]
+    if (element.isForceHiddenByLineClamp() || computedStyle().isForceHiddenByPositionVisibility()) [[unlikely]]
         return UsedVisibility::Hidden;
     return computedStyle().visibility() == Visibility::Visible ? UsedVisibility::Visible : UsedVisibility::Hidden;
 }

@@ -21,6 +21,7 @@
 #include "config.h"
 #include "RenderTextControlMultiLine.h"
 
+#include "BlockHitTester.h"
 #include "HTMLNames.h"
 #include "HTMLTextAreaElement.h"
 #include "HitTestResult.h"
@@ -49,21 +50,6 @@ RenderTextControlMultiLine::~RenderTextControlMultiLine() = default;
 HTMLTextAreaElement& RenderTextControlMultiLine::textAreaElement() const
 {
     return downcast<HTMLTextAreaElement>(RenderTextControl::textFormControlElement());
-}
-
-bool RenderTextControlMultiLine::nodeAtPoint(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction hitTestAction)
-{
-    if (!RenderTextControl::nodeAtPoint(request, result, locationInContainer, accumulatedOffset, hitTestAction))
-        return false;
-
-    const LayoutPoint adjustedPoint(accumulatedOffset + location());
-    if (isPointInOverflowControl(result, locationInContainer.point(), adjustedPoint))
-        return true;
-
-    if (result.innerNode() == &textAreaElement() || result.innerNode() == innerTextElement())
-        hitInnerTextElement(result, locationInContainer.point(), accumulatedOffset);
-
-    return true;
 }
 
 float RenderTextControlMultiLine::getAverageCharWidth()
@@ -105,7 +91,8 @@ void RenderTextControlMultiLine::layoutExcludedChildren(RelayoutChildren relayou
     if (!placeholderRenderer)
         return;
     if (CheckedPtr placeholderBox = dynamicDowncast<RenderBox>(placeholderRenderer.get())) {
-        placeholderBox->mutableStyle().setLogicalWidth(Style::PreferredSize::Fixed { contentBoxLogicalWidth() - placeholderBox->borderAndPaddingLogicalWidth() });
+        auto usedZoomForLength = placeholderBox->style().usedZoomForLength().value;
+        protect(placeholderBox->mutableStyle())->setLogicalWidth(Style::PreferredSize::Fixed { (contentBoxLogicalWidth() - placeholderBox->borderAndPaddingLogicalWidth()) / usedZoomForLength });
         placeholderBox->layoutIfNeeded();
         placeholderBox->setX(borderLeft() + paddingLeft());
         placeholderBox->setY(borderTop() + paddingTop());

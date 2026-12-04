@@ -28,6 +28,7 @@
 
 #include "APIPageConfiguration.h"
 #include "APIWebsitePolicies.h"
+#include "DrawingAreaProxy.h"
 #include "EnhancedSecurity.h"
 #include "FrameProcess.h"
 #include "Logging.h"
@@ -69,7 +70,7 @@ static bool isLoopbackOrLocalNetworkSite(const Site& site, bool localNetworkAcce
 void BrowsingContextGroup::sharedProcessForSite(WebsiteDataStore& websiteDataStore, API::WebsitePolicies* websitePolicies, const WebPreferences& preferences, const WebCore::Site& site, const WebCore::Site& mainFrameSite,
     WebProcessProxy::LockdownMode lockdownMode, EnhancedSecurity enhancedSecurity, API::PageConfiguration& pageConfiguration, IsMainFrame isMainFrame, CompletionHandler<void(FrameProcess*)>&& completionHandler)
 {
-    ASSERT(&websiteDataStore == m_websiteDataStore.get());
+    ASSERT(&websiteDataStore == m_websiteDataStore.ptr());
     ASSERT(lockdownMode == m_lockdownMode);
 
     if (!preferences.siteIsolationEnabled() || !preferences.siteIsolationSharedProcessEnabled())
@@ -120,7 +121,7 @@ void BrowsingContextGroup::sharedProcessForSite(WebsiteDataStore& websiteDataSto
         ASSERT(existingSharedProcess->isSharedProcess());
         RELEASE_ASSERT(!existingSharedProcess->process().isInProcessCache());
         existingSharedProcess->process().addSharedProcessDomain(site.domain());
-        BROWSINGCONTEXTGROUP_RELEASE_LOG("sharedProcessForSite: site %" SENSITIVE_LOG_STRING " joined shared process %d, which now hosts %u sites", site.loggingString().utf8(), existingSharedProcess->process().processID(), m_sharedProcessSites.size());
+        BROWSINGCONTEXTGROUP_RELEASE_LOG("sharedProcessForSite: site %" SENSITIVE_LOG_STRING " joined shared process %d, which now hosts %u sites", makeUTF8CString(site.loggingString()), existingSharedProcess->process().processID(), m_sharedProcessSites.size());
         return completionHandler(existingSharedProcess.get());
     }
 
@@ -135,7 +136,7 @@ void BrowsingContextGroup::sharedProcessForSite(WebsiteDataStore& websiteDataSto
     ASSERT(frameProcess->process().isSharedProcess());
     frameProcess->process().addSharedProcessDomain(site.domain());
     m_sharedProcess = frameProcess.ptr();
-    BROWSINGCONTEXTGROUP_RELEASE_LOG("sharedProcessForSite: created shared process %d (enhancedSecurity=%d) for site %" SENSITIVE_LOG_STRING, process->processID(), isEnhancedSecurityEnabledForState(process->enhancedSecurity()), site.loggingString().utf8());
+    BROWSINGCONTEXTGROUP_RELEASE_LOG("sharedProcessForSite: created shared process %d (enhancedSecurity=%d) for site %" SENSITIVE_LOG_STRING, process->processID(), isEnhancedSecurityEnabledForState(process->enhancedSecurity()), makeUTF8CString(site.loggingString()));
     completionHandler(frameProcess.ptr());
 }
 
@@ -158,7 +159,7 @@ bool BrowsingContextGroup::canUseProcessForEnhancedSecurity(const WebProcessProx
 
 bool BrowsingContextGroup::canUseProcess(const WebProcessProxy& process, const WebPreferences& preferences) const
 {
-    return canUseProcessForCrossOriginIsolation(process) && process.websiteDataStore() == m_websiteDataStore.get() && process.lockdownMode() == m_lockdownMode && canUseProcessForEnhancedSecurity(process, preferences);
+    return canUseProcessForCrossOriginIsolation(process) && process.websiteDataStore() == m_websiteDataStore.ptr() && process.lockdownMode() == m_lockdownMode && canUseProcessForEnhancedSecurity(process, preferences);
 }
 
 // Unlike canUseProcess(), this doesn't allow a subframe process with Enhanced Security the navigation doesn't have.
@@ -169,7 +170,7 @@ bool BrowsingContextGroup::canUseProcessForNavigation(const WebProcessProxy& pro
 
 bool BrowsingContextGroup::hasSameModesAs(const BrowsingContextGroup& other) const
 {
-    return m_crossOriginMode == other.m_crossOriginMode && m_websiteDataStore.get() == other.m_websiteDataStore.get() && m_lockdownMode == other.m_lockdownMode && enhancedSecurityStatesAreConsistent(m_enhancedSecurity, other.m_enhancedSecurity);
+    return m_crossOriginMode == other.m_crossOriginMode && m_websiteDataStore.ptr() == other.m_websiteDataStore.ptr() && m_lockdownMode == other.m_lockdownMode && enhancedSecurityStatesAreConsistent(m_enhancedSecurity, other.m_enhancedSecurity);
 }
 
 Ref<FrameProcess> BrowsingContextGroup::ensureProcessForSite(const Site& site, const Site& mainFrameSite, WebProcessProxy& process, const WebPreferences& preferences, LoadedWebArchive loadedWebArchive, BrowsingContextGroupUpdate browsingContextGroupUpdate)
@@ -182,7 +183,7 @@ Ref<FrameProcess> BrowsingContextGroup::ensureProcessForSite(const Site& site, c
             ASSERT(&sharedProcess->process() == &process);
             if (m_sharedProcessSites.add(site).isNewEntry) {
                 process.addSharedProcessDomain(site.domain());
-                BROWSINGCONTEXTGROUP_RELEASE_LOG("ensureProcessForSite: site %" SENSITIVE_LOG_STRING " joined shared process %d, which now hosts %u sites", site.loggingString().utf8(), process.processID(), m_sharedProcessSites.size());
+                BROWSINGCONTEXTGROUP_RELEASE_LOG("ensureProcessForSite: site %" SENSITIVE_LOG_STRING " joined shared process %d, which now hosts %u sites", makeUTF8CString(site.loggingString()), process.processID(), m_sharedProcessSites.size());
             }
             return sharedProcess.releaseNonNull();
         }
@@ -546,7 +547,9 @@ void BrowsingContextGroup::transitionProvisionalPageToRemotePage(ProvisionalPage
         ASSERT(existingPage->page() == newRemotePage->page());
     }
 #endif
-    set.add(WTF::move(newRemotePage));
+    set.add(newRemotePage.copyRef());
+    if (RefPtr drawingArea = page.page()->drawingArea())
+        newRemotePage->setDrawingArea(drawingArea.get());
 }
 
 bool BrowsingContextGroup::hasRemotePages(const WebPageProxy& page)

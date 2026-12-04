@@ -39,8 +39,7 @@
 #include <ranges>
 #include <wtf/text/MakeString.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 namespace {
 
@@ -133,7 +132,7 @@ NamedLineCollectionBase::NamedLineCollectionBase(const RenderGrid& initialGrid, 
     auto lineName = nameIsAreaName ? implicitNamedGridLineForSide(name, side) : name;
     auto direction = directionFromSide(side);
     const auto* grid = &initialGrid;
-    const auto* gridContainerStyle = &grid->style();
+    CheckedRef gridContainerStyle = initialGrid.style();
 
     m_lastLine = explicitGridSizeForSide(*grid, side);
 
@@ -193,7 +192,7 @@ NamedLineCollectionBase::NamedLineCollectionBase(const RenderGrid& initialGrid, 
             }
             areaName = CustomIdent { AtomString { name.value.string().left(name.value.length() - suffixLength) } };
         }
-        auto implicitLine = clampedImplicitLineForArea(*gridContainerStyle, areaName, 0, m_lastLine, direction, startSide);
+        auto implicitLine = clampedImplicitLineForArea(gridContainerStyle, areaName, 0, m_lastLine, direction, startSide);
         if (implicitLine)
             m_inheritedNamedLinesIndices.append(*implicitLine);
     }
@@ -278,17 +277,17 @@ NamedLineCollection::NamedLineCollection(const RenderGrid& initialGrid, const Cu
 
     // If we're a subgrid, we want to inherit the line names from any ancestor grids.
     if (initialGrid.isSubgrid(direction)) {
-        for (auto& currentAncestorSubgrid : AncestorSubgridIterator(initialGrid, direction)) {
-            auto* currentAncestorSubgridParent = downcast<RenderGrid>(currentAncestorSubgrid.parent());
-            auto& currentAncestorStyle = currentAncestorSubgrid.style();
+        for (CheckedRef currentAncestorSubgrid : AncestorSubgridIterator(initialGrid, direction)) {
+            CheckedPtr currentAncestorSubgridParent = downcast<RenderGrid>(currentAncestorSubgrid->parent());
+            CheckedRef currentAncestorStyle = currentAncestorSubgrid->style();
 
             // auto-placed subgrids inside a grid lanes container do not inherit any line names
-            if ((currentAncestorSubgridParent->hasStackingAxisRows() && (currentAncestorStyle.gridItemColumnStart().isAuto() || currentAncestorStyle.gridItemColumnStart().isSpan()))
-                || (currentAncestorSubgridParent->hasStackingAxisColumns() && (currentAncestorStyle.gridItemRowStart().isAuto() || currentAncestorStyle.gridItemRowStart().isSpan())))
+            if ((currentAncestorSubgridParent->hasStackingAxisRows() && (currentAncestorStyle->gridItemColumnStart().isAuto() || currentAncestorStyle->gridItemColumnStart().isSpan()))
+                || (currentAncestorSubgridParent->hasStackingAxisColumns() && (currentAncestorStyle->gridItemRowStart().isAuto() || currentAncestorStyle->gridItemRowStart().isSpan())))
                 return;
             // Translate our explicit grid set of lines into the coordinate space of the
             // parent grid, adjusting direction/side as needed.
-            if (currentAncestorSubgrid.isHorizontalWritingMode() != currentAncestorSubgridParent->isHorizontalWritingMode())
+            if (currentAncestorSubgrid->isHorizontalWritingMode() != currentAncestorSubgridParent->isHorizontalWritingMode())
                 currentSide = transposedSide(currentSide);
             direction = directionFromSide(currentSide);
 
@@ -324,7 +323,7 @@ NamedLineCollection::NamedLineCollection(const RenderGrid& initialGrid, const Cu
                 // We now need to look at the grid areas for the parent (not the implicit
                 // lines for the parent!), and insert the ones that intersect as implicit
                 // lines (but in our single combined list).
-                auto implicitLine = clampedImplicitLineForArea(currentAncestorSubgridParent->style(), name, search.startLine(), search.endLine(), direction, isStartSide(side));
+                auto implicitLine = clampedImplicitLineForArea(protect(currentAncestorSubgridParent->style()), name, search.startLine(), search.endLine(), direction, isStartSide(side));
                 if (implicitLine) {
                     ensureInheritedNamedIndices();
                     appended = true;
@@ -436,15 +435,14 @@ static std::pair<GridPosition, GridPosition> adjustGridPositionsFromStyle(const 
 unsigned GridPositionsResolver::explicitGridCount(const RenderGrid& gridContainer, GridTrackSizingDirection direction)
 {
     if (gridContainer.isSubgrid(direction)) {
-        auto& parent = *downcast<RenderGrid>(gridContainer.parent());
+        CheckedRef parent = *downcast<RenderGrid>(gridContainer.parent());
         auto parentDirection = GridLayoutFunctions::flowAwareDirection(parent, gridContainer, direction);
-        return parent.gridSpanForGridItem(gridContainer, parentDirection).integerSpan();
+        return parent->gridSpanForGridItem(gridContainer, parentDirection).integerSpan();
     }
-    auto& style = gridContainer.style();
     return std::min<unsigned>(
         std::max(
-            style.gridTemplateList(direction).sizes.size() + gridContainer.autoRepeatCountForDirection(direction),
-            style.gridTemplateAreas().count(direction)
+            gridContainer.style().gridTemplateList(direction).sizes.size() + gridContainer.autoRepeatCountForDirection(direction),
+            gridContainer.style().gridTemplateAreas().count(direction)
         ),
         GridPosition::max()
     );
@@ -664,5 +662,4 @@ GridSpan GridPositionsResolver::resolveGridPositionsFromStyle(const RenderGrid& 
     return GridSpan::untranslatedDefiniteGridSpan(startLine, std::max(startLine, endLine));
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -44,7 +44,6 @@
 #include "RenderElement.h"
 #include "RenderElementInlines.h"
 #include "RenderListItem.h"
-#include "RenderListOutsideMarker.h"
 #include "RenderView.h"
 #include "StyleAnimations.h"
 #include "StyleableInlines.h"
@@ -81,23 +80,19 @@ const std::optional<const Styleable> Styleable::fromRenderer(const RenderElement
     switch (*pseudoElementType) {
     case PseudoElementType::Backdrop:
         for (auto& topLayerElement : renderer.document().topLayerElements()) {
-            if (topLayerElement->renderer() && topLayerElement->renderer()->pseudoElementRenderer(PseudoElementType::Backdrop) == &renderer)
+            if (CheckedPtr topLayerRenderer = topLayerElement->renderer(); topLayerRenderer && topLayerRenderer->pseudoElementRenderer(PseudoElementType::Backdrop) == &renderer)
                 return Styleable(topLayerElement.get(), Style::PseudoElementIdentifier { PseudoElementType::Backdrop });
         }
         break;
     case PseudoElementType::Marker: {
-        auto* ancestor = renderer.parent();
-        while (ancestor) {
-            auto* renderListItem = dynamicDowncast<RenderListItem>(ancestor);
-            if (renderListItem && ancestor->element() && renderListItem->markerRenderer() == &renderer)
-                return Styleable(*ancestor->element(), Style::PseudoElementIdentifier { PseudoElementType::Marker });
-            ancestor = ancestor->parent();
-        }
+        CheckedPtr renderListItem = RenderListItem::listItemForMarker(renderer);
+        if (renderListItem && renderListItem->element())
+            return Styleable(*renderListItem->element(), Style::PseudoElementIdentifier { PseudoElementType::Marker });
         break;
     }
     case PseudoElementType::Checkmark:
     case PseudoElementType::PickerIcon: {
-        auto* ancestor = renderer.parent();
+        CheckedPtr ancestor = renderer.parent();
         while (ancestor) {
             if (ancestor->element() && ancestor->pseudoElementRenderer(*pseudoElementType) == &renderer)
                 return Styleable(*ancestor->element(), Style::PseudoElementIdentifier { *pseudoElementType });
@@ -151,7 +146,7 @@ RenderElement* Styleable::renderer() const
     case PseudoElementType::Backdrop:
     case PseudoElementType::Checkmark:
     case PseudoElementType::PickerIcon:
-        if (auto* hostRenderer = element->renderer())
+        if (CheckedPtr hostRenderer = element->renderer())
             return hostRenderer->pseudoElementRenderer(pseudoElementIdentifier->type).get();
         break;
     case PseudoElementType::Before:
@@ -188,9 +183,10 @@ RenderElement* Styleable::renderer() const
             return correctGroup.get();
 
         // Go through all descendants until we find the relevant pseudo element otherwise.
-        for (auto& descendant : descendantsOfType<RenderBox>(*correctGroup)) {
-            if (descendant.style().pseudoElementType() == pseudoElementIdentifier->type)
-                return &descendant;
+        auto descendants = descendantsOfType<RenderBox>(*correctGroup);
+        for (auto it = descendants.begin(); it != descendants.end(); ++it) {
+            if (it->style().pseudoElementType() == pseudoElementIdentifier->type)
+                return &*it;
         }
         break;
     }
@@ -237,7 +233,7 @@ bool Styleable::computeAnimationExtent(LayoutRect& bounds) const
 
 bool Styleable::mayHaveNonZeroOpacity() const
 {
-    auto* renderer = this->renderer();
+    CheckedPtr renderer = this->renderer();
     if (!renderer)
         return false;
 
@@ -626,7 +622,7 @@ static void updateCSSTransitionsForStyleableAndProperty(const Styleable& styleab
     // Define the before-change style as the computed values of all properties on the element as of the previous style change event, except with
     // any styles derived from declarative animations such as CSS Transitions, CSS Animations, and SMIL Animations updated to the current time.
     auto beforeChangeStyle = [&] -> UniqueRef<Style::ComputedStyle> {
-        if (auto* lastStyleChangeEventStyle = styleable.lastStyleChangeEventStyle()) {
+        if (CheckedPtr lastStyleChangeEventStyle = styleable.lastStyleChangeEventStyle()) {
             auto style = Style::ComputedStyle::clone(*lastStyleChangeEventStyle);
             if (auto* keyframeEffectStack = styleable.keyframeEffectStack()) {
                 for (RefPtr effect : keyframeEffectStack->sortedEffects()) {
@@ -694,9 +690,8 @@ static void updateCSSTransitionsForStyleableAndProperty(const Styleable& styleab
         ASSERT(matchingTransition);
         auto delay = Seconds(matchingTransition->delay().value);
         auto duration = Seconds(matchingTransition->duration().value);
-        auto& reversingAdjustedStartStyle = beforeChangeStyle;
         auto reversingShorteningFactor = 1;
-        createCSSTransition(beforeChangeStyle, delay, duration, reversingAdjustedStartStyle, reversingShorteningFactor);
+        createCSSTransition(beforeChangeStyle, delay, duration, beforeChangeStyle, reversingShorteningFactor);
         ASSERT(styleable.hasRunningTransitionForProperty(property));
         hasRunningTransition = true;
     } else if (styleable.hasCompletedTransitionForProperty(property) && !propertyInStyleMatchesValueForTransitionInMap(property, afterChangeStyle, styleable.ensureCompletedTransitionsByProperty(), document)) {
@@ -719,7 +714,7 @@ static void updateCSSTransitionsForStyleableAndProperty(const Styleable& styleab
     if (hasRunningTransition && !propertyInStyleMatchesValueForTransitionInMap(property, afterChangeStyle, styleable.ensureRunningTransitionsByProperty(), document)) {
         auto previouslyRunningTransition = styleable.ensureRunningTransitionsByProperty().take(property);
         auto previouslyRunningTransitionCurrentStyle = [&] {
-            if (auto* lastStyleChangeEventStyle = styleable.lastStyleChangeEventStyle()) {
+            if (CheckedPtr lastStyleChangeEventStyle = styleable.lastStyleChangeEventStyle()) {
                 auto style = Style::ComputedStyle::clone(*lastStyleChangeEventStyle);
                 ASSERT(previouslyRunningTransition->keyframeEffect());
                 protect(*previouslyRunningTransition->keyframeEffect())->apply(style, { nullptr });
@@ -826,7 +821,7 @@ void Styleable::updateCSSTransitions(const Style::ComputedStyle& currentStyle, c
             );
         };
 
-        const Style::ComputedStyle* targetStyle = &currentStyle;
+        CheckedPtr<const Style::ComputedStyle> targetStyle = &currentStyle;
         if (auto* lastStyleChangeEventStyle = this->lastStyleChangeEventStyle())
             targetStyle = lastStyleChangeEventStyle;
 

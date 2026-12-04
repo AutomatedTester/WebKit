@@ -81,7 +81,7 @@ public:
     bool readyToBeParserExecuted() const { return m_readyToBeParserExecuted; }
     bool willExecuteWhenDocumentFinishedParsing() const { return m_willExecuteWhenDocumentFinishedParsing; }
     bool willExecuteInOrder() const { return m_willExecuteInOrder; }
-    LoadableScript* loadableScript() const { return m_loadableScript.get(); }
+    LoadableScript* loadableScript() const LIFETIME_BOUND { return m_loadableScript.get(); }
 
     ScriptType scriptType() const { return m_scriptType; }
 
@@ -173,7 +173,7 @@ private:
 };
 
 // FIXME: replace with is/downcast<ScriptElement>.
-NODELETE bool isScriptElement(Node&);
+NODELETE bool isScriptElement(const Node&);
 NODELETE ScriptElement* dynamicDowncastScriptElement(Element&);
 
 }

@@ -151,7 +151,7 @@ public:
     void requestDisableSiteIsolation() override;
 
     bool canSave(WebCore::InspectorFrontendClient::SaveMode) override;
-    void save(Vector<WebCore::InspectorFrontendClient::SaveData>&&, bool forceSaveAs) override;
+    void save(SaveMode, Vector<WebCore::InspectorFrontendClient::SaveData>&&, bool forceSaveAs) override;
 
     bool canLoad() override;
     void load(const WTF::String& path, WTF::CompletionHandler<void(const WTF::String&)>&&) override;
@@ -182,7 +182,7 @@ public:
 #endif
 
     void sendMessageToBackend(const String&) override;
-    WebCore::InspectorFrontendAPIDispatcher& frontendAPIDispatcher() final { return m_frontendAPIDispatcher; }
+    WebCore::InspectorFrontendAPIDispatcher& frontendAPIDispatcher() LIFETIME_BOUND final { return m_frontendAPIDispatcher; }
     WebCore::Page* frontendPage() final;
         
     void pagePaused() override;

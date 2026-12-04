@@ -56,7 +56,6 @@
 #import <WebCore/CertificateInfo.h>
 #import <WebCore/PluginData.h>
 #import <WebCore/RegistrableDomain.h>
-#import <WebCore/WebCoreObjCExtras.h>
 #import <pal/spi/cf/CFNetworkSPI.h>
 #import <wtf/BlockPtr.h>
 #import <wtf/Borrow.h>
@@ -123,11 +122,10 @@ ALLOW_DEPRECATED_DECLARATIONS_BEGIN
 }
 ALLOW_DEPRECATED_DECLARATIONS_END
 
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(WKProcessPool);
+
 - (void)dealloc
 {
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(WKProcessPool.class, self))
-        return;
-
     SUPPRESS_UNRETAINED_ARG _processPool->~WebProcessPool();
 
     [super dealloc];
@@ -154,7 +152,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     if ([coder decodeBoolForKey:@"isSharedProcessPool"]) {
         [self release];
 
-        return [[WKProcessPool _sharedProcessPool] retain];
+        SUPPRESS_RETAINPTR_CTOR_ADOPT return retainPtr([WKProcessPool _sharedProcessPool]).leakRef();
     }
 
     return self;
@@ -699,6 +697,17 @@ static WebKit::WebProcessPool::AXAuthenticationTestingMode toAXAuthenticationTes
 {
     protect(*_processPool)->activePagesOriginsInWebProcessForTesting(pid, [completionHandler = makeBlockPtr(completionHandler)] (Vector<String>&& activePagesOrigins) {
         completionHandler(createNSArray(activePagesOrigins).get());
+    });
+}
+
+- (void)_getUnhandledMessagesInWebProcessForTesting:(pid_t)pid completionHandler:(void(^)(NSNumber *count, NSArray<NSString *> *names))completionHandler
+{
+    protect(*_processPool)->unhandledMessagesInWebProcessForTesting(pid, [completionHandler = makeBlockPtr(completionHandler)](std::optional<uint64_t> count, Vector<String>&& names) {
+        if (!count) {
+            completionHandler(nil, nil);
+            return;
+        }
+        completionHandler(@(*count), createNSArray(names).get());
     });
 }
 

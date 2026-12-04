@@ -31,8 +31,7 @@
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleExtractor.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 NODELETE static Visibility visibilityIncludingForceHidden(const ComputedStyle& style)
 {
@@ -88,11 +87,17 @@ public:
                 }
             }
 
+            // A border-shape can paint outside the border box, so changing it requires recomputing visual overflow (which also repaints).
+            // FIXME: Make border-shape contribute to visual overflow (webkit.org/b/332330).
+            if (a.nonInheritedData().rareData.ptr() != b.nonInheritedData().rareData.ptr()
+                && a.nonInheritedData().rareData->borderShape != b.nonInheritedData().rareData->borderShape)
+                return true;
+
             if (a.nonInheritedData().backgroundData.ptr() != b.nonInheritedData().backgroundData.ptr()) {
                 auto aHasOutlineInVisualOverflow = a.hasOutlineInVisualOverflow();
                 auto bHasOutlineInVisualOverflow = b.hasOutlineInVisualOverflow();
                 if (aHasOutlineInVisualOverflow != bHasOutlineInVisualOverflow
-                    || (aHasOutlineInVisualOverflow && bHasOutlineInVisualOverflow && effectiveOutlineSize(a, a.usedZoomForLength(), a.deviceScaleFactor()) != effectiveOutlineSize(b, b.usedZoomForLength(), b.deviceScaleFactor())))
+                    || (aHasOutlineInVisualOverflow && bHasOutlineInVisualOverflow && (effectiveOutlineWidth(a) != effectiveOutlineWidth(b) || effectiveOutlineOffset(a) != effectiveOutlineOffset(b) || a.usedZoomForLength() != b.usedZoomForLength())))
                     return true;
             }
 
@@ -220,8 +225,8 @@ public:
             // FIXME: We would like to use SimplifiedLayout here, but we can't quite do that yet.
             // We need to make sure SimplifiedLayout can operate correctly on inline boxes (we will need
             // to add a selfNeedsSimplifiedLayout bit in order to not get confused and taint every line).
-            // In addition we need to solve the floating object issue when layers come and go. Right now
-            // a full layout is necessary to keep floating object lists sane.
+            // In addition we need to solve the float list issue when layers come and go. Right now
+            // a full layout is necessary to keep float lists sane.
             return true;
         }
 
@@ -276,7 +281,7 @@ public:
             // Don't return; keep looking for another change
         }
 
-        if (a.breakBefore != b.breakBefore || a.breakAfter != b.breakAfter || a.breakInside != b.breakInside)
+        if (a.breakBefore != b.breakBefore || a.breakAfter != b.breakAfter || a.breakInside != b.breakInside || a.pageName != b.pageName)
             return true;
 
         if (a.isolation != b.isolation) {
@@ -360,7 +365,6 @@ public:
             || a.lineFitEdge != b.lineFitEdge
             || a.usedZoom != b.usedZoom
             || a.textZoom != b.textZoom
-            || a.deviceScaleFactor != b.deviceScaleFactor
             || a.textSizeAdjust != b.textSizeAdjust
             || a.wordBreak != b.wordBreak
             || a.overflowWrap != b.overflowWrap
@@ -874,7 +878,8 @@ public:
 
         if (visibilityIncludingForceHidden(a) != visibilityIncludingForceHidden(b)
             || a.inheritedFlags().printColorAdjust != b.inheritedFlags().printColorAdjust
-            || a.inheritedFlags().insideLink != b.inheritedFlags().insideLink)
+            || a.inheritedFlags().insideLink != b.inheritedFlags().insideLink
+            || a.nonInheritedFlags().borderRadiusPercentageBasis != b.nonInheritedFlags().borderRadiusPercentageBasis)
             return true;
 
 
@@ -1148,5 +1153,4 @@ void dumpDifferences(TextStream& ts, const Style::ComputedStyle& a, const Style:
 
 #endif
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

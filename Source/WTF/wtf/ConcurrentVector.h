@@ -35,7 +35,7 @@ namespace WTF {
 
 // An iterator for ConcurrentVector. It supports only the pre ++ operator
 template <typename T, size_t SegmentSize = 8> class ConcurrentVector;
-template <typename T, size_t SegmentSize = 8> class ConcurrentVectorIterator {
+template <typename T, size_t SegmentSize = 8> class WTF_VIEW_TYPE ConcurrentVectorIterator {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(ConcurrentVectorIterator);
 private:
     friend class ConcurrentVector<T, SegmentSize>;
@@ -250,7 +250,7 @@ private:
 
     void ensureSegment(size_t segmentIndex)
     {
-        ASSERT_WITH_SECURITY_IMPLICATION(segmentIndex <= m_numSegments);
+        RELEASE_ASSERT(segmentIndex <= m_numSegments);
         if (segmentIndex == m_numSegments)
             allocateSegment();
     }

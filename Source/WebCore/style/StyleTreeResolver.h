@@ -128,6 +128,7 @@ private:
         OptionSet<Change> changes;
         DescendantsToResolve descendantsToResolve { DescendantsToResolve::None };
         bool didPushScope { false };
+        bool didPushEnclosingScope { false };
         bool resolvedFirstLineAndLetterChild { false };
         bool needsUpdateQueryContainerDependentStyle { false };
         IsInDisplayNoneTree isInDisplayNoneTree { IsInDisplayNoneTree::No };
@@ -151,6 +152,7 @@ private:
 
     void pushScope(ShadowRoot&);
     void pushEnclosingScope();
+    void popEnclosingScope();
     void popScope();
 
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
@@ -161,7 +163,7 @@ private:
     void popParent();
     void popParentsToDepth(unsigned depth);
 
-    void incrementNestedInlineFormattingContextCountIfNeeded(Parent&);
+    void incrementNestedInlineFormattingContextCountIfNeeded(Parent&, const Style::ComputedStyle&);
 
     DescendantsToResolve computeDescendantsToResolve(const ElementUpdate&, const Style::ComputedStyle* existingStyle, Validity) const;
     static std::optional<ResolutionType> determineResolutionType(const Element&, const Style::ComputedStyle*, DescendantsToResolve, OptionSet<Change> parentChange);
@@ -239,7 +241,7 @@ private:
     };
 
     struct PositionOptions {
-        // Array of option styles. By convention, the original style is at index 0.
+        // Original style is included in optionStyles and sorted by position-try-order.
         Vector<PositionOption> optionStyles { };
         ResolvedStyle originalResolvedStyle;
         size_t index { 0 };
@@ -247,7 +249,6 @@ private:
         bool chosen { false };
         bool isFirstTry { true };
 
-        NODELETE const Style::ComputedStyle& originalStyle() const;
         std::unique_ptr<Style::ComputedStyle> currentOption() const;
     };
     HashMap<WeakStyleable, PositionOptions> m_positionOptions;

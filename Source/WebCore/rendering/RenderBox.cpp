@@ -29,7 +29,7 @@
 #include "AnchorPositionEvaluator.h"
 #include "BackgroundPainter.h"
 #include "BorderPainter.h"
-#include "BorderShape.h"
+#include "BorderShapePainter.h"
 #include "ContainerNodeInlines.h"
 #include "CSSFilter.h"
 #include "CSSFontSelector.h"
@@ -39,7 +39,6 @@
 #include "FlexFormattingUtils.h"
 #include "FloatQuad.h"
 #include "FloatRoundedRect.h"
-#include "FloatingObjects.h"
 #include "FontBaseline.h"
 #include "GraphicsContext.h"
 #include "HTMLBodyElement.h"
@@ -64,6 +63,7 @@
 #include "LocalFrame.h"
 #include "LocalFrameViewInlines.h"
 #include "Page.h"
+#include "PaintDispatcher.h"
 #include "PaintInfo.h"
 #include "PositionedLayoutConstraints.h"
 #include "RenderBlockFlowInlines.h"
@@ -85,7 +85,6 @@
 #include "RenderLayerScrollableArea.h"
 #include "RenderLayoutState.h"
 #include "RenderListItem.h"
-#include "RenderListOutsideMarker.h"
 #include "RenderMathMLBlock.h"
 #include "RenderMultiColumnFlow.h"
 #include "RenderObjectInlines.h"
@@ -197,23 +196,23 @@ RenderBox::~RenderBox() = default;
 void RenderBox::willBeDestroyed()
 {
     if (frame().eventHandler().autoscrollRenderer() == this)
-        frame().eventHandler().stopAutoscrollTimer(true);
+        protect(frame().eventHandler())->stopAutoscrollTimer(true);
 
     if (hasInitializedStyle()) {
         if (!style().scrollSnapAlign().isNone())
-            view().unregisterBoxWithScrollSnapPositions(*this);
+            protect(view())->unregisterBoxWithScrollSnapPositions(*this);
         if (style().containerType().hasSizeContainment())
-            view().unregisterContainerQueryBox(*this);
+            protect(view())->unregisterContainerQueryBox(*this);
         if (style().containerType().hasScrollState())
-            view().unregisterScrollStateQueryBox(*this);
+            protect(view())->unregisterScrollStateQueryBox(*this);
         if (!style().anchorNames().isNone())
-            view().unregisterAnchor(*this);
+            protect(view())->unregisterAnchor(*this);
         if (!style().positionTryFallbacks().isNone())
-            view().unregisterPositionTryBox(*this);
+            protect(view())->unregisterPositionTryBox(*this);
         if (Style::AnchorPositionEvaluator::isAnchorPositioned(style())) // Keep this in sync with styleDidChange().
-            layoutContext().unregisterAnchorScrollAdjusterFor(*this);
+            protect(layoutContext())->unregisterAnchorScrollAdjusterFor(*this);
         if (hasPotentiallyScrollableOverflow()) // Keep this in sync with AnchorScrollAdjuster::addSnapshot() calls.
-            layoutContext().removeScrollerFromAnchorScrollAdjusters(*this);
+            protect(layoutContext())->removeScrollerFromAnchorScrollAdjusters(*this);
     }
 
 #if ENABLE(SPATIAL_PORTAL)
@@ -259,7 +258,7 @@ bool RenderBox::hasFragmentRangeInFragmentedFlow() const
     return false;
 }
 
-NODELETE static RenderBlockFlow* outermostBlockContainingFloatingObject(RenderBox& box)
+static RenderBlockFlow* outermostBlockContainingFloat(RenderBox& box)
 {
     ASSERT(box.isFloating());
     RenderBlockFlow* parentBlock = nullptr;
@@ -277,7 +276,7 @@ void RenderBox::removeFloatingAndInvalidateForLayout()
     if (renderTreeBeingDestroyed())
         return;
 
-    if (auto* ancestor = outermostBlockContainingFloatingObject(*this)) {
+    if (CheckedPtr ancestor = outermostBlockContainingFloat(*this)) {
         ancestor->markSiblingsWithFloatsForLayout(this);
         ancestor->markAllDescendantsWithFloatsForLayout(this, false);
     }
@@ -736,7 +735,7 @@ void RenderBox::layout()
 int RenderBox::scrollWidth() const
 {
     if (hasPotentiallyScrollableOverflow() && layer())
-        return layer()->scrollWidth();
+        return protect(layer())->scrollWidth();
     // For objects with visible overflow, this matches IE.
     if (writingMode().isLogicalLeftInlineStart()) {
         // FIXME: This should use snappedIntSize() instead with absolute coordinates.
@@ -748,7 +747,7 @@ int RenderBox::scrollWidth() const
 int RenderBox::scrollHeight() const
 {
     if (hasPotentiallyScrollableOverflow() && layer())
-        return layer()->scrollHeight();
+        return protect(layer())->scrollHeight();
     // For objects with visible overflow, this matches IE.
     // FIXME: Need to work right with writing modes.
     // FIXME: This should use snappedIntSize() instead with absolute coordinates.
@@ -1021,7 +1020,7 @@ LayoutUnit RenderBox::constrainContentBoxLogicalHeightByMinMax(LayoutUnit logica
 // FIXME: Despite the name, this returns rounded borders based on the padding box, which seems wrong.
 LayoutRoundedRect::Radii RenderBox::borderRadii() const
 {
-    auto borderShape = BorderShape::shapeForBorderRect(usedStyle(), paddingBoxRectIncludingScrollbar());
+    auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(usedStyle(), paddingBoxRectIncludingScrollbar());
     return borderShape.deprecatedRoundedRect().radii();
 }
 
@@ -1208,14 +1207,14 @@ bool RenderBox::fixedElementLaysOutRelativeToFrame(const LocalFrameView& frameVi
 
 bool RenderBox::includeVerticalScrollbarSize() const
 {
-    return hasNonVisibleOverflow() && layer() && !layer()->hasOverlayScrollbars()
+    return hasNonVisibleOverflow() && layer() && !protect(layer())->hasOverlayScrollbars()
         && (style().overflowY() == Overflow::Scroll || style().overflowY() == Overflow::Auto
             || (style().overflowY() == Overflow::Hidden && !style().scrollbarGutter().isAuto()));
 }
 
 bool RenderBox::includeHorizontalScrollbarSize() const
 {
-    return hasNonVisibleOverflow() && layer() && !layer()->hasOverlayScrollbars()
+    return hasNonVisibleOverflow() && layer() && !protect(layer())->hasOverlayScrollbars()
         && (style().overflowX() == Overflow::Scroll || style().overflowX() == Overflow::Auto
             || (style().overflowX() == Overflow::Hidden && !style().scrollbarGutter().isAuto()));
 }
@@ -1369,14 +1368,14 @@ bool RenderBox::usesCompositedScrolling() const
 void RenderBox::autoscroll(const IntPoint& position)
 {
     if (layer())
-        layer()->autoscroll(position);
+        protect(layer())->autoscroll(position);
 }
 
 // There are two kinds of renderer that can autoscroll.
 bool RenderBox::canAutoscroll() const
 {
     if (isRenderView())
-        return view().frameView().isScrollable();
+        return protect(view().frameView())->isScrollable();
 
     // Check for a box that can be scrolled in its own right.
     if (canBeScrolledAndHasScrollableArea())
@@ -1390,8 +1389,9 @@ bool RenderBox::canAutoscroll() const
 IntSize RenderBox::calculateAutoscrollDirection(const IntPoint& windowPoint) const
 {
     IntRect box(absoluteBoundingBoxRect());
-    box.moveBy(view().frameView().scrollPosition());
-    IntRect windowBox = view().frameView().contentsToWindow(box);
+    Ref frameView = view().frameView();
+    box.moveBy(frameView->scrollPosition());
+    IntRect windowBox = frameView->contentsToWindow(box);
 
     IntPoint windowAutoscrollPoint = windowPoint;
 
@@ -1411,7 +1411,7 @@ IntSize RenderBox::calculateAutoscrollDirection(const IntPoint& windowPoint) con
 RenderBox* RenderBox::findAutoscrollable(RenderObject* renderer)
 {
     while (renderer) {
-        if (auto* box = dynamicDowncast<RenderBox>(*renderer); box && box->canAutoscroll())
+        if (CheckedPtr box = dynamicDowncast<RenderBox>(*renderer); box && box->canAutoscroll())
             break;
         if (is<RenderView>(*renderer) && renderer->document().ownerElement())
             renderer = renderer->document().ownerElement()->renderer();
@@ -1430,7 +1430,7 @@ void RenderBox::panScroll(const IntPoint& source)
 
 bool RenderBox::canUseOverlayScrollbars() const
 {
-    return !style().usesLegacyScrollbarStyle() && ScrollbarTheme::theme().usesOverlayScrollbars();
+    return !style().usesLegacyScrollbarStyle() && protect(page())->scrollbarStyle() == ScrollbarStyle::Overlay;
 }
 
 bool RenderBox::hasAutoScrollbar(ScrollbarOrientation orientation) const
@@ -1497,7 +1497,7 @@ ScrollPosition RenderBox::constrainedScrollPosition() const
         return { 0, 0 };
 
     ASSERT(hasLayer());
-    auto* scrollableArea = layer()->scrollableArea();
+    CheckedPtr scrollableArea = layer()->scrollableArea();
     if (!scrollableArea)
         return { 0, 0 };
 
@@ -1881,42 +1881,8 @@ bool RenderBox::hitTestBorderRadius(const HitTestLocation& hitTestLocation, cons
     LayoutRect borderRect = borderBoxRect();
     borderRect.moveBy(adjustedLocation);
 
-    auto borderShape = BorderShape::shapeForBorderRect(usedStyle(), borderRect);
-    return borderShape.shapeIntersectsHitTestLocation(hitTestLocation, style().deviceScaleFactor());
-}
-
-bool RenderBox::nodeAtPoint(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction action)
-{
-    LayoutPoint adjustedLocation = accumulatedOffset + location();
-
-    // Check kids first.
-    for (RenderObject* child = lastChild(); child; child = child->previousSibling()) {
-        if (!child->hasLayer() && child->nodeAtPoint(request, result, locationInContainer, adjustedLocation, action)) {
-            updateHitTestResult(result, locationInContainer.point() - toLayoutSize(adjustedLocation));
-            return true;
-        }
-    }
-
-    // Check our bounds next. For this purpose always assume that we can only be hit in the
-    // foreground phase (which is true for replaced elements like images).
-    LayoutRect boundsRect = borderBoxRect();
-    boundsRect.moveBy(adjustedLocation);
-    if (visibleToHitTesting(request) && action == HitTestAction::Foreground && locationInContainer.intersects(boundsRect)) {
-        if (!hitTestVisualOverflow(locationInContainer, accumulatedOffset))
-            return false;
-
-        if (!hitTestClipPath(locationInContainer, accumulatedOffset))
-            return false;
-
-        if (!hitTestBorderRadius(locationInContainer, accumulatedOffset))
-            return false;
-
-        updateHitTestResult(result, locationInContainer.point() - toLayoutSize(adjustedLocation));
-        if (result.addNodeToListBasedTestResult(protect(nodeForHitTest()).get(), request, locationInContainer, boundsRect) == HitTestProgress::Stop)
-            return true;
-    }
-
-    return RenderBoxModelObject::nodeAtPoint(request, result, locationInContainer, accumulatedOffset, action);
+    auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(usedStyle(), borderRect);
+    return borderShape.shapeIntersectsHitTestLocation(hitTestLocation, document().deviceScaleFactor());
 }
 
 // --------------------- painting stuff -------------------------------
@@ -2104,7 +2070,7 @@ LayoutRect RenderBox::maskClipRect(const LayoutPoint& paintOffset)
         LayoutRect borderImageRect = borderBoxRect();
         
         // Apply outsets to the border box.
-        borderImageRect.expand(style().maskBorderOutsets(style().deviceScaleFactor()));
+        borderImageRect.expand(style().maskBorderOutsets(document().deviceScaleFactor()));
         return borderImageRect;
     }
 
@@ -2121,22 +2087,22 @@ LayoutRect RenderBox::maskClipRect(const LayoutPoint& paintOffset)
     return result;
 }
 
-void RenderBox::imageChanged(WrappedImagePtr image, const IntRect*)
+void RenderBox::imageChanged(const Style::Image& image, const IntRect*)
 {
-    if (RefPtr source = style().borderImageSource().tryStyleImage(); source && source->data() == image) {
+    if (RefPtr source = style().borderImageSource().tryStyleImage(); source == &image) {
         if (parent())
             repaint();
         return;
     }
 
-    if (RefPtr source = style().maskBorderSource().tryStyleImage(); source && source->data() == image) {
+    if (RefPtr source = style().maskBorderSource().tryStyleImage(); source.get() == &image) {
         if (parent())
             repaint();
         return;
     }
 
     if (!view().frameView().layoutContext().isInRenderTreeLayout() && isFloating()) {
-        if (RefPtr shapeOutsideImage = style().shapeOutside().image(); shapeOutsideImage && shapeOutsideImage->data() == image) {
+        if (style().shapeOutside().tryStyleImage().get() == &image) {
             ensureShapeOutsideInfo().markShapeAsDirty();
             markShapeOutsideDependentsForLayout();
         }
@@ -2144,7 +2110,7 @@ void RenderBox::imageChanged(WrappedImagePtr image, const IntRect*)
 
     bool didFullRepaint = false;
 
-    auto repaintForBackgroundAndMask = [&](auto& style) {
+    auto repaintForBackgroundAndMask = [&](const Style::ComputedStyle& style) {
         if (!parent())
             return;
 
@@ -2156,7 +2122,7 @@ void RenderBox::imageChanged(WrappedImagePtr image, const IntRect*)
 
     repaintForBackgroundAndMask(style());
 
-    if (auto* firstLineStyle = style().pseudoElementStyle({ PseudoElementType::FirstLine }))
+    if (CheckedPtr firstLineStyle = style().pseudoElementStyle({ PseudoElementType::FirstLine }))
         repaintForBackgroundAndMask(*firstLineStyle);
 
     bool isNonEmpty;
@@ -2175,10 +2141,10 @@ void RenderBox::imageChanged(WrappedImagePtr image, const IntRect*)
         return;
 
     if (layer()->hasCompositedMask() && Style::findLayerUsedImage(style().maskLayers(), image, isNonEmpty))
-        layer()->contentChanged(ContentChangeType::MaskImage);
+        protect(layer())->contentChanged(ContentChangeType::MaskImage);
 
     if (styleImage)
-        layer()->contentChanged(ContentChangeType::BackgroundImage);
+        protect(layer())->contentChanged(ContentChangeType::BackgroundImage);
 }
 
 void RenderBox::incrementVisuallyNonEmptyPixelCountIfNeeded(const IntSize& size)
@@ -2191,22 +2157,22 @@ void RenderBox::incrementVisuallyNonEmptyPixelCountIfNeeded(const IntSize& size)
 }
 
 template<typename Layers>
-bool RenderBox::repaintLayerRectsForImage(WrappedImagePtr image, const Layers& layers, Style::ZoomFactor zoom, bool drawingBackground)
+bool RenderBox::repaintLayerRectsForImage(const Style::Image& image, const Layers& layers, Style::ZoomFactor zoom, bool drawingBackground)
 {
     LayoutRect rendererRect;
-    RenderBox* layerRenderer = nullptr;
+    CheckedPtr<RenderBox> layerRenderer;
 
     for (auto& layer : layers.usedValues()) {
-        if (RefPtr layerImage = layer.image().tryStyleImage(); layerImage && layerImage->data() == image && (layerImage->isLoaded(this) || layerImage->canRender(this))) {
+        if (RefPtr layerImage = layer.image().tryStyleImage(); layerImage.get() == &image && (layerImage->isLoaded(this) || layerImage->canRender(this))) {
             // Now that we know this image is being used, compute the renderer and the rect if we haven't already.
-            bool drawingRootBackground = drawingBackground && (isDocumentElementRenderer() || (isBody() && !document().documentElement()->renderer()->hasBackground()));
+            bool drawingRootBackground = drawingBackground && (isDocumentElementRenderer() || (isBody() && !protect(document().documentElement()->renderer())->hasBackground()));
             if (!layerRenderer) {
                 if (drawingRootBackground) {
                     layerRenderer = &view();
 
-                    auto& renderView = downcast<RenderView>(*layerRenderer);
-                    LayoutUnit rw = renderView.frameView().contentsWidth();
-                    LayoutUnit rh = renderView.frameView().contentsHeight();
+                    CheckedRef renderView = downcast<RenderView>(*layerRenderer);
+                    LayoutUnit rw = renderView->frameView().contentsWidth();
+                    LayoutUnit rh = renderView->frameView().contentsHeight();
 
                     rendererRect = LayoutRect(-layerRenderer->marginLeft(),
                         -layerRenderer->marginTop(),
@@ -2216,7 +2182,7 @@ bool RenderBox::repaintLayerRectsForImage(WrappedImagePtr image, const Layers& l
                     // If we're drawing the root background, then we want to use the bounds of the view
                     // (since root backgrounds cover the canvas, not just the element). If the root element
                     // is composited though, we need to issue the repaint to that root element.
-                    auto documentElementRenderer = downcast<RenderBox>(document().documentElement()->renderer());
+                    CheckedPtr documentElementRenderer = downcast<RenderBox>(document().documentElement()->renderer());
                     CheckedPtr rendererLayer = documentElementRenderer->layer();
                     if (rendererLayer && rendererLayer->isComposited())
                         layerRenderer = documentElementRenderer;
@@ -2240,9 +2206,9 @@ bool RenderBox::repaintLayerRectsForImage(WrappedImagePtr image, const Layers& l
             // If this is the root background layer, we may need to extend the repaintRect if the FrameView has an
             // extendedBackground. We should only extend the rect if it is already extending the full width or height
             // of the rendererRect.
-            if (drawingRootBackground && view().frameView().hasExtendedBackgroundRectForPainting()) {
+            if (drawingRootBackground && protect(view().frameView())->hasExtendedBackgroundRectForPainting()) {
                 shouldClipToLayer = false;
-                IntRect extendedBackgroundRect = view().frameView().extendedBackgroundRectForPainting();
+                IntRect extendedBackgroundRect = protect(view().frameView())->extendedBackgroundRectForPainting();
                 if (rectToRepaint.width() == rendererRect.width()) {
                     rectToRepaint.move(extendedBackgroundRect.x(), 0);
                     rectToRepaint.setWidth(extendedBackgroundRect.width());
@@ -2263,7 +2229,7 @@ bool RenderBox::repaintLayerRectsForImage(WrappedImagePtr image, const Layers& l
 
 void RenderBox::clipToPaddingBoxShape(GraphicsContext& context, const LayoutPoint& accumulatedOffset, float deviceScaleFactor) const
 {
-    auto borderShape = BorderShape::shapeForBorderRect(usedStyle(), LayoutRect(accumulatedOffset, borderBoxSize()));
+    auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(usedStyle(), LayoutRect(accumulatedOffset, borderBoxSize()));
     borderShape.clipToInnerShape(context, deviceScaleFactor);
 }
 
@@ -2524,12 +2490,12 @@ LayoutSize RenderBox::offsetFromContainer(const RenderElement& container, const 
 
     if (isOutOfFlowPositioned() && container.isInlineBox()) {
         // An out-of-flow box is only mapped to an inline box when the inline box is its containing block. The box is positioned relative
-        // to the border box of the inline box's first fragment, which is in the coordinate space of the inline box's own containing block.
+        // to the border box of the inline box's first fragment, which is in the coordinate space of the inline box's block container.
         auto& inlineBox = downcast<RenderBoxModelObject>(container);
         auto borderBoxRect = LayoutRect { location() + toLayoutSize(inlineBox.blockStartRelativeFirstFragmentBorderBoxRect().location()), borderBoxSize() };
         if (inlineBox.writingMode().isBlockFlipped()) {
-            if (CheckedPtr containingBlock = inlineBox.containingBlock())
-                containingBlock->blockStartRelativeToPhysical(borderBoxRect);
+            if (CheckedPtr blockContainer = LayoutIntegration::LineLayout::blockContainer(inlineBox))
+                blockContainer->blockStartRelativeToPhysical(borderBoxRect);
         }
         return offset + toLayoutSize(borderBoxRect.location());
     }
@@ -2576,15 +2542,9 @@ void RenderBox::repaintDuringLayoutIfMoved(const LayoutRect& oldRect)
         // since the object may not have gotten a layout.
         m_borderBoxRectInContainer = oldRect;
         repaint();
-        repaintOverhangingFloats(true);
         m_borderBoxRectInContainer = newRect;
         repaint();
-        repaintOverhangingFloats(true);
     }
-}
-
-void RenderBox::repaintOverhangingFloats(bool)
-{
 }
 
 void RenderBox::updateLogicalWidth()
@@ -2674,7 +2634,7 @@ void RenderBox::computeLogicalWidth(LogicalExtentComputedValues& computedValues)
         return;
     }
 
-    auto& containingBlock = *this->containingBlock();
+    const RenderBoxModelObject& containingBlock = *this->containingBlock();
     bool hasPerpendicularContainingBlock = containingBlock.isHorizontalWritingMode() != isHorizontalWritingMode();
 
     // Width calculations
@@ -2712,8 +2672,8 @@ void RenderBox::computeLogicalWidth(LogicalExtentComputedValues& computedValues)
         }
     } else {
         auto containerLogicalWidthForAutoMargins = containerLogicalWidth;
-        if (avoidsFloats() && containingBlock.containsFloats())
-            containerLogicalWidthForAutoMargins = containingBlock.availableLogicalWidthForLine(logicalTop(), availableLogicalHeight(AvailableLogicalHeightType::IncludeMarginBorderPadding));
+        if (CheckedPtr block = dynamicDowncast<RenderBlock>(containingBlock); block && avoidsFloats() && block->containsFloats())
+            containerLogicalWidthForAutoMargins = block->availableLogicalWidthForLine(logicalTop(), availableLogicalHeight(AvailableLogicalHeightType::IncludeMarginBorderPadding));
         bool hasInvertedDirection = containingBlock.writingMode().isInlineOpposing(writingMode());
         computeInlineDirectionMargins(containingBlock, containerLogicalWidth, containerLogicalWidthForAutoMargins, computedValues.extent,
             hasInvertedDirection ? computedValues.margins.end : computedValues.margins.start,
@@ -2840,8 +2800,9 @@ LayoutUnit RenderBox::computeSizingKeywordLogicalWidthUsing(CSS::Keyword::Stretc
         logicalWidthResult += (marginStart + marginEnd) - adjustedMargin;
     }
 
-    // Floats resolve stretch against the containing block (CSS Sizing 4, 6.1), not the space remaining after other floats.
-    auto isNonFloatingBlockThatAvoidsFloats = !isFloating() && avoidsFloats();
+    // Floats resolve stretch against the containing block (CSS Sizing 4, 6.1), not the space remaining after other floats,
+    // and inline-level boxes go on lines that make room for floats.
+    auto isNonFloatingBlockThatAvoidsFloats = !isFloating() && !isInline() && avoidsFloats();
     if (CheckedPtr block = dynamicDowncast<RenderBlock>(containingBlock); block && isNonFloatingBlockThatAvoidsFloats && block->containsFloats())
         logicalWidthResult = std::min(logicalWidthResult, shrinkLogicalWidthToAvoidFloats(marginStart, marginEnd, *block));
 
@@ -3007,7 +2968,7 @@ template<typename SizeType> LayoutUnit RenderBox::computeLogicalWidthUsingGeneri
 template<typename SizeType> LayoutUnit RenderBox::computeCalcSizeOnAutoLogicalWidth(const SizeType& logicalWidth, LayoutUnit autoLogicalWidth, LayoutUnit availableLogicalWidth) const
 {
     if (sizesLogicalWidthToFitContent()) {
-        auto intrinsicWidthComputationScope = IntrinsicLogicalWidthComputationScope { view().frameView().layoutContext(), *this };
+        auto intrinsicWidthComputationScope = IntrinsicLogicalWidthComputationScope { protect(view().frameView().layoutContext()), *this };
         auto [minContentLogicalWidth, maxContentLogicalWidth] = computeIntrinsicLogicalWidths();
         auto borderAndPadding = borderAndPaddingLogicalWidth();
         autoLogicalWidth = std::max(minContentLogicalWidth + borderAndPadding, std::min(maxContentLogicalWidth + borderAndPadding, autoLogicalWidth));
@@ -4181,7 +4142,7 @@ LayoutUnit RenderBox::availableLogicalHeightUsing(const Style::PreferredSize& lo
     return availableHeight;
 }
 
-void RenderBox::computeBlockDirectionMargins(const RenderBlock& containingBlock, LayoutUnit& marginBefore, LayoutUnit& marginAfter) const
+void RenderBox::computeBlockDirectionMargins(const RenderBoxModelObject& containingBlock, LayoutUnit& marginBefore, LayoutUnit& marginAfter) const
 {
     // First assert that we're not calling this method on box types that don't support margins.
     ASSERT(!isRenderTableCell());
@@ -4617,24 +4578,24 @@ PositionWithAffinity RenderBox::positionForPoint(const LayoutPoint& point, HitTe
     LayoutUnit minDist = LayoutUnit::max();
     RenderBox* closestRenderer = nullptr;
 
-    for (auto& renderer : childrenOfType<RenderBox>(*this)) {
+    for (CheckedRef renderer : childrenOfType<RenderBox>(*this)) {
         if (CheckedPtr fragmentedFlow = dynamicDowncast<RenderFragmentedFlow>(*this)) {
             ASSERT(fragment || fragmentedFlow->isSkippedContent());
-            if (!fragmentedFlow->objectShouldFragmentInFlowFragment(&renderer, fragment))
+            if (!fragmentedFlow->objectShouldFragmentInFlowFragment(renderer.ptr(), fragment))
                 continue;
         }
 
-        if ((!renderer.firstChild() && !renderer.isInline() && !is<RenderBlockFlow>(renderer))
-            || (source == HitTestSource::Script ? renderer.style().visibility() != Visibility::Visible : renderer.usedStyle().visibility() != UsedVisibility::Visible))
+        if ((!renderer->firstChild() && !renderer->isInline() && !is<RenderBlockFlow>(renderer))
+            || (source == HitTestSource::Script ? renderer->usedStyle().scriptObservableVisibility() : renderer->usedStyle().visibility()) != UsedVisibility::Visible)
             continue;
 
-        LayoutUnit top = renderer.borderTop() + renderer.paddingTop() + renderer.y();
-        LayoutUnit bottom = top + renderer.contentBoxHeight();
-        LayoutUnit left = renderer.borderLeft() + renderer.paddingLeft() + renderer.x();
-        LayoutUnit right = left + renderer.contentBoxWidth();
+        LayoutUnit top = renderer->borderTop() + renderer->paddingTop() + renderer->y();
+        LayoutUnit bottom = top + renderer->contentBoxHeight();
+        LayoutUnit left = renderer->borderLeft() + renderer->paddingLeft() + renderer->x();
+        LayoutUnit right = left + renderer->contentBoxWidth();
         
         if (point.x() <= right && point.x() >= left && point.y() >= top && point.y() <= bottom) {
-            return renderer.positionForPoint(point - renderer.locationOffset(), source, fragment);
+            return renderer->positionForPoint(point - renderer->locationOffset(), source, fragment);
         }
 
         // Find the distance from (x, y) to the box.  Split the space around the box into 8 pieces
@@ -4665,7 +4626,7 @@ PositionWithAffinity RenderBox::positionForPoint(const LayoutPoint& point, HitTe
 
         LayoutUnit dist = difference.width() * difference.width() + difference.height() * difference.height();
         if (dist < minDist) {
-            closestRenderer = &renderer;
+            closestRenderer = renderer.ptr();
             minDist = dist;
         }
     }
@@ -4757,7 +4718,7 @@ LayoutRect RenderBox::applyVisualEffectOverflow(const LayoutRect& borderBox, Enu
 
     // Now compute border-image-outset overflow.
     if (style().hasBorderImageOutsets()) {
-        auto borderOutsets = style().borderImageOutsets(style().deviceScaleFactor());
+        auto borderOutsets = style().borderImageOutsets(document().deviceScaleFactor());
         convertOutsetsToOverflowCoordinates(borderOutsets, writingMode());
 
         overflowMinX = std::min(overflowMinX, borderBox.x() - borderOutsets.left());
@@ -4791,7 +4752,7 @@ LayoutRect RenderBox::applyVisualEffectOverflow(const LayoutRect& borderBox, Enu
 void RenderBox::addOverflowFromInFlowChildren(OptionSet<ComputeOverflowOptions> options)
 {
     for (auto& child : childrenOfType<RenderBox>(*this)) {
-        if (child.isExcludedMarker() || child.isForceHiddenByLineClamp())
+        if (child.isOutsideListMarker() || child.isForceHiddenByLineClamp())
             continue;
         if (!child.isFloatingOrOutOfFlowPositioned())
             addOverflowFromContainedBox(child, options);
@@ -4804,13 +4765,11 @@ void RenderBox::addOverflowFromContainedBox(const RenderBox& child, OptionSet<Co
     addOverflowWithRendererOffset(child, child.locationOffset(), options);
 }
 
-void RenderBox::addOverflowFromFloatBox(const FloatingObject& floatBox)
+void RenderBox::addOverflowFromFloatBox(const RenderBox& floatBox, LayoutSize borderBoxOffset)
 {
-    if (!floatBox.renderer())
-        return;
     CheckedPtr blockFlow = dynamicDowncast<RenderBlockFlow>(*this);
     auto options = blockFlow && blockFlow->establishesLineClampContainer() ? OptionSet { ComputeOverflowOptions::DoesNotContributeToScrollableOverflow } : OptionSet<ComputeOverflowOptions> { };
-    addOverflowWithRendererOffset(*floatBox.renderer(), floatBox.locationOffsetOfBorderBox(), options);
+    addOverflowWithRendererOffset(floatBox, borderBoxOffset, options);
 }
 
 // 'offsetFromThis' is normally the renderer's position (RenderBox::location()).
@@ -5029,14 +4988,7 @@ bool RenderBox::isUnsplittableForPagination() const
 
 LayoutUnit RenderBox::lineHeight() const
 {
-    auto shouldUseLineHeightFromStyle = [&] {
-        if (is<RenderBlock>(*this))
-            return true;
-        if (CheckedPtr listMarkerRenderer = dynamicDowncast<RenderListOutsideMarker>(*this))
-            return !listMarkerRenderer->isImage();
-        return false;
-    };
-    if (shouldUseLineHeightFromStyle())
+    if (is<RenderBlock>(*this))
         return LayoutUnit::fromFloatCeil(firstLineStyle().usedLineHeight());
 
     if (isBlockLevelReplacedOrAtomicInline())
@@ -5570,8 +5522,8 @@ std::optional<LayoutUnit> RenderBox::explicitIntrinsicInnerWidth() const
 {
     ASSERT(isHorizontalWritingMode() ? shouldApplySizeOrInlineSizeContainment() : shouldApplySizeContainment());
 
-    auto& style = this->style();
-    auto& containIntrinsicWidth = style.containIntrinsicWidth();
+    CheckedRef style = this->style();
+    auto& containIntrinsicWidth = style->containIntrinsicWidth();
     if (containIntrinsicWidth.isNone())
         return { };
 
@@ -5584,7 +5536,7 @@ std::optional<LayoutUnit> RenderBox::explicitIntrinsicInnerWidth() const
     }
 
     if (auto length = containIntrinsicWidth.tryLength())
-        return LayoutUnit { length->resolveZoom(style.usedZoomForLength()) };
+        return LayoutUnit { length->resolveZoom(style->usedZoomForLength()) };
 
     ASSERT(containIntrinsicWidth.isAutoAndNone());
     return { };
@@ -5594,8 +5546,8 @@ std::optional<LayoutUnit> RenderBox::explicitIntrinsicInnerHeight() const
 {
     ASSERT(isHorizontalWritingMode() ? shouldApplySizeContainment() : shouldApplySizeOrInlineSizeContainment());
 
-    auto& style = this->style();
-    auto& containIntrinsicHeight = style.containIntrinsicHeight();
+    CheckedRef style = this->style();
+    auto& containIntrinsicHeight = style->containIntrinsicHeight();
     if (containIntrinsicHeight.isNone())
         return { };
 
@@ -5608,7 +5560,7 @@ std::optional<LayoutUnit> RenderBox::explicitIntrinsicInnerHeight() const
     }
 
     if (auto length = containIntrinsicHeight.tryLength())
-        return LayoutUnit { length->resolveZoom(style.usedZoomForLength()) };
+        return LayoutUnit { length->resolveZoom(style->usedZoomForLength()) };
 
     ASSERT(containIntrinsicHeight.isAutoAndNone());
     return { };
@@ -5631,50 +5583,6 @@ bool RenderBox::requiresLayer() const
         || style().spatial() == SpatialType::Portal
 #endif
         || !style().usedZIndex().isAuto();
-}
-
-void RenderBox::updateFloatPainterAfterSelfPaintingLayerChange()
-{
-    ASSERT(isFloating());
-    ASSERT(!hasLayer() || !layer()->isSelfPaintingLayer());
-
-    // Find the ancestor renderer that is supposed to paint this float now that it is not self painting anymore.
-    auto floatingObjectForFloatPainting = [&]() -> FloatingObject* {
-        auto& layoutContext = view().frameView().layoutContext();
-        if (!layoutContext.isInLayout() || layoutContext.subtreeLayoutRoot() != this)
-            return nullptr;
-
-        FloatingObject* floatPainter = nullptr;
-        for (auto* ancestor = containingBlock(); ancestor; ancestor = ancestor->containingBlock()) {
-            auto* blockFlow = dynamicDowncast<RenderBlockFlow>(*ancestor);
-            if (!blockFlow) {
-                ASSERT_NOT_REACHED();
-                break;
-            }
-            auto* floatingObjects = blockFlow->floatingObjectSet();
-            if (!floatingObjects)
-                break;
-            auto blockFlowContainsThisFloat = false;
-            for (auto& floatingObject : *floatingObjects) {
-                if (!floatingObject->renderer())
-                    continue;
-                blockFlowContainsThisFloat = floatingObject->renderer() == this;
-                if (blockFlowContainsThisFloat) {
-                    floatPainter = floatingObject.get();
-                    if (blockFlow->hasLayer() && blockFlow->layer()->isSelfPaintingLayer())
-                        return floatPainter;
-                    break;
-                }
-            }
-            if (!blockFlowContainsThisFloat)
-                break;
-        }
-        // There has to be an ancestor with a floating object assigned to this renderer.
-        ASSERT(floatPainter);
-        return floatPainter;
-    };
-    if (auto* floatingObject = floatingObjectForFloatPainting())
-        floatingObject->setPaintsFloat(true);
 }
 
 using ShapeOutsideInfoMap = SingleThreadWeakHashMap<const RenderBox, std::unique_ptr<ShapeOutsideInfo>>;
@@ -5710,6 +5618,8 @@ void RenderBox::removeShapeOutsideInfo()
 
     setRenderBoxHasShapeOutsideInfo(false);
     shapeOutsideInfoMap().remove(*this);
+    if (layoutBox().shape())
+        layoutBox().setShape({ });
 }
 
 bool RenderBox::hasAutoHeightOrContainingBlockWithAutoHeight(UpdatePercentageHeightDescendants updatePercentageDescendants) const
@@ -5754,7 +5664,7 @@ bool RenderBox::overflowChangesMayAffectLayout() const
     if (!ScrollbarTheme::theme().isMockTheme())
         return false;
 #endif
-    return !ScrollbarTheme::theme().usesOverlayScrollbars();
+    return protect(page())->scrollbarStyle() != ScrollbarStyle::Overlay;
 
 }
 

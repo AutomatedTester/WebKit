@@ -169,8 +169,8 @@ public:
     bool immediateRendererDestructionEnabledForTesting() const { return m_immediateRendererDestructionEnabledForTesting; }
     void setImmediateRendererDestructionEnabledForTesting(bool enabled) { m_immediateRendererDestructionEnabledForTesting = enabled; }
 
-    std::optional<SubtreeScrollbarChangesState>& subtreeScrollbarChangesState() { return m_subtreeScrollbarChangesState; }
-    const std::optional<SubtreeScrollbarChangesState>& subtreeScrollbarChangesState() const { return m_subtreeScrollbarChangesState; }
+    std::optional<SubtreeScrollbarChangesState>& subtreeScrollbarChangesState() LIFETIME_BOUND { return m_subtreeScrollbarChangesState; }
+    const std::optional<SubtreeScrollbarChangesState>& subtreeScrollbarChangesState() const LIFETIME_BOUND { return m_subtreeScrollbarChangesState; }
     void setSubtreeScrollbarChangesState(std::optional<SubtreeScrollbarChangesState>);
 
     UpdateScrollInfoAfterLayoutTransaction& updateScrollInfoAfterLayoutTransaction() LIFETIME_BOUND;
@@ -183,6 +183,10 @@ public:
 
     void startTrackingRenderLayerPositionUpdates() { m_renderLayerPositionUpdateCount = 0; }
     unsigned renderLayerPositionUpdateCount() const { return m_renderLayerPositionUpdateCount; }
+
+    void incrementRenderersWithNamedPage() { ++m_renderersWithNamedPageCount; }
+    void decrementRenderersWithNamedPage() { ASSERT(m_renderersWithNamedPageCount > 0); --m_renderersWithNamedPageCount; }
+    bool hasRenderersWithNamedPage() const { return m_renderersWithNamedPageCount; }
 
     bool addToDetachedRendererList(RenderPtr<RenderObject>&& renderer) const { return m_detachedRendererList.append(WTF::move(renderer)); }
     void deleteDetachedRenderersNow() const { m_detachedRendererList.clear(); }
@@ -199,12 +203,12 @@ public:
 
     bool repaintsBlocked() const { return m_repaintsBlocked; }
 
-    // The list items laying out an excluded marker, which their first formatted line aligns with.
+    // The list items laying out an outside marker, which their first formatted line aligns with.
     using ListItemList = Vector<SingleThreadWeakPtr<RenderListItem>>;
-    const ListItemList& listItemsWithExcludedMarker() const LIFETIME_BOUND { return m_listItemsWithExcludedMarker; }
+    const ListItemList& listItemsWithOutsideMarker() const LIFETIME_BOUND { return m_listItemsWithOutsideMarker; }
 
 private:
-    friend class ListItemExcludedMarkerScope;
+    friend class ListItemOutsideMarkerScope;
     friend class LayoutFrameScope;
     friend class LayoutStateMaintainer;
     friend class LayoutStateDisabler;
@@ -289,7 +293,7 @@ private:
     bool m_revealedWhenFoundIgnored { false };
     bool m_updateCompositingLayersIsPending { false };
     bool m_repaintsBlocked { false };
-    ListItemList m_listItemsWithExcludedMarker;
+    ListItemList m_listItemsWithOutsideMarker;
     LayoutPhase m_layoutPhase { LayoutPhase::OutsideLayout };
     enum class LayoutNestedState : uint8_t  { NotInLayout, NotNested, Nested };
     LayoutNestedState m_layoutNestedState { LayoutNestedState::NotInLayout };
@@ -297,6 +301,7 @@ private:
     unsigned m_paintOffsetCacheDisableCount { 0 };
     unsigned m_layoutUpdateCount { 0 };
     unsigned m_renderLayerPositionUpdateCount { 0 };
+    unsigned m_renderersWithNamedPageCount { 0 };
     LayoutStateStack m_layoutStateStack;
     const std::unique_ptr<UpdateScrollInfoAfterLayoutTransaction> m_updateScrollInfoAfterLayoutTransaction;
     SingleThreadWeakHashMap<RenderBoxModelObject, Vector<SingleThreadWeakPtr<RenderBox>>> m_containersWithDescendantsNeedingTransformUpdate;
@@ -362,10 +367,10 @@ private:
     const Ref<Document> m_document;
 };
 
-class ListItemExcludedMarkerScope {
+class ListItemOutsideMarkerScope {
 public:
-    ListItemExcludedMarkerScope(LocalFrameViewLayoutContext&, RenderListItem&);
-    NODELETE ~ListItemExcludedMarkerScope();
+    ListItemOutsideMarkerScope(LocalFrameViewLayoutContext&, RenderListItem&);
+    NODELETE ~ListItemOutsideMarkerScope();
 
 private:
     const CheckedRef<LocalFrameViewLayoutContext> m_layoutContext;

@@ -165,8 +165,7 @@ DisplayList::RecorderImpl* RenderHTMLCanvas::canvasDrawableRecorder(RenderElemen
 
     // FIXME: Clearing the recorder should happen only when a repaint or a layout happens.
     auto initialState = context.state().clone(GraphicsContextState::Purpose::Initial);
-    auto initialCTM = context.getCTM(GraphicsContext::DefinitelyIncludeDeviceScale);
-    Ref snapshotRecorder = DisplayList::RecorderImpl::create(initialState, elementRelativeBounds, initialCTM, context.colorSpace());
+    Ref snapshotRecorder = DisplayList::RecorderImpl::create(initialState, elementRelativeBounds, AffineTransform { }, context.colorSpace());
     snapshotRecorder->translate(-elementRelativeBounds.x(), -elementRelativeBounds.y());
 
     m_canvasDrawableRecorderMap.set(element, WTF::move(snapshotRecorder));
@@ -202,20 +201,6 @@ void RenderHTMLCanvas::requestPaintEventIfNeeded(const RenderElement& repaintedR
             protect(canvasElement())->drawableElementDidChange(*drawableElement);
         return;
     }
-}
-
-bool RenderHTMLCanvas::nodeAtPoint(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction hitTestAction)
-{
-    if (CheckedPtr innerRenderer = this->innerRenderer()) {
-        ASSERT(canHaveChildren());
-
-        for (CheckedRef child : childrenOfType<RenderElement>(*innerRenderer)) {
-            if (child->nodeAtPoint(request, result, locationInContainer, accumulatedOffset, hitTestAction))
-                return true;
-        }
-    }
-
-    return RenderReplaced::nodeAtPoint(request, result, locationInContainer, accumulatedOffset, hitTestAction);
 }
 
 void RenderHTMLCanvas::canvasSizeChanged()

@@ -28,10 +28,8 @@
 #include <WebCore/RenderEmbeddedObject.h>
 #include <wtf/Platform.h>
 
-namespace JSC {
-namespace Bindings {
+namespace JSC::Bindings {
 class Instance;
-}
 }
 
 namespace WebCore {
@@ -114,7 +112,7 @@ protected:
     virtual CheckedPtr<RenderWidget> renderWidgetLoadingPlugin() const;
 
     bool isImageType();
-    HTMLImageLoader* imageLoader() { return m_imageLoader.get(); }
+    HTMLImageLoader* imageLoader() LIFETIME_BOUND { return m_imageLoader.get(); }
     void updateImageLoaderWithNewURLSoon();
 
     bool canLoadURL(const String& relativeURL) const;

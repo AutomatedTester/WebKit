@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <string.h>
 #include <wtf/Assertions.h>
+#include <wtf/FastBitVector.h>
 #include <wtf/MathExtras.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/SIMDHelpers.h>
@@ -37,6 +38,36 @@ namespace WTF {
 
 DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(BitVector, WTF_INTERNAL);
 DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(BitVector);
+
+BitVector::BitVector(const FastBitVector& other)
+    : m_bitsOrPointer(makeInlineBits(0))
+{
+    constexpr size_t bitsInSourceWord = sizeof(uint32_t) * 8;
+    static_assert(!(bitsInPointer() % bitsInSourceWord));
+
+    // FastBitVector can have garbage in its last word beyond numBits().
+    auto sourceWord = [&](size_t index) -> uint32_t {
+        uint32_t word = other.unsafeWords().word(index);
+        size_t bitsInLastWord = other.numBits() % bitsInSourceWord;
+        if (bitsInLastWord && index == other.arrayLength() - 1)
+            word &= (1U << bitsInLastWord) - 1;
+        return word;
+    };
+
+    // Size this for the highest set bit, not for numBits(), so that we stay inline when possible.
+    size_t numWords = other.arrayLength();
+    while (numWords && !sourceWord(numWords - 1))
+        --numWords;
+    if (!numWords)
+        return;
+    ensureSize(numWords * bitsInSourceWord - std::countl_zero(sourceWord(numWords - 1)));
+
+    auto destination = words();
+    for (size_t i = 0; i < numWords; ++i) {
+        size_t bit = i * bitsInSourceWord;
+        destination[bit / bitsInPointer()] |= static_cast<uintptr_t>(sourceWord(i)) << (bit % bitsInPointer());
+    }
+}
 
 void BitVector::setSlow(const BitVector& other)
 {
@@ -123,14 +154,14 @@ void BitVector::resizeOutOfLine(size_t numBits, size_t shiftInWords)
 void BitVector::mergeSlow(const BitVector& other)
 {
     if (other.isInline()) {
-        ASSERT_WITH_SECURITY_IMPLICATION(!isInline());
+        RELEASE_ASSERT(!isInline());
         outOfLineBits()->wordsSpan().front() |= cleanseInlineBits(other.m_bitsOrPointer);
         return;
     }
     
     ensureSize(other.size());
-    ASSERT_WITH_SECURITY_IMPLICATION(!isInline());
-    ASSERT_WITH_SECURITY_IMPLICATION(!other.isInline());
+    RELEASE_ASSERT(!isInline());
+    RELEASE_ASSERT(!other.isInline());
     
     auto a = outOfLineBits()->wordsSpan();
     auto b = other.outOfLineBits()->wordsSpan();
@@ -141,7 +172,7 @@ void BitVector::mergeSlow(const BitVector& other)
 void BitVector::filterSlow(const BitVector& other)
 {
     if (other.isInline()) {
-        ASSERT_WITH_SECURITY_IMPLICATION(!isInline());
+        RELEASE_ASSERT(!isInline());
         auto words = outOfLineBits()->wordsSpan();
         words.front() &= cleanseInlineBits(other.m_bitsOrPointer);
         zeroSpan(words.subspan(1));
@@ -149,7 +180,7 @@ void BitVector::filterSlow(const BitVector& other)
     }
     
     if (isInline()) {
-        ASSERT_WITH_SECURITY_IMPLICATION(!other.isInline());
+        RELEASE_ASSERT(!other.isInline());
         m_bitsOrPointer &= other.outOfLineBits()->wordsSpan().front();
         m_bitsOrPointer |= (static_cast<uintptr_t>(1) << maxInlineBits());
         ASSERT(isInline());
@@ -169,13 +200,13 @@ void BitVector::filterSlow(const BitVector& other)
 void BitVector::excludeSlow(const BitVector& other)
 {
     if (other.isInline()) {
-        ASSERT_WITH_SECURITY_IMPLICATION(!isInline());
+        RELEASE_ASSERT(!isInline());
         outOfLineBits()->wordsSpan().front() &= ~cleanseInlineBits(other.m_bitsOrPointer);
         return;
     }
     
     if (isInline()) {
-        ASSERT_WITH_SECURITY_IMPLICATION(!other.isInline());
+        RELEASE_ASSERT(!other.isInline());
         m_bitsOrPointer &= ~other.outOfLineBits()->wordsSpan().front();
         m_bitsOrPointer |= (static_cast<uintptr_t>(1) << maxInlineBits());
         ASSERT(isInline());
@@ -191,7 +222,7 @@ void BitVector::excludeSlow(const BitVector& other)
 
 size_t BitVector::bitCountSlow() const
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(!isInline());
+    RELEASE_ASSERT(!isInline());
     const OutOfLineBits* bits = outOfLineBits();
     size_t result = 0;
     for (auto word : bits->wordsSpan())
@@ -201,7 +232,7 @@ size_t BitVector::bitCountSlow() const
 
 bool BitVector::isEmptySlow() const
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(!isInline());
+    RELEASE_ASSERT(!isInline());
     auto vectorMatch = [&](auto input) ALWAYS_INLINE_LAMBDA -> std::optional<uint8_t> {
         if (SIMD::isNonZero(input))
             return 0;
@@ -262,7 +293,7 @@ bool BitVector::equalsSlowCaseSimple(const BitVector& other) const
 
 uintptr_t BitVector::hashSlowCase() const
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(!isInline());
+    RELEASE_ASSERT(!isInline());
     uintptr_t result = 0;
     for (auto word : outOfLineBits()->wordsSpan())
         result ^= word;

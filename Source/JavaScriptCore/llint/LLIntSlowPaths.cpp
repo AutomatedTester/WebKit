@@ -377,8 +377,10 @@ static inline bool shouldJIT(CodeBlock* codeBlock)
     return Options::useBaselineJIT();
 }
 
+enum class CountedAt : bool { CallOrReturn, LoopBackEdge };
+
 // Returns true if we should try to OSR.
-static inline bool jitCompileAndSetHeuristics(VM& vm, CodeBlock* codeBlock)
+static inline bool jitCompileAndSetHeuristics(VM& vm, CodeBlock* codeBlock, CountedAt countedAt)
 {
     DeferGCForAWhile deferGC(vm); // My callers don't set top callframe, so we don't want to GC here at all.
     ASSERT(Options::useJIT());
@@ -400,6 +402,19 @@ static inline bool jitCompileAndSetHeuristics(VM& vm, CodeBlock* codeBlock)
         CODEBLOCK_LOG_EVENT(codeBlock, "delayJITCompile", ("threshold not reached, counter = ", codeBlock->llintExecuteCounter()));
         dataLogLnIf(Options::verboseOSR(), "    JIT threshold should be lifted.");
         return false;
+    }
+
+    if (countedAt == CountedAt::CallOrReturn && codeBlock->bytecodeCost() >= Options::minimumBytecodeCostToScaleBaselineThresholdForCalls()) {
+        // The counter crossed the threshold at a function entry or return, which for a huge function usually means it runs
+        // straight through once per call. Its Baseline code is slow to compile and slow on its first runs, so it only pays off
+        // after many more calls than a small function needs. A loop back edge reaching the threshold still compiles right away.
+        JITWorklist* worklist = JITWorklist::existingGlobalWorklistOrNull();
+        bool isQueued = worklist && worklist->compilationState(vm, JITCompilationKey(codeBlock->unlinkedCodeBlock(), JITCompilationMode::Baseline)) != JITWorklist::NotKnown;
+        double threshold = codeBlock->unlinkedCodeBlock()->thresholdForJIT(Options::thresholdForJITAfterWarmUp()) * codeBlock->optimizationThresholdScalingFactor();
+        if (!isQueued && codeBlock->llintExecuteCounter().count() < threshold) {
+            dataLogLnIf(Options::verboseOSR(), "    Delaying JIT of a large code block that reached the threshold at a call or return.");
+            return false;
+        }
     }
 
     // Must precede the worklist query so that a plan becoming ready afterwards can still force the slow path. finalize() overrides it.
@@ -440,7 +455,7 @@ static UGPRPair entryOSR(CodeBlock* codeBlock, const char *name, EntryKind kind)
         LLINT_RETURN_TWO(nullptr, nullptr);
     }
     VM& vm = codeBlock->vm();
-    if (!jitCompileAndSetHeuristics(vm, codeBlock))
+    if (!jitCompileAndSetHeuristics(vm, codeBlock, CountedAt::CallOrReturn))
         LLINT_RETURN_TWO(nullptr, nullptr);
     
     CODEBLOCK_LOG_EVENT(codeBlock, "OSR entry", ("in prologue"));
@@ -511,7 +526,7 @@ LLINT_SLOW_PATH_DECL(loop_osr)
         LLINT_RETURN_TWO(nullptr, nullptr);
     }
 
-    if (!jitCompileAndSetHeuristics(vm, codeBlock))
+    if (!jitCompileAndSetHeuristics(vm, codeBlock, CountedAt::LoopBackEdge))
         LLINT_RETURN_TWO(nullptr, nullptr);
 
     auto loopOSREntryBytecodeIndex = BytecodeIndex(codeBlock->bytecodeOffset(pc));
@@ -546,7 +561,7 @@ LLINT_SLOW_PATH_DECL(replace)
         codeBlock->llintExecuteCounter());
     
     if (shouldJIT(codeBlock))
-        jitCompileAndSetHeuristics(vm, codeBlock);
+        jitCompileAndSetHeuristics(vm, codeBlock, CountedAt::CallOrReturn);
     else
         codeBlock->dontJITAnytimeSoon();
     LLINT_END_IMPL();
@@ -723,6 +738,39 @@ LLINT_SLOW_PATH_DECL(slow_path_create_lexical_environment)
     LLINT_RETURN(newScope);
 }
 
+LLINT_SLOW_PATH_DECL(slow_path_save_generator_locals)
+{
+    LLINT_BEGIN();
+    auto bytecode = pc->as<OpSaveGeneratorLocals>();
+    JSLexicalEnvironment* environment = uncheckedDowncast<JSLexicalEnvironment>(getNonConstantOperand(callFrame, bytecode.m_scope));
+    bool storedCell = false;
+    forEachLiveGeneratorLocal(codeBlock, bytecode, [&](VirtualRegister local, ScopeOffset offset) {
+        JSValue value = getNonConstantOperand(callFrame, local);
+        storedCell |= value && value.isCell();
+        environment->variableAt(offset).setWithoutWriteBarrier(value);
+    });
+    forEachClearedGeneratorSlot(codeBlock, bytecode, [&](ScopeOffset offset) {
+        environment->variableAt(offset).setWithoutWriteBarrier(jsUndefined());
+    });
+    if (storedCell)
+        vm.writeBarrier(environment);
+    LLINT_END();
+}
+
+LLINT_SLOW_PATH_DECL(slow_path_restore_generator_locals)
+{
+    LLINT_BEGIN();
+    auto bytecode = pc->as<OpRestoreGeneratorLocals>();
+    JSLexicalEnvironment* environment = uncheckedDowncast<JSLexicalEnvironment>(getNonConstantOperand(callFrame, bytecode.m_scope));
+    unsigned valueProfile = bytecode.m_valueProfile;
+    forEachLiveGeneratorLocal(codeBlock, bytecode, [&](VirtualRegister local, ScopeOffset offset) {
+        JSValue value = environment->variableAt(offset).get();
+        callFrame->uncheckedR(local) = value;
+        codeBlock->valueProfileForOffset(valueProfile++).m_buckets[0] = JSValue::encode(value);
+    });
+    LLINT_END();
+}
+
 LLINT_SLOW_PATH_DECL(slow_path_create_direct_arguments)
 {
     LLINT_BEGIN();
@@ -820,7 +868,7 @@ static void setupGetByIdPrototypeCache(JSGlobalObject* globalObject, VM& vm, Cod
         return;
 
     if (structure->isDictionary()) {
-        if (structure->hasBeenFlattenedBefore())
+        if (!structure->canFlattenForCaching())
             return;
         structure->flattenDictionaryStructure(vm, uncheckedDowncast<JSObject>(baseCell));
     }
@@ -1221,16 +1269,15 @@ static ALWAYS_INLINE JSValue getByVal(VM& vm, JSGlobalObject* globalObject, Code
             if (JSValue result = object->tryGetIndexQuickly(i, arrayProfile))
                 return result;
 
-            bool skipMarkingOutOfBounds = false;
-
             if (object->indexingType() == ArrayWithContiguous && i < object->butterfly()->publicLength()) {
                 // FIXME: expand this to ArrayStorage, Int32, and maybe Double:
                 // https://bugs.webkit.org/show_bug.cgi?id=182940
                 auto* globalObject = object->realm();
-                skipMarkingOutOfBounds = globalObject->isOriginalArrayStructure(object->structure()) && globalObject->arrayPrototypeChainIsSane();
+                if (globalObject->isOriginalArrayStructure(object->structure()) && globalObject->arrayPrototypeChainIsSane())
+                    return jsUndefined();
             }
 
-            if (!skipMarkingOutOfBounds && !CommonSlowPaths::canAccessArgumentIndexQuickly(*object, i))
+            if (!CommonSlowPaths::canAccessArgumentIndexQuickly(*object, i))
                 arrayProfile->setOutOfBounds();
         }
 
@@ -1343,6 +1390,9 @@ LLINT_SLOW_PATH_DECL(slow_path_put_by_val)
         baseValue.putByIndex(globalObject, i, value, isStrictMode);
         LLINT_END();
     }
+
+    baseValue.requireObjectCoercible(globalObject);
+    LLINT_CHECK_EXCEPTION();
 
     auto property = subscript.toPropertyKey(globalObject);
     LLINT_CHECK_EXCEPTION();
@@ -1978,7 +2028,9 @@ LLINT_SLOW_PATH_DECL(slow_path_new_func_exp)
     auto bytecode = pc->as<OpNewFuncExp>();
     JSScope* scope = callFrame->uncheckedR(bytecode.m_scope).Register::scope();
     FunctionExecutable* executable = codeBlock->functionExpr(bytecode.m_functionDecl);
-    
+    if (isGeneratorOrAsyncFunctionBodyParseMode(executable->parseMode()))
+        LLINT_RETURN(JSFunction::createGeneratorBody(vm, globalObject, executable, scope, callFrame->jsCallee()));
+
     LLINT_RETURN(JSFunction::create(vm, globalObject, executable, scope));
 }
 

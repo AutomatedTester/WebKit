@@ -350,9 +350,6 @@ ExceptionOr<std::optional<RenderingContext>> HTMLCanvasElement::getContext(JSC::
         return std::optional<RenderingContext> { std::nullopt };
     };
 
-    if (m_context)
-        return getExistingContext();
-
     if (is2dType(contextId)) {
         Ref vm = state.vm();
         auto scope = DECLARE_THROW_SCOPE(vm);
@@ -361,8 +358,7 @@ ExceptionOr<std::optional<RenderingContext>> HTMLCanvasElement::getContext(JSC::
         if (settings.hasException(scope)) [[unlikely]]
             return Exception { ExceptionCode::ExistingExceptionError };
 
-        // Dictionary conversion may run script, which may have set m_context via a re-entrant getContext().
-        if (m_context) [[unlikely]]
+        if (m_context)
             return getExistingContext();
 
         RefPtr context = createContext2d(contextId, settings.releaseReturnValue());
@@ -379,8 +375,7 @@ ExceptionOr<std::optional<RenderingContext>> HTMLCanvasElement::getContext(JSC::
         if (settings.hasException(scope)) [[unlikely]]
             return Exception { ExceptionCode::ExistingExceptionError };
 
-        // Dictionary conversion may run script, which may have set m_context via a re-entrant getContext().
-        if (m_context) [[unlikely]]
+        if (m_context)
             return getExistingContext();
 
         RefPtr context = createContextBitmapRenderer(contextId, settings.releaseReturnValue());
@@ -398,8 +393,7 @@ ExceptionOr<std::optional<RenderingContext>> HTMLCanvasElement::getContext(JSC::
         if (attributes.hasException(scope)) [[unlikely]]
             return Exception { ExceptionCode::ExistingExceptionError };
 
-        // Dictionary conversion may run script, which may have set m_context via a re-entrant getContext().
-        if (m_context) [[unlikely]]
+        if (m_context)
             return getExistingContext();
 
         RefPtr context = createContextWebGL(toWebGLVersion(contextId), attributes.releaseReturnValue());
@@ -414,6 +408,9 @@ ExceptionOr<std::optional<RenderingContext>> HTMLCanvasElement::getContext(JSC::
 #endif
 
     if (isWebGPUType(contextId)) {
+        if (m_context)
+            return getExistingContext();
+
         RefPtr<GPU> gpu;
         if (RefPtr window = document().window()) {
             // FIXME: Should we be instead getting this through dynamicDowncast<JSDOMWindow>(state)->wrapped().navigator().gpu()?
@@ -424,6 +421,9 @@ ExceptionOr<std::optional<RenderingContext>> HTMLCanvasElement::getContext(JSC::
             return { std::nullopt };
         return { context.releaseNonNull() };
     }
+
+    if (m_context)
+        return getExistingContext();
 
     return std::optional<RenderingContext> { std::nullopt };
 }
@@ -459,7 +459,7 @@ bool HTMLCanvasElement::is2dType(const String& type)
 CanvasRenderingContext2D* HTMLCanvasElement::createContext2d(const String& type, CanvasRenderingContext2DSettings&& settings)
 {
     ASSERT_UNUSED(HTMLCanvasElement::is2dType(type), type);
-    ASSERT_WITH_SECURITY_IMPLICATION(!m_context);
+    RELEASE_ASSERT(!m_context);
 
     m_context = CanvasRenderingContext2D::create(*this, WTF::move(settings), document().inQuirksMode());
     if (!m_context)
@@ -512,7 +512,7 @@ WebGLVersion HTMLCanvasElement::toWebGLVersion(const String& type)
 
 WebGLRenderingContextBase* HTMLCanvasElement::createContextWebGL(WebGLVersion type, WebGLContextAttributes&& attrs)
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(!m_context);
+    RELEASE_ASSERT(!m_context);
     if (!document().settings().webGLEnabled())
         return nullptr;
 
@@ -569,7 +569,7 @@ bool HTMLCanvasElement::isBitmapRendererType(const String& type)
 ImageBitmapRenderingContext* HTMLCanvasElement::createContextBitmapRenderer(const String& type, ImageBitmapRenderingContextSettings&& settings)
 {
     ASSERT_UNUSED(type, HTMLCanvasElement::isBitmapRendererType(type));
-    ASSERT_WITH_SECURITY_IMPLICATION(!m_context);
+    RELEASE_ASSERT(!m_context);
 
     auto context = ImageBitmapRenderingContext::create(*this, WTF::move(settings));
     WeakPtr weakContext = *context;
@@ -601,7 +601,7 @@ bool HTMLCanvasElement::isWebGPUType(const String& type)
 GPUCanvasContext* HTMLCanvasElement::createContextWebGPU(const String& type, GPU* gpu)
 {
     ASSERT_UNUSED(type, HTMLCanvasElement::isWebGPUType(type));
-    ASSERT_WITH_SECURITY_IMPLICATION(!m_context);
+    RELEASE_ASSERT(!m_context);
 
     if (!document().settings().webGPUEnabled() || !gpu)
         return nullptr;
@@ -638,7 +638,7 @@ void HTMLCanvasElement::willUpdateContents(const std::optional<FloatRect>& rect,
     m_copiedImage = nullptr;
     if (CheckedPtr renderer = renderBox()) {
         bool usesLayerContents = usesContentsAsLayerContents();
-#if ENABLE(DAMAGE_TRACKING)
+#if USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)
         bool needsDirtyRect = !usesLayerContents || document().settings().propagateDamagingInformation();
 #else
         bool needsDirtyRect = !usesLayerContents;
@@ -875,16 +875,20 @@ RefPtr<VideoFrame> HTMLCanvasElement::toVideoFrame()
 {
 #if PLATFORM(COCOA) || USE(GSTREAMER)
     Ref document = this->document();
-#if ENABLE(WEBGL)
-    if (RefPtr context = dynamicDowncast<WebGLRenderingContextBase>(m_context)) {
-        if (document->settings().webAPIStatisticsEnabled())
-            ResourceLoadObserver::singleton().logCanvasRead(document.get());
-        return context->surfaceBufferToVideoFrame(CanvasRenderingContext::SurfaceBuffer::DrawingBuffer);
-    }
-#endif
 
     if (document->settings().webAPIStatisticsEnabled())
         ResourceLoadObserver::singleton().logCanvasRead(document.get());
+    if (!shouldInjectNoiseBeforeReadback()) {
+#if ENABLE(WEBGL)
+        if (RefPtr context = dynamicDowncast<WebGLRenderingContextBase>(m_context))
+            return context->surfaceBufferToVideoFrame(CanvasRenderingContext::SurfaceBuffer::DrawingBuffer);
+#endif
+
+        if (RefPtr context = dynamicDowncast<GPUCanvasContext>(m_context)) {
+            if (RefPtr videoFrame = context->surfaceBufferToVideoFrame(CanvasRenderingContext::SurfaceBuffer::DrawingBuffer))
+                return videoFrame;
+        }
+    }
 
     RefPtr imageBuffer = makeRenderingResultsAvailable();
     if (!imageBuffer)

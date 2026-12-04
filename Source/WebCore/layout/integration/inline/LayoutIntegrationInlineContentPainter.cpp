@@ -26,6 +26,7 @@
 #include "config.h"
 #include "LayoutIntegrationInlineContentPainter.h"
 
+#include "BlockPainter.h"
 #include "EllipsisBoxPainter.h"
 #include "InlineBoxPainter.h"
 #include "InlineDisplayBoxInlines.h"
@@ -33,6 +34,7 @@
 #include "InlineIteratorLineBoxInlines.h"
 #include "LineSelection.h"
 #include "OutlinePainter.h"
+#include "PaintDispatcher.h"
 #include "PaintInfo.h"
 #include "PaintInfoInlines.h"
 #include "RenderBox.h"
@@ -42,8 +44,7 @@
 #include "TextBoxPainter.h"
 #include <wtf/Assertions.h>
 
-namespace WebCore {
-namespace LayoutIntegration {
+namespace WebCore::LayoutIntegration {
 
 InlineContentPainter::InlineContentPainter(PaintInfo& paintInfo, const LayoutPoint& paintOffset, const RenderBoxModelObject* inlineBoxWithLayer, const InlineContent& inlineContent, const RenderBlockFlow& root)
     : m_paintInfo(paintInfo)
@@ -152,8 +153,8 @@ void InlineContentPainter::paintDisplayBox(const InlineDisplay::Box& box)
             auto childPaintOffset = paintOffsetForChild(*renderer);
             if (box.isBlockLevelBox()) {
                 // Blocks-in-inline.
-                auto paintInfoForChild = m_root->paintInfoForBlockChildren(m_paintInfo);
-                paintRenderer->paint(paintInfoForChild, childPaintOffset);
+                auto paintInfoForChild = Paint::BlockPainter::paintInfoForBlockChildren(m_root, m_paintInfo);
+                Paint::paint(paintRenderer.get(), paintInfoForChild, childPaintOffset);
             } else
                 paintRenderer->paintAsInlineBlock(m_paintInfo, childPaintOffset);
         }
@@ -279,5 +280,3 @@ bool LayerPaintScope::testIsIncludesAndUpdate(const InlineDisplay::Box& box)
 }
 
 }
-}
-

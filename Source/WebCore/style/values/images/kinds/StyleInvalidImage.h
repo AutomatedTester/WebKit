@@ -28,9 +28,7 @@
 
 #include "StyleGeneratedImage.h"
 
-namespace WebCore {
-
-namespace Style {
+namespace WebCore::Style {
 
 class InvalidImage final : public GeneratedImage {
 public:
@@ -43,8 +41,6 @@ public:
     bool canRender(const RenderElement*) const final { return false; }
 
 protected:
-    void didAddClient(RenderElement&) final { }
-    void didRemoveClient(RenderElement&) final { }
 
 private:
     InvalidImage();
@@ -64,7 +60,6 @@ private:
     Ref<DeprecatedCSSOMValue> computedStyleDeprecatedCSSOMValue(CSSValuePool&, const Style::ComputedStyle&, CSSStyleDeclaration&) const final;
 };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 SPECIALIZE_TYPE_TRAITS_STYLE_IMAGE(InvalidImage, isInvalidImage)

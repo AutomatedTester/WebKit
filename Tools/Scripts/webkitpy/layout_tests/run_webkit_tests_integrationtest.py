@@ -461,6 +461,22 @@ class RunTest(unittest.TestCase, StreamTestingMixin):
         self.assertTrue(mock_upload.called)
         self.assertIsNotNone(details.initial_results)
 
+    def test_report_uploads_failure_output(self):
+        uploads = []
+
+        def capture_upload(upload, hostname, log_line_func=None):
+            uploads.append(upload)
+            return False
+
+        extra_args = ['--report', 'http://example.invalid/', 'failures/unexpected/text.html', 'failures/unexpected/crash-with-stderr.html', 'passes/text.html']
+        with patch.object(Upload, 'upload', autospec=True, side_effect=capture_upload):
+            logging_run(extra_args=extra_args, tests_included=True)
+
+        results = uploads[0].results
+        self.assertEqual('@@ -1 +1 @@\n-text-txt\n No newline at end of file\n+text_fail-txt\n No newline at end of file\n', results['failures']['unexpected']['text.html']['log'])
+        self.assertEqual('mock-std-error-output', results['failures']['unexpected']['crash-with-stderr.html']['log'])
+        self.assertNotIn('log', results['passes']['text.html'])
+
     def test_natural_order(self):
         tests_to_run = ['passes/audio.html', 'failures/expected/text.html', 'failures/expected/missing_text.html', 'passes/args.html']
         tests_run = get_tests_run(['--order=natural'] + tests_to_run)
@@ -1630,6 +1646,33 @@ class FlavorOptionsTest(unittest.TestCase):
     def test_flavor_cannot_be_overridden(self):
         with self.assertRaisesRegex(RuntimeError, '--site-isolation-enabled-by-default implicitly sets the result flavor'):
             self.set_up_flavor_options('mac', ['--site-isolation-enabled-by-default', '--result-report-flavor', 'other'])
+
+    def test_glib_default_backends_have_no_flavor(self):
+        for port_name in ('gtk', 'wpe'):
+            options = self.set_up_flavor_options(port_name, [])
+            self.assertIsNone(options.result_report_flavor)
+
+    def test_glib_default_skia_backend_has_no_flavor_component(self):
+        self.assertIsNone(self.set_up_flavor_options('wpe', ['--skia-rendering-backend=cpu']).result_report_flavor)
+        self.assertIsNone(self.set_up_flavor_options('gtk', ['--skia-rendering-backend=gpu']).result_report_flavor)
+
+    def test_glib_hardware_gl(self):
+        for port_name in ('gtk', 'wpe'):
+            options = self.set_up_flavor_options(port_name, ['--gl-rendering-backend=gpu'])
+            self.assertEqual(options.result_report_flavor, 'gpu-hw')
+            self.assertEqual(options.additional_expectations, [])
+
+    def test_glib_non_default_skia_backend(self):
+        self.assertEqual(self.set_up_flavor_options('wpe', ['--skia-rendering-backend=gpu']).result_report_flavor, 'skia-gpu')
+        self.assertEqual(self.set_up_flavor_options('gtk', ['--skia-rendering-backend=cpu']).result_report_flavor, 'skia-cpu')
+
+    def test_glib_hardware_gl_and_non_default_skia_backend(self):
+        self.assertEqual(self.set_up_flavor_options('wpe', ['--gl-rendering-backend=gpu', '--skia-rendering-backend=gpu']).result_report_flavor, 'gpu-hw_skia-gpu')
+        self.assertEqual(self.set_up_flavor_options('gtk', ['--gl-rendering-backend=gpu', '--skia-rendering-backend=cpu']).result_report_flavor, 'gpu-hw_skia-cpu')
+
+    def test_glib_flavor_cannot_be_overridden(self):
+        with self.assertRaisesRegex(RuntimeError, 'implicitly set the result flavor'):
+            self.set_up_flavor_options('wpe', ['--gl-rendering-backend=gpu', '--result-report-flavor', 'other'])
 
     def test_checkout_root_defaults_to_current_checkout(self):
         options, _ = run_webkit_tests.parse_args(['--site-isolation-enabled-by-default'])

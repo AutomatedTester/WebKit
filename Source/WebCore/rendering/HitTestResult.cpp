@@ -76,12 +76,6 @@ using namespace HTMLNames;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(HitTestResult);
 
-static inline void appendToNodeSet(const HitTestResult::NodeSet& source, HitTestResult::NodeSet& destination)
-{
-    for (auto& node : source)
-        destination.add(node.copyRef());
-}
-
 HitTestResult::HitTestResult() = default;
 
 HitTestResult::HitTestResult(const IntPoint& point)
@@ -126,10 +120,9 @@ HitTestResult::HitTestResult(const HitTestResult& other)
     , m_pseudoElementIdentifier(other.pseudoElementIdentifier())
 {
     // Only copy the NodeSet in case of list hit test.
-    if (other.m_listBasedTestResult) {
-        m_listBasedTestResult = makeUnique<NodeSet>();
-        appendToNodeSet(*other.m_listBasedTestResult, *m_listBasedTestResult);
-    }
+    // Use std::as_const so the NodeSet copy constructor is chosen over OrderedHashSet's container constructor.
+    if (other.m_listBasedTestResult)
+        m_listBasedTestResult = makeUnique<NodeSet>(std::as_const(*other.m_listBasedTestResult));
 }
 
 HitTestResult::HitTestResult(HitTestResult&&) = default;
@@ -149,10 +142,9 @@ HitTestResult& HitTestResult::operator=(const HitTestResult& other)
     m_pseudoElementIdentifier = other.pseudoElementIdentifier();
 
     // Only copy the NodeSet in case of list hit test.
-    if (other.m_listBasedTestResult) {
-        m_listBasedTestResult = makeUnique<NodeSet>();
-        appendToNodeSet(*other.m_listBasedTestResult, *m_listBasedTestResult);
-    } else
+    if (other.m_listBasedTestResult)
+        m_listBasedTestResult = makeUnique<NodeSet>(std::as_const(*other.m_listBasedTestResult));
+    else
         m_listBasedTestResult = nullptr;
 
     return *this;
@@ -259,7 +251,7 @@ bool HitTestResult::isSelected() const
     if (!frame)
         return false;
 
-    return frame->selection().contains(m_hitTestLocation.point());
+    return protect(frame->selection())->contains(m_hitTestLocation.point());
 }
 
 bool HitTestResult::allowsFollowingLink() const
@@ -382,7 +374,7 @@ String HitTestResult::innerTextIfTruncated(TextDirection& dir) const
         if (!element)
             continue;
 
-        if (auto* block = dynamicDowncast<RenderBlockFlow>(element->renderer())) {
+        if (CheckedPtr block = dynamicDowncast<RenderBlockFlow>(element->renderer())) {
             if (block->style().textOverflow().isEllipsis()) {
                 if (std::ranges::any_of(InlineIterator::lineBoxesFor(*block), &InlineIterator::LineBox::hasEllipsis)) {
                     dir = block->writingMode().computedTextDirection();
@@ -466,7 +458,7 @@ IntRect HitTestResult::imageRect() const
     if (!imageNode)
         return { };
 
-    return imageNode->renderBox()->absoluteContentQuad().enclosingBoundingBox();
+    return protect(imageNode->renderBox())->absoluteContentQuad().enclosingBoundingBox();
 }
 
 bool HitTestResult::hasEntireImage() const
@@ -491,7 +483,7 @@ URL HitTestResult::absoluteImageURL() const
     if (!imageNode)
         return { };
 
-    auto renderer = imageNode->renderer();
+    CheckedPtr renderer = imageNode->renderer();
     if (!renderer || !renderer->isImage())
         return { };
 
@@ -887,8 +879,9 @@ void HitTestResult::append(const HitTestResult& other, const HitTestRequest& req
         m_isOverWidget = other.isOverWidget();
     }
 
+    ASSERT(&other != this);
     if (other.m_listBasedTestResult)
-        appendToNodeSet(*other.m_listBasedTestResult, mutableListBasedTestResult());
+        mutableListBasedTestResult().addAll(*other.m_listBasedTestResult);
 }
 
 const HitTestResult::NodeSet& HitTestResult::listBasedTestResult() const
@@ -1016,7 +1009,7 @@ void HitTestResult::setAnimationOverride(ImageAnimationOverride animationOverrid
 {
     if (RefPtr imageElement = this->imageElement()) {
         imageElement->setAnimationOverride(animationOverride);
-        if (auto* renderer = m_innerNonSharedNode->renderer())
+        if (CheckedPtr renderer = m_innerNonSharedNode->renderer())
             renderer->repaint();
     }
 }

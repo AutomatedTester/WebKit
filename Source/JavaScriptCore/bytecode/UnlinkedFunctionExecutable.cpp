@@ -67,7 +67,7 @@ static UnlinkedFunctionCodeBlock* generateUnlinkedFunctionCodeBlock(
         return nullptr;
     }
 
-    function->finishParsing(executable->name(), executable->functionMode());
+    function->finishParsing(executable->name().impl(), executable->functionMode());
     executable->recordParse(function->features(), function->lexicallyScopedFeatures(), function->hasCapturedVariables());
 
     bool isClassContext = executable->superBinding() == SuperBinding::Needed || executable->parseMode() == SourceParseMode::ClassFieldInitializerMode;
@@ -113,13 +113,13 @@ UnlinkedFunctionExecutable::UnlinkedFunctionExecutable(VM& vm, Structure* struct
     , m_derivedContextType(static_cast<unsigned>(derivedContextType))
     , m_inlineAttribute(static_cast<unsigned>(inlineAttribute))
     , m_evalContextType(static_cast<unsigned>(evalContextType))
-    , m_hasName(!node->ident().isNull())
+    , m_hasName(!!node->ident())
     , m_unlinkedCodeBlockForCall()
     , m_unlinkedCodeBlockForConstruct()
-    , m_ecmaName(node->ecmaName())
+    , m_ecmaName(Identifier::fromUid(vm, node->ecmaName()))
     , m_parentScopeTDZVariables(WTF::move(parentScopeTDZVariables))
 {
-    ASSERT(node->ident().isNull() || node->ident() == node->ecmaName());
+    ASSERT(!node->ident() || node->ident() == node->ecmaName());
     // Make sure these bitfields are adequately wide.
     ASSERT(m_implementationVisibility == static_cast<unsigned>(node->implementationVisibility()));
     ASSERT(m_constructAbility == static_cast<unsigned>(constructAbility));
@@ -207,7 +207,7 @@ FunctionExecutable* UnlinkedFunctionExecutable::link(VM& vm, ScriptExecutable* t
     if (m_singletonHasBeenInvalidated)
         result->singleton().invalidate(vm, StringFireDetail("Singleton was previously invalidated"));
     else if (isGeneratorOrAsyncFunctionBodyParseMode(parseMode()))
-        result->singleton().invalidate(vm, StringFireDetail("Generator and async function bodies are created per wrapper call"));
+        result->singleton().invalidate(vm, StringFireDetail("Each generator or async function wrapper creates its own body"));
     if (overrideLineNumber)
         result->setOverrideLineNumber(*overrideLineNumber);
 

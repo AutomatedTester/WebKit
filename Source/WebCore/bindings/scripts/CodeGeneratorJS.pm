@@ -4312,7 +4312,7 @@ sub GetGnuVTableRefForInterface
     }
     my $typename = $interface->type->name;
     my $offset = GetGnuVTableOffsetForType($typename);
-    return "&" . $vtableName . "[" . $offset . "]";
+    return "itaniumVTableAddressPoint<" . $offset . ">(" . $vtableName . ")";
 }
 
 sub GetGnuVTableNameForInterface
@@ -5828,7 +5828,6 @@ sub GenerateImplementation
         # not causing errors when evaluated. It is only called when there are
         # no child interfaces, so only emit it in that case.
         push(@implContent, <<END) if $vtableNameGnu and not $hasChildInterfaces;
-WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #if ENABLE(BINDING_INTEGRITY)
 #if PLATFORM(WIN)
 #pragma warning(disable: 4483)
@@ -5844,18 +5843,17 @@ static inline void verifyVTable(${implType}* ptr)
 #if PLATFORM(WIN)
         void* expectedVTablePointer = ${vtableRefWin};
 #else
-        void* expectedVTablePointer = ${vtableRefGnu};
+        const void* expectedVTablePointer = ${vtableRefGnu};
 #endif
 
         // If you hit this assertion you either have a use after free bug, or
         // ${implType} has subclasses. If ${implType} has subclasses that get passed
         // to toJS() we currently require $interfaceName you to opt out of binding hardening
         // by adding the SkipVTableValidation attribute to the interface IDL definition
-        RELEASE_ASSERT_WITH_UNQUALIFIED_FUNCTION_NAME(actualVTablePointer == expectedVTablePointer);
+        RELEASE_ASSERT(actualVTablePointer == expectedVTablePointer);
     }
 }
 #endif
-WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 END
 

@@ -99,9 +99,8 @@ SkiaCompositingLayer& CoordinatedPlatformLayer::ensureTarget()
     ASSERT(!isMainThread());
     if (!m_target)
         m_target = SkiaCompositingLayer::create();
-#if ENABLE(DAMAGE_TRACKING)
+
     m_target->setDamagePropagationEnabled(m_damagePropagationEnabled);
-#endif
     return *m_target;
 }
 
@@ -325,13 +324,15 @@ void CoordinatedPlatformLayer::setVisibleRect(const FloatRect& visibleRect)
     m_visibleRect = visibleRect;
 }
 
-void CoordinatedPlatformLayer::setTransformedVisibleRect(IntRect&& transformedVisibleRect)
+void CoordinatedPlatformLayer::setTransformedVisibleAndCoverageRects(const IntRect& transformedVisibleRect, const IntRect& transformedCoverageRect, const IntSize& scrollDirection)
 {
     assertIsMainThread();
-    if (m_transformedVisibleRect == transformedVisibleRect)
+    if (m_transformedVisibleRect == transformedVisibleRect && m_transformedCoverageRect == transformedCoverageRect && m_scrollDirection == scrollDirection)
         return;
 
-    m_transformedVisibleRect = WTF::move(transformedVisibleRect);
+    m_transformedVisibleRect = transformedVisibleRect;
+    m_transformedCoverageRect = transformedCoverageRect;
+    m_scrollDirection = scrollDirection;
     m_needsTilesUpdate = true;
 }
 
@@ -513,14 +514,10 @@ void CoordinatedPlatformLayer::setContentsBuffer(std::unique_ptr<CoordinatedPlat
     m_contentsBuffer = WTF::move(buffer);
     addPendingChange(Change::ContentsBuffer);
 
-#if ENABLE(DAMAGE_TRACKING)
     if (dirtyRegion)
         addDamage(WTF::move(*dirtyRegion));
     else
         damageWholeLayer();
-#else
-    UNUSED_PARAM(dirtyRegion);
-#endif
 }
 
 void CoordinatedPlatformLayer::setScrollbarContentsBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&& buffer, const FloatRect& rect)
@@ -574,6 +571,47 @@ void CoordinatedPlatformLayer::discardVideoContentsBuffer()
 {
     Locker locker { m_videoContents.lock };
     m_videoContents.buffer = std::nullopt;
+}
+
+void CoordinatedPlatformLayer::setOffscreenCanvasContentsBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&& buffer)
+{
+    ASSERT(buffer);
+    bool needsComposition;
+    {
+        Locker locker { m_offscreenCanvasContents.lock };
+        auto size = buffer->size();
+        m_offscreenCanvasContents.lastBufferSize = size;
+        m_offscreenCanvasContents.buffer = WTF::move(buffer);
+        // The rendering update that brings the new size requests the composition that shows the frame.
+        auto& committedBufferSize = m_offscreenCanvasContents.committedBufferSize;
+        needsComposition = committedBufferSize.isEmpty() || size == committedBufferSize;
+    }
+
+    if (needsComposition)
+        requestComposition(CompositionReason::OffscreenCanvas);
+}
+
+void CoordinatedPlatformLayer::discardOffscreenCanvasContentsBuffer()
+{
+    Locker locker { m_offscreenCanvasContents.lock };
+    m_offscreenCanvasContents.buffer = std::nullopt;
+}
+
+void CoordinatedPlatformLayer::commitOffscreenCanvasBufferSize()
+{
+    assertIsMainThread();
+    IntSize size;
+    {
+        Locker locker { m_offscreenCanvasContents.lock };
+        size = m_offscreenCanvasContents.lastBufferSize;
+    }
+    if (size.isEmpty())
+        return;
+    if (m_offscreenCanvasBufferSize == size)
+        return;
+
+    m_offscreenCanvasBufferSize = size;
+    addPendingChange(Change::OffscreenCanvasBufferSize);
 }
 
 #if ENABLE(VIDEO) && USE(GSTREAMER_GL)
@@ -650,13 +688,8 @@ void CoordinatedPlatformLayer::setDirtyRegion(Damage&& damage)
 {
     assertIsMainThread();
     m_dirtyRegion = damage.rects();
-
-#if ENABLE(DAMAGE_TRACKING)
-    addDamage(WTF::move(damage));
-#endif
 }
 
-#if ENABLE(DAMAGE_TRACKING)
 void CoordinatedPlatformLayer::addDamage(Damage&& damage)
 {
     assertIsMainThread();
@@ -666,17 +699,14 @@ void CoordinatedPlatformLayer::addDamage(Damage&& damage)
         m_damage->add(damage);
     addPendingChange(Change::Damage);
 }
-#endif
 
 void CoordinatedPlatformLayer::damageWholeLayer()
 {
-#if ENABLE(DAMAGE_TRACKING)
     // An empty Damage rejects everything added to it later, so it must never become the layer's damage.
     if (!m_damagePropagationEnabled || sizeOnMainThread().isEmpty())
         return;
 
     addDamage(Damage { sizeOnMainThread(), Damage::Mode::Full });
-#endif
 }
 
 void CoordinatedPlatformLayer::setFilters(const FilterOperations& filters)
@@ -890,18 +920,14 @@ void CoordinatedPlatformLayer::updateBackingStore()
     if (!m_backingStoreProxy || (m_dirtyRegion.isEmpty() && !m_needsTilesUpdate))
         return;
 
-    Damage damage(sizeOnMainThread(), Damage::Mode::Rectangles);
     bool shouldCreateDestroyTiles = m_needsTilesUpdate;
-    auto tilesUpdate = m_backingStoreProxy->updateIfNeeded(m_transformedVisibleRect, sizeOnMainThread(), m_visibleRect, m_contentsScale, m_contentsOpaque, shouldCreateDestroyTiles, m_dirtyRegion, damage, *this);
+    auto tilesUpdate = m_backingStoreProxy->updateIfNeeded(m_transformedVisibleRect, m_transformedCoverageRect, sizeOnMainThread(), m_visibleRect, m_contentsScale, m_contentsOpaque, m_scrollDirection, shouldCreateDestroyTiles, m_dirtyRegion, *this);
     m_dirtyRegion.clear();
     m_needsTilesUpdate = false;
 
     if (!tilesUpdate)
         return;
 
-#if ENABLE(DAMAGE_TRACKING)
-    addDamage(WTF::move(damage));
-#endif
     addPendingChange(Change::BackingStoreTiles);
 
     if (m_repaintCount != -1 && !tilesUpdate->tilesToUpdate().isEmpty()) {
@@ -967,6 +993,8 @@ void CoordinatedPlatformLayer::purgeBackingStores()
         if (m_videoContents.buffer.has_value() && shouldReleaseBuffer(m_videoContents.buffer->get()))
             m_videoContents.buffer = std::nullopt;
     }
+
+    discardOffscreenCanvasContentsBuffer();
 }
 
 bool CoordinatedPlatformLayer::isCompositionRequiredOrOngoing() const
@@ -1142,6 +1170,8 @@ bool CoordinatedPlatformLayer::commitPendingRenderingUpdateProperties()
         properties.imageBackingStore = m_imageBackingStore;
     if (changes.contains(Change::ContentsBuffer))
         properties.contentsBuffer = WTF::move(m_contentsBuffer);
+    if (changes.contains(Change::OffscreenCanvasBufferSize))
+        properties.offscreenCanvasBufferSize = m_offscreenCanvasBufferSize;
     if (changes.contains(Change::BackingStore)) {
         properties.hasBackingStore = !!m_backingStoreProxy;
         if (properties.hasBackingStore)
@@ -1175,10 +1205,8 @@ bool CoordinatedPlatformLayer::commitPendingRenderingUpdateProperties()
         properties.debugBorderWidth = m_debugBorderWidth;
         properties.repaintCount = m_repaintCount;
     }
-#if ENABLE(DAMAGE_TRACKING)
     if (changes.contains(Change::Damage))
         properties.damage = std::exchange(m_damage, std::nullopt);
-#endif
 
     properties.changes = WTF::move(changes);
 
@@ -1194,6 +1222,7 @@ void CoordinatedPlatformLayer::flushCompositingState(const OptionSet<Composition
     flushCompositingStateProperties(reasons);
     flushCompositingStateScrollbarContents(reasons);
     flushCompositingStateVideoContents(reasons);
+    flushCompositingStateOffscreenCanvasContents(reasons);
 }
 
 void CoordinatedPlatformLayer::flushCompositingStateProperties(const OptionSet<CompositionReason>& reasons)
@@ -1272,6 +1301,10 @@ void CoordinatedPlatformLayer::flushCompositingStateProperties(const OptionSet<C
         layer.setImageBackingStore(properties->imageBackingStore);
     if (changes.contains(Change::ContentsBuffer))
         layer.setContentsBuffer(WTF::move(properties->contentsBuffer));
+    if (changes.contains(Change::OffscreenCanvasBufferSize)) {
+        Locker locker { m_offscreenCanvasContents.lock };
+        m_offscreenCanvasContents.committedBufferSize = properties->offscreenCanvasBufferSize;
+    }
     if (changes.contains(Change::BackingStore))
         layer.setUseBackingStore(properties->hasBackingStore, properties->animatedBackingStoreClient);
     if (changes.contains(Change::BackingStoreTiles))
@@ -1321,12 +1354,10 @@ void CoordinatedPlatformLayer::flushCompositingStateProperties(const OptionSet<C
             repaintCount = properties->repaintCount;
         layer.setDebugIndicators(WTF::move(color), width, repaintCount);
     }
-#if ENABLE(DAMAGE_TRACKING)
     if (changes.contains(Change::Damage)) {
         ASSERT(properties->damage.has_value());
         layer.addDamage(*std::exchange(properties->damage, std::nullopt));
     }
-#endif
 }
 
 void CoordinatedPlatformLayer::flushCompositingStateScrollbarContents(const OptionSet<CompositionReason>& reasons)
@@ -1362,6 +1393,23 @@ void CoordinatedPlatformLayer::flushCompositingStateVideoContents(const OptionSe
         layer.setContentsBuffer(WTF::move(*buffer));
         layer.damageWholeLayer();
     }
+}
+
+void CoordinatedPlatformLayer::flushCompositingStateOffscreenCanvasContents(const OptionSet<CompositionReason>& reasons)
+{
+    Locker locker { m_offscreenCanvasContents.lock };
+    if (!m_offscreenCanvasContents.buffer.has_value() || !reasons.containsAny({ CompositionReason::RenderingUpdate, CompositionReason::OffscreenCanvas }))
+        return;
+
+    // A frame of another size waits for the rendering update that brings the contents rect for that size.
+    auto& committedBufferSize = m_offscreenCanvasContents.committedBufferSize;
+    if (!committedBufferSize.isEmpty() && (*m_offscreenCanvasContents.buffer)->size() != committedBufferSize)
+        return;
+
+    auto& layer = ensureTarget();
+    auto buffer = std::exchange(m_offscreenCanvasContents.buffer, std::nullopt);
+    layer.setContentsBuffer(WTF::move(*buffer));
+    layer.damageWholeLayer();
 }
 
 bool CoordinatedPlatformLayer::hasPendingBackingStoreTileUpdates() const

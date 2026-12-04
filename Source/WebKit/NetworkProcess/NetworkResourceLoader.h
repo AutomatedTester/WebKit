@@ -113,7 +113,8 @@ public:
 
     const WebCore::ResourceRequest& originalRequest() const LIFETIME_BOUND { return m_parameters.request; }
 
-    NetworkLoad* networkLoad() const { return m_networkLoad.get(); }
+    NetworkLoad* networkLoad() const LIFETIME_BOUND { return m_networkLoad.get(); }
+    NetworkLoadChecker& networkLoadChecker() const LIFETIME_BOUND { return m_networkLoadChecker.get(); }
 
     void start();
     void abort();
@@ -129,12 +130,12 @@ public:
     void pendingStreamEnd();
     void pendingStreamError();
 
-    WebCore::PendingStreamState* pendingStreamState() const { return m_pendingStreamState.get(); }
+    WebCore::PendingStreamState* pendingStreamState() const LIFETIME_BOUND { return m_pendingStreamState.get(); }
 
     void setResponse(WebCore::ResourceResponse&& response) { m_response = WTF::move(response); }
     const WebCore::ResourceResponse& response() const LIFETIME_BOUND { return m_response; }
 
-    NetworkConnectionToWebProcess& connectionToWebProcess() const { return m_connection; }
+    NetworkConnectionToWebProcess& connectionToWebProcess() const LIFETIME_BOUND { return m_connection; }
     PAL::SessionID sessionID() const { return m_connection->sessionID(); }
     WebCore::ResourceLoaderIdentifier coreIdentifier() const { return *m_parameters.identifier; }
     WebCore::FrameIdentifier frameID() const { return m_parameters.webFrameID; }
@@ -261,7 +262,7 @@ private:
     void retrieveCacheEntryInternal(std::unique_ptr<NetworkCache::Entry>&&, WebCore::ResourceRequest&&);
     void didRetrieveCacheEntry(std::unique_ptr<NetworkCache::Entry>);
     void sendResultForCacheEntry(std::unique_ptr<NetworkCache::Entry>);
-    void validateCacheEntry(std::unique_ptr<NetworkCache::Entry>);
+    void validateCacheEntry(WebCore::ResourceRequest&&, std::unique_ptr<NetworkCache::Entry>);
     void dispatchWillSendRequestForCacheEntry(WebCore::ResourceRequest&&, std::unique_ptr<NetworkCache::Entry>&&);
 
     bool shouldInterruptLoadForXFrameOptions(const String&, const URL&);
@@ -390,10 +391,11 @@ private:
     WebCore::SharedBufferBuilder m_bufferedDataForCache;
     std::optional<NetworkCache::CompressionDictionaryEntry::Info> m_compressionDictionaryInfoForCache;
     std::unique_ptr<NetworkCache::Entry> m_cacheEntryForValidation;
+    WebCore::ResourceRequest m_requestForCacheEntryValidation;
     std::unique_ptr<NetworkCache::Entry> m_cacheEntryForMaxAgeCapValidation;
     bool m_isWaitingContinueWillSendRequestForCachedRedirect { false };
     std::unique_ptr<NetworkCache::Entry> m_cacheEntryWaitingForContinueDidReceiveResponse;
-    const RefPtr<NetworkLoadChecker> m_networkLoadChecker;
+    const Ref<NetworkLoadChecker> m_networkLoadChecker;
     bool m_shouldRestartLoad { false };
     // Holds the completion handler of the response currently awaiting ContinueDidReceiveResponse from the WebProcess.
     // Multipart/x-mixed-replace can add more than one when the network layer does not serialize the parts itself

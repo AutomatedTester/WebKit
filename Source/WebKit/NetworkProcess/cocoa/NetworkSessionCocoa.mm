@@ -783,11 +783,11 @@ static NSDictionary<NSString *, id> *extractResolutionReport(NSError *error)
 
         RetainPtr<NSData> resumeData;
         if (RetainPtr userInfo = dynamic_objc_cast<NSDictionary>(updatedError.get().userInfo)) {
-            resumeData = userInfo.get()[@"NSURLSessionDownloadTaskResumeData"];
-            if (resumeData && ![resumeData isKindOfClass:[NSData class]]) {
-                RELEASE_LOG(NetworkSession, "Download task %llu finished with resume data of wrong class: %s", (unsigned long long)task.taskIdentifier, NSStringFromClass([resumeData class]).UTF8String);
+            RetainPtr<id> resumeDataObject = userInfo.get()[@"NSURLSessionDownloadTaskResumeData"];
+            resumeData = dynamic_objc_cast<NSData>(resumeDataObject.get());
+            if (resumeDataObject && !resumeData) {
+                RELEASE_LOG(NetworkSession, "Download task %llu finished with resume data of wrong class: %s", (unsigned long long)task.taskIdentifier, NSStringFromClass([resumeDataObject class]).UTF8String);
                 ASSERT_NOT_REACHED();
-                resumeData = nil;
             }
         }
 
@@ -882,7 +882,7 @@ static NSDictionary<NSString *, id> *extractResolutionReport(NSError *error)
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didReceiveInformationalResponse:(NSHTTPURLResponse *)response
 {
     if (auto networkDataTask = [self existingTask:task]) {
-        ASSERT_WITH_SECURITY_IMPLICATION(RunLoop::isMain());
+        RELEASE_ASSERT(RunLoop::isMain());
 
         // Capture the timestamp when the first interim (1xx) response is received.
         // https://github.com/w3c/resource-timing/pull/408
@@ -907,7 +907,7 @@ static NSDictionary<NSString *, id> *extractResolutionReport(NSError *error)
     auto taskIdentifier = dataTask.taskIdentifier;
     LOG(NetworkSession, "%zu didReceiveResponse", taskIdentifier);
     if (auto networkDataTask = [self existingTask:dataTask]) {
-        ASSERT_WITH_SECURITY_IMPLICATION(RunLoop::isMain());
+        RELEASE_ASSERT(RunLoop::isMain());
 
         NegotiatedLegacyTLS negotiatedLegacyTLS = NegotiatedLegacyTLS::No;
         RetainPtr<NSURLSessionTaskMetrics> taskMetrics = dataTask._incompleteTaskMetrics;

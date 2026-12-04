@@ -105,11 +105,11 @@ public:
     void sendMessageToFrontend(const String& message);
 
 #if ENABLE(INSPECTOR_EXTENSIONS)
-    WebInspectorUIExtensionControllerProxy* extensionController() const { return m_extensionController.get(); }
+    WebInspectorUIExtensionControllerProxy* extensionController() const LIFETIME_BOUND { return m_extensionController.get(); }
 #endif
     
 #if PLATFORM(MAC)
-    NSWindow *window() const { return m_window.get(); }
+    NSWindow *window() const LIFETIME_BOUND { return m_window.get(); }
     WKWebView *webView() const;
 
     const WebCore::FloatRect& sheetRect() const LIFETIME_BOUND { return m_sheetRect; }
@@ -142,7 +142,7 @@ private:
     void reopen();
     void resetState();
     void bringToFront();
-    void save(Vector<WebCore::InspectorFrontendClient::SaveData>&&, bool forceSaveAs);
+    void save(WebCore::InspectorFrontendClient::SaveMode, Vector<WebCore::InspectorFrontendClient::SaveData>&&, bool forceSaveAs);
     void load(const String& path, CompletionHandler<void(const String&)>&&);
     void pickColorFromScreen(CompletionHandler<void(const std::optional<WebCore::Color>&)>&&);
     NODELETE void setSheetRect(const WebCore::FloatRect&);
@@ -163,7 +163,7 @@ private:
     void platformCloseFrontendPageAndWindow();
     void platformResetState();
     void platformBringToFront();
-    void platformSave(Vector<WebCore::InspectorFrontendClient::SaveData>&&, bool forceSaveAs);
+    void platformSave(WebCore::InspectorFrontendClient::SaveMode, Vector<WebCore::InspectorFrontendClient::SaveData>&&, bool forceSaveAs);
     void platformLoad(const String& path, CompletionHandler<void(const String&)>&&);
     void platformPickColorFromScreen(CompletionHandler<void(const std::optional<WebCore::Color>&)>&&);
     NODELETE void platformSetSheetRect(const WebCore::FloatRect&);

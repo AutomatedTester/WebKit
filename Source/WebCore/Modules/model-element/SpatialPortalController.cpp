@@ -38,6 +38,7 @@
 #include "Element.h"
 #include "ElementInlines.h"
 #include "EnvironmentMapLoader.h"
+#include "Event.h"
 #include "EventListener.h"
 #include "EventLoop.h"
 #include "EventNames.h"
@@ -187,6 +188,13 @@ private:
 #if ENABLE(MODEL_ELEMENT_BOUNDING_BOX)
     void didUpdateBoundingBox(ModelPlayer&, NodeIdentifier, const FloatPoint3D&, const FloatPoint3D&) final { }
 #endif
+
+    Document* modelPlayerDocument() const final
+    {
+        CheckedPtr controller { m_controller };
+        RefPtr portalElement = controller ? controller->portalElement() : nullptr;
+        return portalElement ? &portalElement->document() : nullptr;
+    }
 
     RefPtr<GraphicsLayer> graphicsLayer() const final
     {
@@ -359,7 +367,7 @@ void SpatialPortalController::unregisterChildModel(HTMLModelElement& model)
 void SpatialPortalController::registerChildModel(HTMLModelElement& model)
 {
     m_hostedModels.ensure(model.nodeIdentifier(), [&] {
-        return HostedModel { model, nullptr };
+        return HostedModel { .element = model };
     });
 
     observePortalVisibility();
@@ -627,6 +635,7 @@ void SpatialPortalController::updatePromotedChildren(Vector<PortalPromotedChild>
 
     bool hadPromotedChildren = !m_promotedChildren.isEmpty();
     m_promotedChildren = WTF::move(children);
+    scheduleAnchorUpdate();
 
     if (!m_promotedChildren.isEmpty()) {
         if (!hadPromotedChildren)
@@ -707,6 +716,14 @@ void SpatialPortalController::promotedChildEventRegionDidChange()
 }
 #endif
 
+static TransformationMatrix rotationOf(const TransformationMatrix& transform)
+{
+    TransformationMatrix::Decomposed4Type decomposition;
+    if (!transform.decompose4(decomposition))
+        return { };
+    return TransformationMatrix::fromQuaternion(decomposition.quaternion);
+}
+
 // The distance, in CSS pixels, from the portal's center to the viewer that hosted content is projected for.
 static constexpr double hostedContentViewerDistance()
 {
@@ -727,11 +744,44 @@ TransformationMatrix SpatialPortalController::hostedContentProjection() const
     if (!portalBox)
         return { };
 
+    TransformationMatrix orbit;
+    if (m_resolvedPortalTransform) {
+        orbit = rotationOf(*m_resolvedPortalTransform);
+        if (auto contentRotation = rotationOf(m_portalTransform.contentTransform()).inverse())
+            orbit.multiply(*contentRotation);
+    }
+
+    auto center = FloatRect { portalBox->paddingBoxRect() }.center();
+    TransformationMatrix projection;
+    projection.translate(center.x(), center.y());
+    projection.applyPerspective(hostedContentViewerDistance());
+    projection.scaleNonUniform(1, -1);
+    projection.multiply(orbit);
+    projection.multiply(m_portalTransform.transformAfterAuto);
+    projection.scaleNonUniform(1, -1);
+    projection.translate(-center.x(), -center.y());
+    return projection;
+}
+
+std::optional<TransformationMatrix> SpatialPortalController::anchoredPromotedChildProjection(NodeIdentifier rootNodeID) const
+{
+    RefPtr player = m_modelPlayer;
+    auto anchoredTransform = player ? player->anchoredPromotedChildTransform(rootNodeID) : std::nullopt;
+    if (!anchoredTransform)
+        return std::nullopt;
+
+    RefPtr element = m_portalElement;
+    CheckedPtr portalBox = element ? dynamicDowncast<RenderBox>(element->renderer()) : nullptr;
+    if (!portalBox)
+        return std::nullopt;
+
     auto center = FloatRect { portalBox->paddingBoxRect() }.center();
     TransformationMatrix projection;
     projection.translate(center.x(), center.y());
     projection.applyPerspective(hostedContentViewerDistance());
     projection.translate(-center.x(), -center.y());
+    projection.translate(portalBox->borderLeft().toFloat(), portalBox->borderTop().toFloat());
+    projection.multiply(*anchoredTransform);
     return projection;
 }
 
@@ -872,6 +922,7 @@ void SpatialPortalController::pushPromotedChildrenToPlayer()
 
     sizeMayHaveChanged();
     player->setPortalPromotedChildren(m_promotedChildren);
+    scheduleAnchorUpdate();
 }
 
 bool SpatialPortalController::refreshPromotedChildTransforms()
@@ -1106,7 +1157,14 @@ void SpatialPortalController::handleGestureEvent(Event& event)
     if (!element || !player || !player->supportsMouseInteraction())
         return;
 
-    m_interactionGesture.handleEvent(*element, *player, event);
+    m_interactionGesture.handleEvent(*element, *player, event, [&](FloatPoint) {
+        RefPtr target = dynamicDowncast<Element>(event.target());
+        if (target == element)
+            return true;
+
+        RefPtr model = dynamicDowncast<HTMLModelElement>(target);
+        return model && model->lastRegisteredPortalController() == this;
+    });
 }
 
 void SpatialPortalController::cancelGesture()
@@ -1180,6 +1238,7 @@ void SpatialPortalController::deleteModelPlayer()
         hostedModel.anchorPlacement = { };
         hostedModel.anchorWarningIssued = false;
     }
+    m_promotedChildAnchors.clear();
 
     m_lastPushedContentSize = std::nullopt;
     m_resolvedPortalTransform = std::nullopt;
@@ -1383,6 +1442,15 @@ HTMLModelElement* SpatialPortalController::anchorModelForChild(NodeIdentifier no
     return hostedModelElement(*it->value.anchorNode);
 }
 
+HTMLModelElement* SpatialPortalController::anchorModelForPromotedChild(NodeIdentifier rootNodeID) const
+{
+    auto it = m_promotedChildAnchors.find(rootNodeID);
+    if (it == m_promotedChildAnchors.end() || !it->value.anchorNode)
+        return nullptr;
+
+    return hostedModelElement(*it->value.anchorNode);
+}
+
 auto SpatialPortalController::collectAnchorNames(const Vector<Ref<HTMLModelElement>>& modelsInTreeOrder) -> AnchorsByName
 {
     AnchorsByName anchorsByName;
@@ -1399,14 +1467,14 @@ auto SpatialPortalController::collectAnchorNames(const Vector<Ref<HTMLModelEleme
     return anchorsByName;
 }
 
-std::optional<NodeIdentifier> SpatialPortalController::anchorNodeForName(const HTMLModelElement& model, const Style::ScopedName& anchorName, const AnchorsByName& anchorsByName)
+std::optional<NodeIdentifier> SpatialPortalController::anchorNodeForName(const Element& element, const Style::ScopedName& anchorName, const AnchorsByName& anchorsByName)
 {
-    auto it = anchorsByName.find(Style::ResolvedScopedName::createFromScopedName(model, anchorName));
+    auto it = anchorsByName.find(Style::ResolvedScopedName::createFromScopedName(element, anchorName));
     if (it == anchorsByName.end())
         return std::nullopt;
 
     for (auto candidateID : it->value | std::views::reverse) {
-        if (candidateID != model.nodeIdentifier())
+        if (candidateID != element.nodeIdentifier())
             return candidateID;
     }
 
@@ -1443,33 +1511,36 @@ bool SpatialPortalController::anchorChainReaches(NodeIdentifier startNode, NodeI
     return false;
 }
 
-SpatialPortalController::AnchorResolution SpatialPortalController::resolvedAnchorNode(const HTMLModelElement& model, const Style::ComputedStyle& style, const AnchorsByName& anchorsByName) const
+SpatialPortalController::AnchorResolution SpatialPortalController::resolvedAnchorNode(const Element& element, const Style::ComputedStyle& style, const AnchorsByName& anchorsByName) const
 {
     auto anchorName = style.positionAnchorOutOfLine().tryName();
     if (!anchorName)
         return { };
 
-    if (style.positionContextOutOfLine() != PositionContextType::Anchor)
+    if (style.positionContextOutOfLine() != PositionContextType::Anchor) {
+        if (!is<HTMLModelElement>(element))
+            return { };
         return { { }, "position-anchor on a <model> inside a spatial portal has no effect without position-context: anchor."_s };
+    }
 
-    auto anchorNode = anchorNodeForName(model, *anchorName, anchorsByName);
+    auto anchorNode = anchorNodeForName(element, *anchorName, anchorsByName);
     if (!anchorNode)
         return { { }, makeString("No other <model> in this spatial portal has anchor-name: "_s, anchorName->name, '.') };
 
-    if (anchorChainReaches(*anchorNode, model.nodeIdentifier(), anchorsByName))
+    if (anchorChainReaches(*anchorNode, element.nodeIdentifier(), anchorsByName))
         return { { }, makeString("Ignoring position-anchor: "_s, anchorName->name, " because it would create a cycle between anchored models."_s) };
 
     return { anchorNode, { } };
 }
 
-void SpatialPortalController::updateAnchorForChild(const HTMLModelElement& model, HostedModel& hostedModel, const Style::ComputedStyle& style, const AnchorsByName& anchorsByName)
+auto SpatialPortalController::resolvedAnchor(const Element& element, const Style::ComputedStyle& style, const AnchorsByName& anchorsByName, bool& warningIssued) const -> ResolvedAnchor
 {
-    auto resolution = resolvedAnchorNode(model, style, anchorsByName);
+    auto resolution = resolvedAnchorNode(element, style, anchorsByName);
 
     if (resolution.node)
-        hostedModel.anchorWarningIssued = false;
-    else if (!resolution.warning.isNull() && !hostedModel.anchorWarningIssued) {
-        hostedModel.anchorWarningIssued = true;
+        warningIssued = false;
+    else if (!resolution.warning.isNull() && !warningIssued) {
+        warningIssued = true;
         addConsoleWarning(resolution.warning);
     }
 
@@ -1479,22 +1550,61 @@ void SpatialPortalController::updateAnchorForChild(const HTMLModelElement& model
             placement = attachment->value;
     }
 
-    if (hostedModel.anchorNode == resolution.node && hostedModel.anchorPlacement == placement)
+    return { resolution.node, WTF::move(placement) };
+}
+
+void SpatialPortalController::updateAnchorForChild(const HTMLModelElement& model, HostedModel& hostedModel, const Style::ComputedStyle& style, const AnchorsByName& anchorsByName)
+{
+    auto anchor = resolvedAnchor(model, style, anchorsByName, hostedModel.anchorWarningIssued);
+
+    if (hostedModel.anchorNode == anchor.node && hostedModel.anchorPlacement == anchor.placement)
         return;
 
     RefPtr player = m_modelPlayer;
     if (!player)
         return;
 
-    hostedModel.anchorNode = resolution.node;
-    hostedModel.anchorPlacement = placement;
+    hostedModel.anchorNode = anchor.node;
+    hostedModel.anchorPlacement = anchor.placement;
 
-    player->setAnchor(model.nodeIdentifier(), resolution.node, placement);
+    player->setAnchor(model.nodeIdentifier(), anchor.node, anchor.placement);
+}
+
+void SpatialPortalController::updatePromotedChildAnchors(const AnchorsByName& anchorsByName)
+{
+    RefPtr player = m_modelPlayer;
+    if (!player)
+        return;
+
+    auto roots = promotedChildRoots();
+    for (auto rootNodeID : roots) {
+        RefPtr element = dynamicDowncast<Element>(Node::fromIdentifier(rootNodeID));
+        CheckedPtr renderer = element ? element->renderer() : nullptr;
+        if (!renderer)
+            continue;
+
+        auto& state = m_promotedChildAnchors.add(rootNodeID, PromotedChildAnchor { }).iterator->value;
+        auto anchor = resolvedAnchor(*element, renderer->style(), anchorsByName, state.anchorWarningIssued);
+        if (state.anchorNode == anchor.node && state.anchorPlacement == anchor.placement)
+            continue;
+
+        state.anchorNode = anchor.node;
+        state.anchorPlacement = WTF::move(anchor.placement);
+        player->setPromotedChildAnchor(rootNodeID, state.anchorNode, state.anchorPlacement);
+    }
+
+    m_promotedChildAnchors.removeIf([&](auto& entry) {
+        if (roots.contains(entry.key))
+            return false;
+        if (entry.value.anchorNode)
+            player->setPromotedChildAnchor(entry.key, std::nullopt, { });
+        return true;
+    });
 }
 
 void SpatialPortalController::updateAnchors()
 {
-    if (!m_modelPlayer || m_hostedModels.isEmpty())
+    if (!m_modelPlayer)
         return;
 
     auto models = hostedModelsInTreeOrder();
@@ -1511,6 +1621,8 @@ void SpatialPortalController::updateAnchors()
 
         updateAnchorForChild(model, it->value, *style, anchorsByName);
     }
+
+    updatePromotedChildAnchors(anchorsByName);
 }
 
 void SpatialPortalController::scheduleAnchorUpdate()
@@ -1564,7 +1676,7 @@ void SpatialPortalController::addConsoleWarning(const String& warningMessage) co
         return;
 
     Ref document = element->document();
-    document->addConsoleMessage(MessageSource::Other, MessageLevel::Warning, warningMessage);
+    document->addConsoleMessage(MessageSource::Rendering, MessageLevel::Warning, warningMessage);
 }
 
 void SpatialPortalController::logWarning(ModelPlayer& player, const String& warningMessage)

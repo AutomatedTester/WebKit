@@ -233,6 +233,7 @@ list(APPEND WebKit_PUBLIC_FRAMEWORK_HEADERS
 )
 
 list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
+    Platform/cocoa/CocoaObjectForKeyHelpers.h
     Platform/cocoa/WKCrashReporter.h
 
     Platform/unix/EnvironmentUtilities.h
@@ -556,6 +557,7 @@ set(WebKit_PROJECT_HEADERS
     UIProcess/DigitalCredentials/WKDigitalCredentialsPicker.h
 
     WebKitSwift/CredentialUpdaterShim.h
+    WebKitSwift/WKPhoneNumberPossessionPlatformManaging.h
     WebKitSwift/WebKitSwift.h
 
     WebKitSwift/AVKit/WKSExperienceController.h
@@ -682,6 +684,8 @@ set(_webkit_ios_headers
     UIProcess/ios/WKContentViewInteraction.h
     UIProcess/ios/WKExtendedTextInputTraits.h
     UIProcess/ios/WKExtrinsicButton.h
+    UIProcess/ios/WKFormInputSession.h
+    UIProcess/ios/WKFoundTextRange.h
     UIProcess/ios/WKGeolocationProviderIOS.h
     UIProcess/ios/WKHighlightLongPressGestureRecognizer.h
     UIProcess/ios/WKImageAnalysisGestureRecognizer.h
@@ -690,13 +694,17 @@ set(_webkit_ios_headers
     UIProcess/ios/WKMouseInteraction.h
     UIProcess/ios/WKPageHostedPortalView.h
     UIProcess/ios/WKPasswordView.h
+    UIProcess/ios/WKPickerPresenter.h
+    UIProcess/ios/WKPointerInteractionController.h
     UIProcess/ios/WKPortalVolumetricSceneController.h
+    UIProcess/ios/WKScribbleController.h
     UIProcess/ios/WKScrollView.h
     UIProcess/ios/WKScrollViewTrackingTapGestureRecognizer.h
     UIProcess/ios/WKStylusDeviceObserver.h
     UIProcess/ios/WKSyntheticFlagsChangedWebEvent.h
     UIProcess/ios/WKSyntheticTapGestureRecognizer.h
     UIProcess/ios/WKTextInteractionWrapper.h
+    UIProcess/ios/WKTextRange.h
     UIProcess/ios/WKTouchActionGestureRecognizer.h
     UIProcess/ios/WKTouchEventsGestureRecognizer.h
     UIProcess/ios/WKTouchEventsGestureRecognizerTypes.h
@@ -704,6 +712,7 @@ set(_webkit_ios_headers
     UIProcess/ios/WKUSDPreviewView.h
     UIProcess/ios/WKVideoView.h
     UIProcess/ios/WKVisibilityPropagationView.h
+    UIProcess/ios/WKVisualSearchPreviewPresenter.h
     UIProcess/ios/WKWebGeolocationPolicyDecider.h
     UIProcess/ios/WebDataListSuggestionsDropdownIOS.h
     UIProcess/ios/WebDeviceOrientationUpdateProviderProxy.h

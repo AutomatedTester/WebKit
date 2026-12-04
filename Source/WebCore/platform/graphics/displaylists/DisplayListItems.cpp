@@ -27,6 +27,7 @@
 #include "DisplayListItems.h"
 
 #include "DisplayList.h"
+#include "FEImage.h"
 #include "Filter.h"
 #include "FilterResults.h"
 #include "FontCascade.h"
@@ -39,8 +40,7 @@
 #include "GraphicsContextSkia.h"
 #endif
 
-namespace WebCore {
-namespace DisplayList {
+namespace WebCore::DisplayList {
 
 void Save::apply(GraphicsContext& context) const
 {
@@ -144,6 +144,17 @@ SetState::SetState(const GraphicsContextState& state)
 {
 }
 
+static bool hasUnresolvedPattern(const SourceBrush& brush)
+{
+    RefPtr pattern = brush.pattern();
+    return pattern && !pattern->tileImage().isResolved();
+}
+
+bool SetState::isResolved() const
+{
+    return !hasUnresolvedPattern(m_state.fillBrush()) && !hasUnresolvedPattern(m_state.strokeBrush());
+}
+
 void SetState::apply(GraphicsContext& context) const
 {
     context.mergeLastChanges(m_state);
@@ -237,13 +248,13 @@ void ClipOutRoundedRect::dump(TextStream& ts, OptionSet<AsTextFlag>) const
 
 void ClipToNativeImage::apply(GraphicsContext& context) const
 {
-    context.clipToNativeImage(m_image, m_destinationRect);
+    context.clipToNativeImage(m_image.image(), m_destinationRect);
 }
 
 void ClipToNativeImage::dump(TextStream& ts, OptionSet<AsTextFlag> flags) const
 {
     if (flags.contains(AsTextFlag::IncludeResourceIdentifiers))
-        ts.dumpProperty("image-identifier"_s, m_image->renderingResourceIdentifier());
+        ts.dumpProperty("image-identifier"_s, imageIdentifier());
     ts.dumpProperty("dest-rect"_s, destinationRect());
 }
 
@@ -285,17 +296,27 @@ void ResetClip::apply(GraphicsContext& context) const
     context.resetClip();
 }
 
+bool DrawFilteredImageBuffer::isResolved() const
+{
+    if (!isSourceImageResolved())
+        return false;
+    return std::ranges::all_of(m_filter->effectsOfType(FilterFunction::Type::FEImage), [](auto& effect) {
+        return downcast<FEImage>(effect).sourceImage().isResolved();
+    });
+}
+
 void DrawFilteredImageBuffer::apply(GraphicsContext& context) const
 {
+    RefPtr sourceImage = this->sourceImage();
     FilterResults results;
-    context.drawFilteredImageBuffer(m_sourceImage.get(), m_sourceImageRect, m_filter, results);
+    context.drawFilteredImageBuffer(sourceImage.get(), m_sourceImageRect, m_filter, results);
 }
 
 void DrawFilteredImageBuffer::dump(TextStream& ts, OptionSet<AsTextFlag> flags) const
 {
     if (flags.contains(AsTextFlag::IncludeResourceIdentifiers)) {
-        if (m_sourceImage)
-            ts.dumpProperty("source-image-identifier"_s, m_sourceImage->renderingResourceIdentifier());
+        if (auto identifier = sourceImageIdentifier())
+            ts.dumpProperty("source-image-identifier"_s, *identifier);
     }
     ts.dumpProperty("source-image-rect"_s, sourceImageRect());
 }
@@ -389,26 +410,26 @@ void DrawPlaceholder::dump(TextStream&, OptionSet<AsTextFlag>) const
 
 void DrawImageBuffer::apply(GraphicsContext& context) const
 {
-    context.drawImageBuffer(m_imageBuffer, m_destinationRect, m_srcRect, m_options);
+    context.drawImageBuffer(m_imageBuffer.image(), m_destinationRect, m_srcRect, m_options);
 }
 
 void DrawImageBuffer::dump(TextStream& ts, OptionSet<AsTextFlag> flags) const
 {
     if (flags.contains(AsTextFlag::IncludeResourceIdentifiers))
-        ts.dumpProperty("image-buffer-identifier"_s, m_imageBuffer->renderingResourceIdentifier());
+        ts.dumpProperty("image-buffer-identifier"_s, imageIdentifier());
     ts.dumpProperty("source-rect"_s, source());
     ts.dumpProperty("dest-rect"_s, destinationRect());
 }
 
 void DrawNativeImage::apply(GraphicsContext& context) const
 {
-    context.drawNativeImage(m_image, m_destinationRect, m_srcRect, m_options);
+    context.drawNativeImage(m_image.image(), m_destinationRect, m_srcRect, m_options);
 }
 
 void DrawNativeImage::dump(TextStream& ts, OptionSet<AsTextFlag> flags) const
 {
     if (flags.contains(AsTextFlag::IncludeResourceIdentifiers))
-        ts.dumpProperty("image-identifier"_s, m_image->renderingResourceIdentifier());
+        ts.dumpProperty("image-identifier"_s, imageIdentifier());
     ts.dumpProperty("source-rect"_s, source());
     ts.dumpProperty("dest-rect"_s, destinationRect());
 }
@@ -426,13 +447,13 @@ void DrawSystemImage::dump(TextStream& ts, OptionSet<AsTextFlag>) const
 
 void DrawPatternNativeImage::apply(GraphicsContext& context) const
 {
-    context.drawPattern(m_image, m_destination, m_tileRect, m_patternTransform, m_phase, m_spacing, m_options);
+    context.drawPattern(m_image.image(), m_destination, m_tileRect, m_patternTransform, m_phase, m_spacing, m_options);
 }
 
 void DrawPatternNativeImage::dump(TextStream& ts, OptionSet<AsTextFlag> flags) const
 {
     if (flags.contains(AsTextFlag::IncludeResourceIdentifiers))
-        ts.dumpProperty("image-identifier"_s, m_image->renderingResourceIdentifier());
+        ts.dumpProperty("image-identifier"_s, imageIdentifier());
     ts.dumpProperty("pattern-transform"_s, patternTransform());
     ts.dumpProperty("tile-rect"_s, tileRect());
     ts.dumpProperty("dest-rect"_s, destRect());
@@ -442,13 +463,13 @@ void DrawPatternNativeImage::dump(TextStream& ts, OptionSet<AsTextFlag> flags) c
 
 void DrawPatternImageBuffer::apply(GraphicsContext& context) const
 {
-    context.drawPattern(m_imageBuffer, m_destination, m_tileRect, m_patternTransform, m_phase, m_spacing, m_options);
+    context.drawPattern(m_imageBuffer.image(), m_destination, m_tileRect, m_patternTransform, m_phase, m_spacing, m_options);
 }
 
 void DrawPatternImageBuffer::dump(TextStream& ts, OptionSet<AsTextFlag> flags) const
 {
     if (flags.contains(AsTextFlag::IncludeResourceIdentifiers))
-        ts.dumpProperty("image-identifier"_s, m_imageBuffer->renderingResourceIdentifier());
+        ts.dumpProperty("image-identifier"_s, imageIdentifier());
     ts.dumpProperty("pattern-transform"_s, patternTransform());
     ts.dumpProperty("tile-rect"_s, tileRect());
     ts.dumpProperty("dest-rect"_s, destRect());
@@ -501,6 +522,17 @@ void DrawLinesForText::dump(TextStream& ts, OptionSet<AsTextFlag>) const
     ts.dumpProperty("lineSegments"_s, lineSegments());
     ts.dumpProperty("is-printing"_s, isPrinting());
     ts.dumpProperty("style"_s, style());
+}
+
+void DrawFreeformGradient::apply(GraphicsContext& context) const
+{
+    context.drawFreeformGradient(m_gradient, m_destination);
+}
+
+void DrawFreeformGradient::dump(TextStream& ts, OptionSet<AsTextFlag>) const
+{
+    ts.dumpProperty("gradient"_s, gradient());
+    ts.dumpProperty("destination"_s, destination());
 }
 
 void DrawMeshGradient::apply(GraphicsContext& context) const
@@ -792,6 +824,32 @@ void EndTransparencyLayer::apply(GraphicsContext& context) const
         context.endTransparencyLayer();
 }
 
+bool DrawPDFPage::isResolved() const
+{
+    if (!std::holds_alternative<Ref<SharedPDFDocument>>(m_document))
+        return false;
+    return !m_fallbackImage || m_fallbackImage->isResolved();
+}
+
+void DrawPDFPage::apply(GraphicsContext& context) const
+{
+    RELEASE_ASSERT(isResolved());
+    if (m_fallbackImage) {
+        Ref image = m_fallbackImage->image();
+        context.drawNativeImage(image, m_pageRect, FloatRect { { }, image->size() });
+        return;
+    }
+    protect(document())->drawPage(context, m_pageIndex, m_pageRect);
+}
+
+void DrawPDFPage::dump(TextStream& ts, OptionSet<AsTextFlag> flags) const
+{
+    if (flags.contains(AsTextFlag::IncludeResourceIdentifiers))
+        ts.dumpProperty("document-identifier"_s, documentIdentifier());
+    ts.dumpProperty("page-index"_s, pageIndex());
+    ts.dumpProperty("page-rect"_s, pageRect());
+}
+
 void ApplyDeviceScaleFactor::apply(GraphicsContext& context) const
 {
     context.applyDeviceScaleFactor(m_scaleFactor);
@@ -828,5 +886,4 @@ void SetURLForRect::dump(TextStream& ts, OptionSet<AsTextFlag>) const
     ts.dumpProperty("dest_rect"_s, destRect());
 }
 
-} // namespace DisplayList
-} // namespace WebCore
+} // namespace WebCore::DisplayList

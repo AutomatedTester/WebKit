@@ -209,6 +209,8 @@ static ASCIILiteral stringForRareDataUseType(NodeRareData::UseType useType)
         return "UserInfo"_s;
     case NodeRareData::UseType::InvokedPopover:
         return "InvokedPopover"_s;
+    case NodeRareData::UseType::DirtyPresentationalHintAttributes:
+        return "DirtyPresentationalHintAttributes"_s;
     }
     return { };
 }
@@ -343,7 +345,7 @@ void Node::dumpStatistics()
 
     printf("Element tag name distibution:\n");
     for (auto& stringSizePair : perTagCount)
-        SAFE_PRINTF("  Number of <%s> tags: %zu\n", stringSizePair.key.utf8(), stringSizePair.value);
+        SAFE_PRINTF("  Number of <%s> tags: %zu\n", makeUTF8CString(stringSizePair.key), stringSizePair.value);
 
     printf("Attributes:\n");
     printf("  Number of Attributes (non-Node and Node): %zu [%zu]\n", attributes, sizeof(Attribute));
@@ -806,7 +808,25 @@ Ref<Node> Node::cloneNode(CloneSubtree subtree) const
 {
     ASSERT(!isShadowRoot());
     RefPtr registry = CustomElementRegistry::registryForNodeOrTreeScope(*this, treeScope());
-    return cloneNodeInternal(protect(document()), subtree == CloneSubtree::Yes ? CloningOperation::Everything : CloningOperation::SelfOnly, registry.get());
+    return cloneNodeInternal(protect(document()), subtree == CloneSubtree::Yes ? CloningOperation::Everything : CloningOperation::SelfWithShadowTree, registry.get());
+}
+
+Ref<Node> Node::cloneNodeWithSubtree(ShouldCloneChild shouldCloneChild) const
+{
+    ASSERT(!isShadowRoot());
+    ASSERT(!isDocumentNode());
+    ASSERT(shouldCloneChild);
+    Ref document = this->document();
+    RefPtr registry = CustomElementRegistry::registryForNodeOrTreeScope(*this, treeScope());
+    Ref clone = cloneNodeInternal(document, CloningOperation::SelfWithTemplateContent, registry.get());
+    if (RefPtr element = dynamicDowncast<Element>(*this)) {
+        Ref clonedElement = downcast<Element>(clone);
+        ScriptDisallowedScope::EventAllowedScope eventAllowedScope { clonedElement };
+        element->cloneShadowTreeIfPossible(clonedElement, shouldCloneChild);
+        element->cloneChildNodes(document, registry.get(), clonedElement, shouldCloneChild);
+    } else if (RefPtr container = dynamicDowncast<ContainerNode>(*this))
+        container->cloneChildNodes(document, registry.get(), downcast<ContainerNode>(clone), shouldCloneChild);
+    return clone;
 }
 
 ExceptionOr<Ref<Node>> Node::cloneNodeForBindings(bool subtree) const
@@ -1978,12 +1998,12 @@ void Node::showNode(ASCIILiteral prefix) const
     if (isTextNode()) {
         String value = makeStringByReplacingAll(nodeValue(), '\\', "\\\\"_s);
         value = makeStringByReplacingAll(value, '\n', "\\n"_s);
-        SAFE_FPRINTF(stderr, "%s%s\t%p \"%s\"\n", prefix, nodeName().utf8(), this, value.utf8());
+        SAFE_FPRINTF(stderr, "%s%s\t%p \"%s\"\n", prefix, makeUTF8CString(nodeName()), this, makeUTF8CString(value));
     } else {
         StringBuilder attrs;
         appendAttributeDesc(this, attrs, classAttr, " CLASS="_s);
         appendAttributeDesc(this, attrs, styleAttr, " STYLE="_s);
-        SAFE_FPRINTF(stderr, "%s%s\t%p (renderer %p) %s%s%s\n", prefix, nodeName().utf8(), this, renderer(), attrs.toString().utf8(), needsStyleRecalc() ? " (needs style recalc)"_s : ""_s, childNeedsStyleRecalc() ? " (child needs style recalc)"_s : ""_s);
+        SAFE_FPRINTF(stderr, "%s%s\t%p (renderer %p) %s%s%s\n", prefix, makeUTF8CString(nodeName()), this, renderer(), makeUTF8CString(attrs.toString()), needsStyleRecalc() ? " (needs style recalc)"_s : ""_s, childNeedsStyleRecalc() ? " (child needs style recalc)"_s : ""_s);
     }
 }
 
@@ -2012,7 +2032,7 @@ void Node::showNodePathForThis() const
 
         switch (node->nodeType()) {
         case NodeType::Element: {
-            SAFE_FPRINTF(stderr, "/%s", node->nodeName().utf8());
+            SAFE_FPRINTF(stderr, "/%s", makeUTF8CString(node->nodeName()));
 
             const Element& element = uncheckedDowncast<Element>(*node);
             const AtomString& idattr = element.getIdAttribute();
@@ -2023,18 +2043,18 @@ void Node::showNodePathForThis() const
                     if (previous->nodeName() == node->nodeName())
                         ++count;
                 if (hasIdAttr)
-                    SAFE_FPRINTF(stderr, "[@id=\"%s\" and position()=%d]", idattr.string().utf8(), count);
+                    SAFE_FPRINTF(stderr, "[@id=\"%s\" and position()=%d]", makeUTF8CString(idattr.string()), count);
                 else
                     fprintf(stderr, "[%d]", count);
             } else if (hasIdAttr)
-                SAFE_FPRINTF(stderr, "[@id=\"%s\"]", idattr.string().utf8());
+                SAFE_FPRINTF(stderr, "[@id=\"%s\"]", makeUTF8CString(idattr.string()));
             break;
         }
         case NodeType::Text:
             fprintf(stderr, "/text()");
             break;
         case NodeType::Attribute:
-            SAFE_FPRINTF(stderr, "/@%s", node->nodeName().utf8());
+            SAFE_FPRINTF(stderr, "/@%s", makeUTF8CString(node->nodeName()));
             break;
         default:
             break;
@@ -2055,7 +2075,7 @@ static void traverseTreeAndMark(const String& baseIndent, const Node* rootNode, 
         indent.append(baseIndent);
         for (const Node* tmpNode = node; tmpNode && tmpNode != rootNode; tmpNode = tmpNode->parentOrShadowHostNode())
             indent.append('\t');
-        SAFE_FPRINTF(stderr, "%s", indent.toString().utf8());
+        SAFE_FPRINTF(stderr, "%s", makeUTF8CString(indent.toString()));
         node->showNode();
         indent.append('\t');
         if (!node->isShadowRoot()) {
@@ -2088,7 +2108,7 @@ static void showSubTreeAcrossFrame(const Node* node, const Node* markedNode, con
 {
     if (node == markedNode)
         SAFE_FPRINTF(stderr, "*");
-    SAFE_FPRINTF(stderr, "%s\n", indent.utf8());
+    SAFE_FPRINTF(stderr, "%s\n", makeUTF8CString(indent));
     node->showNode();
     if (!node->isShadowRoot()) {
         if (auto* frameOwner = dynamicDowncast<HTMLFrameOwnerElement>(node))
@@ -2331,6 +2351,8 @@ static bool shouldClearNullCustomElementRegistryOnAdoption(const Node& node, Doc
         return false;
     if (!is<Element>(node))
         return true;
+    if (downcast<Element>(node).keepsCustomElementRegistryNull())
+        return false;
     RefPtr parent = node.parentNode();
     if (!parent || (parent->isDocumentFragment() && !parent->isShadowRoot()))
         return true;
@@ -2805,7 +2827,7 @@ void Node::dispatchSubtreeModifiedEvent()
 
 void Node::dispatchDOMActivateEvent(Event& underlyingClickEvent)
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(ScriptDisallowedScope::InMainThread::isScriptAllowed());
+    RELEASE_ASSERT(ScriptDisallowedScope::InMainThread::isScriptAllowed());
     auto* uiEvent = dynamicDowncast<UIEvent>(underlyingClickEvent);
     int detail = uiEvent ? uiEvent->detail() : 0;
     Ref event = UIEvent::create(eventNames().DOMActivateEvent, Event::CanBubble::Yes, Event::IsCancelable::Yes, Event::IsComposed::Yes, document().windowProxy(), detail);
@@ -3131,10 +3153,14 @@ template<TreeType treeType> NODELETE size_t depth(const Node& node)
     return depth;
 }
 
+// AncestorAndChildren is a short-lived return value of NODELETE functions and is never stored, so nodes
+// cannot be destroyed while it is alive. Using smart pointers here would regress treeOrder(), which is hot.
 struct AncestorAndChildren {
-    const Node* commonAncestor;
-    const Node* distinctAncestorA;
-    const Node* distinctAncestorB;
+    WTF_FORBID_HEAP_ALLOCATION;
+public:
+    SUPPRESS_UNCHECKED_MEMBER SUPPRESS_UNCOUNTED_MEMBER const Node* commonAncestor;
+    SUPPRESS_UNCHECKED_MEMBER SUPPRESS_UNCOUNTED_MEMBER const Node* distinctAncestorA;
+    SUPPRESS_UNCHECKED_MEMBER SUPPRESS_UNCOUNTED_MEMBER const Node* distinctAncestorB;
 };
 
 template<TreeType treeType> NODELETE AncestorAndChildren commonInclusiveAncestorAndChildren(const Node& a, const Node& b)

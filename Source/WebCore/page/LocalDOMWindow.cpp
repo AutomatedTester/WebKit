@@ -179,6 +179,7 @@
 #include <wtf/SystemTracing.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/URL.h>
+#include <wtf/UniqueRef.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/WTFString.h>
 
@@ -308,7 +309,7 @@ bool LocalDOMWindow::dispatchAllPendingBeforeUnloadEvents()
         return *entry.key;
     });
 
-    for (auto& window : windows) {
+    for (auto& window : borrow(windows)) {
         if (!set.contains(window.ptr()))
             continue;
 
@@ -347,7 +348,7 @@ void LocalDOMWindow::dispatchAllPendingUnloadEvents()
     });
 
     auto& eventNames = WebCore::eventNames();
-    for (auto& window : windows) {
+    for (auto& window : borrow(windows)) {
         if (!set.contains(window.ptr()))
             continue;
 
@@ -649,8 +650,8 @@ void LocalDOMWindow::suspendForBackForwardCache()
     SetForScope isSuspendingObservers(m_isSuspendingObservers, true);
     RELEASE_ASSERT(frame());
 
-    if (RefPtr navigation = m_navigation)
-        navigation->discardOngoingNavigationForBackForwardCache();
+    if (m_navigation)
+        m_navigation->discardOngoingNavigationForBackForwardCache();
 
     m_observers.forEach([](auto& observer) {
         Ref { observer }->suspendForBackForwardCache();
@@ -758,21 +759,21 @@ IntDegrees LocalDOMWindow::orientation() const
 Screen& LocalDOMWindow::screen()
 {
     if (!m_screen)
-        m_screen = Screen::create(*this);
+        lazyInitialize(m_screen, Screen::create(*this));
     return *m_screen;
 }
 
 History& LocalDOMWindow::history()
 {
     if (!m_history)
-        m_history = History::create(*this);
+        lazyInitialize(m_history, History::create(*this));
     return *m_history;
 }
 
 SUPPRESS_NODELETE Navigation& LocalDOMWindow::navigation()
 {
     if (!m_navigation)
-        m_navigation = Navigation::create(*this);
+        lazyInitialize(m_navigation, Navigation::create(*this));
     return *m_navigation;
 }
 
@@ -787,7 +788,7 @@ Crypto& LocalDOMWindow::crypto() const
 Scheduler& LocalDOMWindow::scheduler() const
 {
     if (!m_scheduler)
-        m_scheduler = Scheduler::create(protect(document()).get());
+        lazyInitialize(m_scheduler, Scheduler::create(protect(document()).get()));
     ASSERT(m_scheduler->scriptExecutionContext() == document());
     return *m_scheduler;
 }
@@ -795,42 +796,42 @@ Scheduler& LocalDOMWindow::scheduler() const
 BarProp& LocalDOMWindow::locationbar()
 {
     if (!m_locationbar)
-        m_locationbar = BarProp::create(*this);
+        lazyInitialize(m_locationbar, BarProp::create(*this));
     return *m_locationbar;
 }
 
 BarProp& LocalDOMWindow::menubar()
 {
     if (!m_menubar)
-        m_menubar = BarProp::create(*this);
+        lazyInitialize(m_menubar, BarProp::create(*this));
     return *m_menubar;
 }
 
 BarProp& LocalDOMWindow::personalbar()
 {
     if (!m_personalbar)
-        m_personalbar = BarProp::create(*this);
+        lazyInitialize(m_personalbar, BarProp::create(*this));
     return *m_personalbar;
 }
 
 BarProp& LocalDOMWindow::scrollbars()
 {
     if (!m_scrollbars)
-        m_scrollbars = BarProp::create(*this);
+        lazyInitialize(m_scrollbars, BarProp::create(*this));
     return *m_scrollbars;
 }
 
 BarProp& LocalDOMWindow::statusbar()
 {
     if (!m_statusbar)
-        m_statusbar = BarProp::create(*this);
+        lazyInitialize(m_statusbar, BarProp::create(*this));
     return *m_statusbar;
 }
 
 BarProp& LocalDOMWindow::toolbar()
 {
     if (!m_toolbar)
-        m_toolbar = BarProp::create(*this);
+        lazyInitialize(m_toolbar, BarProp::create(*this));
     return *m_toolbar;
 }
 
@@ -877,14 +878,14 @@ ReducedResolutionSeconds LocalDOMWindow::frozenNowTimestamp() const
 Viewport& LocalDOMWindow::viewport()
 {
     if (!m_viewport)
-        m_viewport = Viewport::create(*this);
+        lazyInitialize(m_viewport, Viewport::create(*this));
     return *m_viewport;
 }
 
 VisualViewport& LocalDOMWindow::visualViewport()
 {
     if (!m_visualViewport)
-        m_visualViewport = VisualViewport::create(*this);
+        lazyInitialize(m_visualViewport, VisualViewport::create(*this));
     return *m_visualViewport;
 }
 
@@ -931,7 +932,7 @@ WebKitNamespace* LocalDOMWindow::webkitNamespace()
     if (!userContentProvider)
         return nullptr;
     if (!m_webkitNamespace)
-        m_webkitNamespace = WebKitNamespace::create(*this, *userContentProvider);
+        lazyInitialize(m_webkitNamespace, WebKitNamespace::create(*this, *userContentProvider));
     return m_webkitNamespace.get();
 }
 
@@ -960,7 +961,7 @@ ExceptionOr<Storage*> LocalDOMWindow::sessionStorage()
         return nullptr;
 
     Ref storageArea = page->storageNamespaceProvider().sessionStorageArea(*document);
-    m_sessionStorage = Storage::create(*this, WTF::move(storageArea));
+    lazyInitialize(m_sessionStorage, Storage::create(*this, WTF::move(storageArea)));
     if (hasEventListeners(eventNames().storageEvent))
         windowsInterestedInStorageEvents().add(*this);
     return m_sessionStorage.get();
@@ -996,7 +997,7 @@ ExceptionOr<Storage*> LocalDOMWindow::localStorage()
         return nullptr;
 
     Ref storageArea = page->storageNamespaceProvider().localStorageArea(*document);
-    m_localStorage = Storage::create(*this, WTF::move(storageArea));
+    lazyInitialize(m_localStorage, Storage::create(*this, WTF::move(storageArea)));
     if (hasEventListeners(eventNames().storageEvent))
         windowsInterestedInStorageEvents().add(*this);
     return m_localStorage.get();
@@ -1120,7 +1121,7 @@ DOMSelection* LocalDOMWindow::getSelection()
     if (!isCurrentlyDisplayedInFrame())
         return nullptr;
     if (!m_selection)
-        m_selection = DOMSelection::create(*this);
+        lazyInitialize(m_selection, DOMSelection::create(*this));
     return m_selection.get();
 }
 
@@ -1135,15 +1136,7 @@ HTMLFrameOwnerElement* LocalDOMWindow::frameElement() const
 
 void LocalDOMWindow::focus(LocalDOMWindow& incumbentWindow)
 {
-    RefPtr frame = this->frame();
-    RefPtr openerFrame = frame ? frame->opener() : nullptr;
-    focus([&] {
-        if (!openerFrame || openerFrame == frame || incumbentWindow.frame() != openerFrame)
-            return false;
-
-        auto* page = openerFrame->page();
-        return page && page->isVisibleAndActive();
-    }());
+    focus(isWindowFocusAllowed(incumbentWindow));
 }
 
 void LocalDOMWindow::focus(bool allowFocus)
@@ -1259,7 +1252,7 @@ void LocalDOMWindow::alert(const String& message)
 
     RefPtr document = this->document();
     if (document->isSandboxed(SandboxFlag::Modals)) {
-        printErrorMessage("Use of window.alert is not allowed in a sandboxed frame when the allow-modals flag is not set."_s);
+        printErrorMessage("Use of window.alert is not allowed in a sandboxed frame when the allow-modals flag is not set."_s, MessageSource::Security);
         return;
     }
 
@@ -1288,7 +1281,7 @@ bool LocalDOMWindow::confirmForBindings(const String& message)
 
     RefPtr document = this->document();
     if (document->isSandboxed(SandboxFlag::Modals)) {
-        printErrorMessage("Use of window.confirm is not allowed in a sandboxed frame when the allow-modals flag is not set."_s);
+        printErrorMessage("Use of window.confirm is not allowed in a sandboxed frame when the allow-modals flag is not set."_s, MessageSource::Security);
         return false;
     }
 
@@ -1317,7 +1310,7 @@ String LocalDOMWindow::prompt(const String& message, const String& defaultValue)
 
     RefPtr document = this->document();
     if (document->isSandboxed(SandboxFlag::Modals)) {
-        printErrorMessage("Use of window.prompt is not allowed in a sandboxed frame when the allow-modals flag is not set."_s);
+        printErrorMessage("Use of window.prompt is not allowed in a sandboxed frame when the allow-modals flag is not set."_s, MessageSource::Security);
         return String();
     }
 
@@ -1786,7 +1779,7 @@ void LocalDOMWindow::notifyActivated(UserGestureToken& token)
 StyleMedia& LocalDOMWindow::styleMedia()
 {
     if (!m_media)
-        m_media = StyleMedia::create(*this);
+        lazyInitialize(m_media, StyleMedia::create(*this));
     return *m_media;
 }
 
@@ -1827,7 +1820,7 @@ RefPtr<CSSRuleList> LocalDOMWindow::getMatchedCSSRules(Element* element, const S
     bool allowCrossOrigin = document->settings().crossOriginCheckInGetMatchedCSSRulesDisabled();
 
     auto ruleList = StaticCSSRuleList::create();
-    for (auto& rule : matchedRules) {
+    for (auto& rule : borrow(matchedRules)) {
         if (!allowCrossOrigin && !rule->hasDocumentSecurityOrigin())
             continue;
         ruleList->rules().append(rule->createCSSOMWrapper());
@@ -2384,7 +2377,7 @@ void LocalDOMWindow::startListeningForDeviceOrientationIfNecessary()
     String innerMessage;
     if (!isAllowedToUseDeviceOrientation(innerMessage) || !hasPermissionToReceiveDeviceMotionOrOrientationEvents(innerMessage)) {
         if (RefPtr document = this->document())
-            document->addConsoleMessage(MessageSource::JS, MessageLevel::Warning, makeString("No device orientation events will be fired, reason: "_s, innerMessage, '.'));
+            document->addConsoleMessage(MessageSource::Security, MessageLevel::Warning, makeString("No device orientation events will be fired, reason: "_s, innerMessage, '.'));
         return;
     }
 
@@ -2413,7 +2406,7 @@ void LocalDOMWindow::startListeningForDeviceMotionIfNecessary()
     if (!isAllowedToUseDeviceMotion(innerMessage) || !hasPermissionToReceiveDeviceMotionOrOrientationEvents(innerMessage)) {
         failedToRegisterDeviceMotionEventListener();
         if (RefPtr document = this->document())
-            document->addConsoleMessage(MessageSource::JS, MessageLevel::Warning, makeString("No device motion events will be fired, reason: "_s, innerMessage, '.'));
+            document->addConsoleMessage(MessageSource::Security, MessageLevel::Warning, makeString("No device motion events will be fired, reason: "_s, innerMessage, '.'));
         return;
     }
 
@@ -2630,7 +2623,7 @@ void LocalDOMWindow::dispatchEventWithoutDebuggerDeferral(Event& event, EventTar
     else
         event.setTarget(Ref { *this });
 
-    EventPath eventPath { *this };
+    auto eventPath = makeUniqueRef<EventPath>(*this);
     event.setCurrentTarget(this);
     event.setEventPhase(Event::AT_TARGET);
     event.resetBeforeDispatch();
@@ -3288,7 +3281,7 @@ DocumentPictureInPicture& LocalDOMWindow::documentPictureInPicture()
 CloseWatcherManager& LocalDOMWindow::closeWatcherManager()
 {
     if (!m_closeWatcherManager)
-        m_closeWatcherManager = adoptRef(*new CloseWatcherManager());
+        lazyInitialize(m_closeWatcherManager, adoptRef(*new CloseWatcherManager()));
     return *m_closeWatcherManager;
 }
 

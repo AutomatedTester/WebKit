@@ -119,6 +119,23 @@ struct MockTestMessageWithDataAndAttachments {
     Vector<IPC::Attachment> attachments;
 };
 
+struct MockTestMessageWithDataAndSendRights {
+    static constexpr bool isSync = false;
+    static constexpr bool canDispatchOutOfOrder = false;
+    static constexpr bool replyCanDispatchOutOfOrder = false;
+    static constexpr IPC::MessageName name()  { return IPC::MessageName::IPCTester_EmptyMessage; }
+
+    template<typename Encoder>
+    void encode(Encoder& encoder)
+    {
+        encoder << data;
+        encoder << WTF::move(sendRights);
+    }
+
+    std::span<const uint8_t> data;
+    Vector<MachSendRight> sendRights;
+};
+
 static Vector<uint8_t> testDataOfSize(size_t size)
 {
     return Vector<uint8_t>(size, [size](size_t i) {
@@ -359,11 +376,6 @@ TEST_P(ConnectionTestABBA, SendMessagesAroundEncoderBufferSizes)
 {
     ASSERT_TRUE(openBoth());
 
-    mach_port_t port = MACH_PORT_NULL;
-    ASSERT_EQ(mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port), KERN_SUCCESS);
-    auto sendRight = MachSendRight::createFromReceiveRight(port);
-    ASSERT_TRUE(!!sendRight);
-
     struct TestCase {
         size_t dataSize;
         size_t attachmentCount;
@@ -371,11 +383,22 @@ TEST_P(ConnectionTestABBA, SendMessagesAroundEncoderBufferSizes)
     Vector<size_t> dataSizes { 0, 400, 470, 480, 488, 490, 992, 1000, 2016, 2024, 3000, 4065, 4095, 4096, 4097, 8000, 16000, 16384, 16500, 40000 };
     for (size_t dataSize = 3980; dataSize <= 4080; dataSize += 4)
         dataSizes.append(dataSize);
+    // Past 127 attachments, the attachments do not fit in one Mach message, and are sent in pending attachments messages
+    // followed by the message with the rest of them.
+    Vector<size_t> attachmentCounts { 0, 1, 5, 16, 17, 40, 126, 127, 128, 254, 255, 300, 1000 };
     Vector<TestCase> testCases;
     for (auto dataSize : dataSizes) {
-        for (size_t attachmentCount : { 0u, 1u, 5u, 16u, 17u, 40u })
+        for (auto attachmentCount : attachmentCounts)
             testCases.append({ dataSize, attachmentCount });
     }
+
+    // A send right to a port of its own for each attachment index, so that the received attachments can be checked to
+    // be the ones sent, in the order they were encoded.
+    Vector<MachSendRight> sendRights(std::ranges::max(attachmentCounts), [](size_t) {
+        mach_port_t port = MACH_PORT_NULL;
+        EXPECT_EQ(mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port), KERN_SUCCESS);
+        return MachSendRight::createFromReceiveRight(port);
+    });
 
     bClient().setAsyncMessageHandler([&](IPC::Connection&, IPC::Decoder& decoder) -> bool {
         auto index = decoder.destinationID();
@@ -386,35 +409,40 @@ TEST_P(ConnectionTestABBA, SendMessagesAroundEncoderBufferSizes)
         SCOPED_TRACE(testCase.attachmentCount);
 
         auto data = decoder.decode<std::span<const uint8_t>>();
-        auto attachmentCount = decoder.decode<uint64_t>();
-        EXPECT_TRUE(data && attachmentCount);
-        if (!data || !attachmentCount)
+        auto receivedSendRights = decoder.decode<Vector<MachSendRight>>();
+        EXPECT_TRUE(data && receivedSendRights);
+        if (!data || !receivedSendRights)
             return false;
         EXPECT_TRUE(equalSpans(*data, testDataOfSize(testCase.dataSize).span()));
-        EXPECT_EQ(*attachmentCount, testCase.attachmentCount);
-        for (uint64_t i = 0; i < *attachmentCount; ++i) {
-            auto attachment = decoder.decode<IPC::Attachment>();
-            EXPECT_TRUE(attachment && attachment->sendRight() == port);
+        EXPECT_EQ(receivedSendRights->size(), testCase.attachmentCount);
+        for (size_t i = 0; i < std::min(receivedSendRights->size(), testCase.attachmentCount); ++i) {
+            if ((*receivedSendRights)[i].sendRight() != sendRights[i].sendRight()) {
+                ADD_FAILURE() << "attachment " << i << " is not the one sent";
+                break;
+            }
         }
         return false; // Record the message.
     });
 
     for (size_t i = 0; i < testCases.size(); ++i) {
         auto data = testDataOfSize(testCases[i].dataSize);
-        Vector<IPC::Attachment> attachments(testCases[i].attachmentCount, [&](size_t) {
-            return MachSendRight { sendRight };
+        Vector<MachSendRight> messageSendRights(testCases[i].attachmentCount, [&](size_t j) {
+            return MachSendRight { sendRights[j] };
         });
-        auto result = a()->send(MockTestMessageWithDataAndAttachments { data.span(), WTF::move(attachments) }, i);
+        auto result = a()->send(MockTestMessageWithDataAndSendRights { data.span(), WTF::move(messageSendRights) }, i);
         EXPECT_TRUE(result == IPC::Error::NoError);
     }
     for (size_t i = 0; i < testCases.size(); ++i) {
         auto message = bClient().waitForMessage(kDefaultWaitForTimeout);
-        EXPECT_EQ(message.messageName, MockTestMessageWithDataAndAttachments::name());
+        EXPECT_EQ(message.messageName, MockTestMessageWithDataAndSendRights::name());
         EXPECT_EQ(message.destinationID, i);
     }
 
-    sendRight = { };
-    mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_RECEIVE, -1);
+    for (auto& sendRight : sendRights) {
+        auto port = sendRight.sendRight();
+        sendRight = { };
+        mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_RECEIVE, -1);
+    }
 }
 
 // Sends one message at a time while B doesn't receive, until a message can't be sent because B's port is full. That
@@ -1163,6 +1191,32 @@ TEST_P(ConnectionTestABBA, UnsentWaitForAndDispatchImmediatelyIsTimeout)
     ASSERT_TRUE(openA());
     IPC::Error error = a()->waitForAndDispatchImmediately<MockTestMessage1>(0, kWaitForAbsenceTimeout);
     EXPECT_EQ(IPC::Error::Timeout, error);
+}
+
+TEST_P(ConnectionTestABBA, UnsentWaitForAnyAsyncReplyAndDispatchImmediatelyIsTimeout)
+{
+    ASSERT_TRUE(openA());
+    IPC::Error error = a()->waitForAnyAsyncReplyAndDispatchImmediately(kWaitForAbsenceTimeout);
+    EXPECT_EQ(IPC::Error::Timeout, error);
+}
+
+TEST_P(ConnectionTestABBA, InvalidatedWaitForAnyAsyncReplyAndDispatchImmediatelyIsInvalidConnection)
+{
+    ASSERT_TRUE(openA());
+    a()->invalidate();
+    IPC::Error error = a()->waitForAnyAsyncReplyAndDispatchImmediately(kWaitForAbsenceTimeout);
+    EXPECT_EQ(IPC::Error::InvalidConnection, error);
+}
+
+// Tests that waiting for any async reply ends when the other end closes the connection.
+TEST_P(ConnectionTestABBA, ClosedWaitForAnyAsyncReplyAndDispatchImmediatelyFails)
+{
+    ASSERT_TRUE(openBoth());
+    b()->invalidate();
+    IPC::Error error = a()->waitForAnyAsyncReplyAndDispatchImmediately(kDefaultWaitForTimeout);
+    // InvalidConnection if A saw the close before the wait started, AttemptingToWaitOnClosedConnection if during it.
+    EXPECT_TRUE(error == IPC::Error::InvalidConnection || error == IPC::Error::AttemptingToWaitOnClosedConnection) << static_cast<unsigned>(error);
+    EXPECT_TRUE(aClient().waitForDidClose(kDefaultWaitForTimeout));
 }
 
 template<typename C>
@@ -2310,6 +2364,188 @@ TEST_P(ConnectionRunLoopTest, WaitForAndDispatchImmediatelyAsyncWithReplyNotHand
     EXPECT_EQ(reply, 0u); // Cancelled.
 
     runLoop->dispatch([&] {
+        b()->invalidate();
+    });
+    localReferenceBarrier();
+}
+
+static void replyToAsyncWithReplyMessage(IPC::Connection& connection, IPC::Connection::AsyncReplyID replyID, uint64_t value)
+{
+    auto encoder = makeUniqueRef<IPC::Encoder>(MockTestMessageWithAsyncReply1::asyncMessageReplyName(), replyID.toUInt64());
+    encoder.get() << value;
+    connection.sendSyncReply(WTF::move(encoder));
+}
+
+// Async message handler that replies with the destination ID.
+static bool replyWithDestinationID(IPC::Connection& connection, IPC::Decoder& decoder)
+{
+    decoder.markHandled();
+    replyToAsyncWithReplyMessage(connection, decoder.asyncReplyID(), decoder.destinationID());
+    return true;
+}
+
+// Tests that waiting for any async reply dispatches a reply that has already arrived, without waiting.
+TEST_P(ConnectionRunLoopTest, WaitForAnyAsyncReplyAndDispatchImmediatelyDispatchesArrivedReply)
+{
+    ASSERT_TRUE(openA());
+    aClient().setAsyncMessageHandler(replyWithDestinationID);
+
+    auto runLoop = createRunLoop(RUN_LOOP_NAME);
+    dispatchAndWait(runLoop, [&] {
+        ASSERT_TRUE(openB());
+        std::optional<uint64_t> reply;
+        auto replyID = b()->sendWithAsyncReply(MockTestMessageWithAsyncReplyCanDispatchOutOfOrder { }, [&](uint64_t value) {
+            reply = value;
+        }, 5);
+        ASSERT_TRUE(replyID);
+        EXPECT_TRUE(waitForIncomingMessageCount(*b(), 1, kDefaultWaitForTimeout));
+        EXPECT_FALSE(reply);
+        IPC::Error error = b()->waitForAnyAsyncReplyAndDispatchImmediately(0_s);
+        EXPECT_EQ(IPC::Error::NoError, error);
+        EXPECT_EQ(reply.value_or(0), 5u);
+        b()->invalidate();
+    });
+    localReferenceBarrier();
+}
+
+// Tests that waiting for any async reply waits for a reply that arrives during the wait.
+TEST_P(ConnectionRunLoopTest, WaitForAnyAsyncReplyAndDispatchImmediatelyWaitsForReply)
+{
+    ASSERT_TRUE(openA());
+    aClient().setAsyncMessageHandler([](IPC::Connection& connection, IPC::Decoder& decoder) {
+        decoder.markHandled();
+        // Reply later, so that the reply arrives while B waits.
+        RunLoop::currentSingleton().dispatchAfter(100_ms, [connection = Ref { connection }, replyID = decoder.asyncReplyID(), value = decoder.destinationID()] {
+            replyToAsyncWithReplyMessage(connection, replyID, value);
+        });
+        return true;
+    });
+
+    auto runLoop = createRunLoop(RUN_LOOP_NAME);
+    dispatchAndWait(runLoop, [&] {
+        ASSERT_TRUE(openB());
+        std::optional<uint64_t> reply;
+        auto replyID = b()->sendWithAsyncReply(MockTestMessageWithAsyncReplyCanDispatchOutOfOrder { }, [&](uint64_t value) {
+            reply = value;
+        }, 5);
+        ASSERT_TRUE(replyID);
+        IPC::Error error = b()->waitForAnyAsyncReplyAndDispatchImmediately(kDefaultWaitForTimeout);
+        EXPECT_EQ(IPC::Error::NoError, error);
+        EXPECT_EQ(reply.value_or(0), 5u);
+        b()->invalidate();
+    });
+    localReferenceBarrier();
+}
+
+// Tests that waiting for any async reply times out when the reply does not arrive.
+TEST_P(ConnectionRunLoopTest, WaitForAnyAsyncReplyAndDispatchImmediatelyUnrepliedIsTimeout)
+{
+    ASSERT_TRUE(openA());
+    aClient().setAsyncMessageHandler([](IPC::Connection&, IPC::Decoder& decoder) {
+        decoder.markHandled(); // Never replies.
+        return true;
+    });
+
+    auto runLoop = createRunLoop(RUN_LOOP_NAME);
+    dispatchAndWait(runLoop, [&] {
+        ASSERT_TRUE(openB());
+        bool gotReply = false;
+        auto replyID = b()->sendWithAsyncReply(MockTestMessageWithAsyncReplyCanDispatchOutOfOrder { }, [&](uint64_t) {
+            gotReply = true;
+        }, 5);
+        ASSERT_TRUE(replyID);
+        IPC::Error error = b()->waitForAnyAsyncReplyAndDispatchImmediately(kWaitForAbsenceTimeout);
+        EXPECT_EQ(IPC::Error::Timeout, error);
+        EXPECT_FALSE(gotReply);
+        b()->invalidate();
+    });
+    localReferenceBarrier();
+}
+
+// Tests that waiting for any async reply dispatches a cancelled reply.
+TEST_P(ConnectionRunLoopTest, WaitForAnyAsyncReplyAndDispatchImmediatelyDispatchesCancelledReply)
+{
+    ASSERT_TRUE(openA());
+    aClient().setAsyncMessageHandler(replyUnlessDestination77);
+
+    auto runLoop = createRunLoop(RUN_LOOP_NAME);
+    dispatchAndWait(runLoop, [&] {
+        ASSERT_TRUE(openB());
+        std::optional<uint64_t> reply;
+        auto replyID = b()->sendWithAsyncReply(MockTestMessageWithAsyncReplyCanDispatchOutOfOrder { }, [&](uint64_t value) {
+            reply = value;
+        }, 77);
+        ASSERT_TRUE(replyID);
+        IPC::Error error = b()->waitForAnyAsyncReplyAndDispatchImmediately(kDefaultWaitForTimeout);
+        EXPECT_EQ(IPC::Error::NoError, error);
+        EXPECT_EQ(reply.value_or(1), 0u); // Cancelled.
+        b()->invalidate();
+    });
+    localReferenceBarrier();
+}
+
+// Tests that waiting for any async reply does not dispatch the replies of messages without ReplyCanDispatchOutOfOrder,
+// and that these replies are then dispatched in the order they arrived in.
+TEST_P(ConnectionRunLoopTest, WaitForAnyAsyncReplyAndDispatchImmediatelySkipsInOrderReplies)
+{
+    ASSERT_TRUE(openA());
+    aClient().setAsyncMessageHandler(replyWithDestinationID);
+
+    auto runLoop = createRunLoop(RUN_LOOP_NAME);
+    dispatchAndWait(runLoop, [&] {
+        ASSERT_TRUE(openB());
+        Vector<uint64_t> replies;
+        auto addReply = [&](uint64_t value) {
+            replies.append(value);
+        };
+        EXPECT_TRUE(!!b()->sendWithAsyncReply(MockTestMessageWithAsyncReply1 { }, addReply, 1));
+        EXPECT_TRUE(!!b()->sendWithAsyncReply(MockTestMessageWithAsyncReplyCanDispatchOutOfOrder { }, addReply, 2));
+        EXPECT_TRUE(!!b()->sendWithAsyncReply(MockTestMessageWithAsyncReply1 { }, addReply, 3));
+        EXPECT_TRUE(waitForIncomingMessageCount(*b(), 3, kDefaultWaitForTimeout));
+
+        IPC::Error error = b()->waitForAnyAsyncReplyAndDispatchImmediately(0_s);
+        EXPECT_EQ(IPC::Error::NoError, error);
+        EXPECT_EQ(replies, Vector<uint64_t>({ 2 }));
+
+        error = b()->waitForAnyAsyncReplyAndDispatchImmediately(0_s);
+        EXPECT_EQ(IPC::Error::Timeout, error);
+        EXPECT_EQ(replies, Vector<uint64_t>({ 2 }));
+        EXPECT_EQ(b()->pendingMessageCountForTesting(), 2u);
+
+        while (replies.size() < 3)
+            RunLoop::currentSingleton().cycle();
+        EXPECT_EQ(replies, Vector<uint64_t>({ 2, 1, 3 }));
+        b()->invalidate();
+    });
+    localReferenceBarrier();
+}
+
+// Tests that waiting for any async reply dispatches one reply per call, in the order the replies arrived in.
+TEST_P(ConnectionRunLoopTest, WaitForAnyAsyncReplyAndDispatchImmediatelyDispatchesOneReply)
+{
+    ASSERT_TRUE(openA());
+    aClient().setAsyncMessageHandler(replyWithDestinationID);
+
+    auto runLoop = createRunLoop(RUN_LOOP_NAME);
+    dispatchAndWait(runLoop, [&] {
+        ASSERT_TRUE(openB());
+        Vector<uint64_t> replies;
+        for (uint64_t destinationID = 1; destinationID <= 3; ++destinationID) {
+            EXPECT_TRUE(!!b()->sendWithAsyncReply(MockTestMessageWithAsyncReplyCanDispatchOutOfOrder { }, [&](uint64_t value) {
+                replies.append(value);
+            }, destinationID));
+        }
+        EXPECT_TRUE(waitForIncomingMessageCount(*b(), 3, kDefaultWaitForTimeout));
+
+        for (uint64_t count = 1; count <= 3; ++count) {
+            IPC::Error error = b()->waitForAnyAsyncReplyAndDispatchImmediately(0_s);
+            EXPECT_EQ(IPC::Error::NoError, error);
+            ASSERT_EQ(replies.size(), count);
+            EXPECT_EQ(replies.last(), count);
+        }
+        IPC::Error error = b()->waitForAnyAsyncReplyAndDispatchImmediately(0_s);
+        EXPECT_EQ(IPC::Error::Timeout, error);
+        EXPECT_EQ(replies.size(), 3u);
         b()->invalidate();
     });
     localReferenceBarrier();

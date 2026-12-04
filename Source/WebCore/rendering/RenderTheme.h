@@ -200,7 +200,7 @@ public:
 
     Color datePlaceholderTextColor(const Color& textColor, const Color& backgroundColor) const;
 
-    Color documentMarkerLineColor(const RenderText&, DocumentMarkerLineStyleMode) const;
+    WEBCORE_EXPORT Color documentMarkerLineColor(const RenderText&, DocumentMarkerLineStyleMode) const;
 
     WEBCORE_EXPORT Color focusRingColor(OptionSet<StyleColorOptions>) const;
     virtual Color platformFocusRingColor(OptionSet<StyleColorOptions>) const { return Color::black; }
@@ -223,7 +223,7 @@ public:
 
     virtual void adjustSliderThumbSize(Style::ComputedStyle&, const Element*) const { }
 
-    Style::PaddingBox popupInternalPaddingBox(const Style::ComputedStyle&) const;
+    Style::PaddingBox popupInternalPaddingBox(const Style::ComputedStyle&, float deviceScaleFactor) const;
     virtual PopupMenuStyle::Size popupMenuSize(const Style::ComputedStyle&, IntRect&) const { return PopupMenuStyle::Size::Normal; }
 
     virtual ScrollbarWidth scrollbarWidthStyleForPart(StyleAppearance) { return ScrollbarWidth::Auto; }
@@ -330,6 +330,8 @@ protected:
     virtual bool supportsSelectionForegroundColors(OptionSet<StyleColorOptions>) const { return true; }
     virtual bool supportsListBoxSelectionForegroundColors(OptionSet<StyleColorOptions>) const { return true; }
 
+    virtual void adjustControlBorderRadius(Style::ComputedStyle&, const Element&) const;
+
     // Methods for each appearance value.
     virtual void adjustCheckboxStyle(Style::ComputedStyle&, const Element*) const;
     virtual bool paintCheckbox(const RenderElement&, const PaintInfo&, const FloatRect&) { return true; }
@@ -420,7 +422,7 @@ protected:
     // The font description result should have a zoomed font size.
     virtual std::optional<FontCascadeDescription> controlFont(StyleAppearance, const FontCascade&, float) const;
 
-    virtual Style::PaddingBox platformPopupInternalPaddingBox(const Style::ComputedStyle&) const;
+    virtual Style::PaddingBox platformPopupInternalPaddingBox(const Style::ComputedStyle&, float deviceScaleFactor) const;
 
     virtual Style::PaddingBox controlPadding(StyleAppearance, const Style::PaddingBox&, float zoomFactor) const;
 
@@ -502,6 +504,7 @@ protected:
 private:
     StyleAppearance autoAppearanceForElement(Style::ComputedStyle&, const Element*) const;
     StyleAppearance adjustAppearanceForElement(Style::ComputedStyle&, const Style::ComputedStyle& parentStyle, const Element*, StyleAppearance) const;
+    void adjustStyleForAppearance(Style::ComputedStyle&, StyleAppearance, const Element*) const;
 
     Color spellingMarkerColor(OptionSet<StyleColorOptions>) const;
     Color dictationAlternativesMarkerColor(OptionSet<StyleColorOptions>) const;

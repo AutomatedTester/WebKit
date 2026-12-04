@@ -28,9 +28,6 @@
 #include "BoxSides.h"
 #include "LayoutRange.h"
 #include "RenderBox.h"
-#include "StyleInset.h"
-#include "StyleMargin.h"
-#include "StylePrimitiveNumericTypes+EvaluationMinimum.h"
 #include "StyleSelfAlignmentData.h"
 
 namespace WebCore {
@@ -42,6 +39,7 @@ public:
     void computeInsets();
 
     NODELETE static bool usesStaticPosition(const Style::ComputedStyle&, LogicalBoxAxis, bool isHorizontalWritingMode);
+    static bool alignmentDependsOnStaticPositionRectangleSize(const RenderBox& outOfFlowBox);
 
     /*** The following are available without calling computeInsets(). ***/
 
@@ -74,14 +72,10 @@ public:
     // Before = logical top or left wrt containing block (i.e. the lower-coordinate side).
     // After = logical bottom or right wrt containing block (i.e. the higher-coordinate side).
     LayoutUnit bordersPlusPadding() const { return m_bordersPlusPadding; }
-    Style::MarginEdge marginBefore() const { return m_marginBefore; }
-    Style::MarginEdge marginAfter() const { return m_marginAfter; }
-    Style::InsetEdge insetBefore() const { return m_insetBefore; }
-    Style::InsetEdge insetAfter() const { return m_insetAfter; }
-    LayoutUnit marginBeforeValue() const { return Style::evaluateMinimum<LayoutUnit>(m_marginBefore, m_containingInlineSize, m_style.usedZoomForLength()); }
-    LayoutUnit marginAfterValue() const { return Style::evaluateMinimum<LayoutUnit>(m_marginAfter, m_containingInlineSize, m_style.usedZoomForLength()); }
-    LayoutUnit insetBeforeValue() const { return Style::evaluateMinimum<LayoutUnit>(m_insetBefore, containingSize(), m_style.usedZoomForLength()); }
-    LayoutUnit insetAfterValue() const { return Style::evaluateMinimum<LayoutUnit>(m_insetAfter, containingSize(), m_style.usedZoomForLength()); }
+    LayoutUnit marginBeforeValue() const { return m_marginBefore.value_or(0_lu); }
+    LayoutUnit marginAfterValue() const { return m_marginAfter.value_or(0_lu); }
+    LayoutUnit insetBeforeValue() const { return m_insetBefore.value_or(0_lu); }
+    LayoutUnit insetAfterValue() const { return m_insetAfter.value_or(0_lu); }
     bool insetFitsContent() const; // One or both insets are auto for sizing purposes.
 
     LayoutUnit insetModifiedContainingSize() const { return m_insetModifiedContainingRange.size(); }
@@ -89,7 +83,7 @@ public:
     LayoutUnit availableContentSpace() const { return std::max(0_lu, insetModifiedContainingSize() - marginBeforeValue() - bordersPlusPadding() - marginAfterValue()); }
 
     void resolvePosition(RenderBox::LogicalExtentComputedValues&) const;
-    LayoutUnit resolveAlignmentShift(const LayoutUnit unusedSpace, const LayoutUnit itemSize) const;
+    LayoutUnit resolveAlignmentShift(const LayoutUnit unusedSpace, const LayoutUnit itemSize, const WritingMode alignmentWritingMode) const;
 
     void fixupLogicalLeftPosition(RenderBox::LogicalExtentComputedValues&) const;
     NODELETE void adjustLogicalTopWithLogicalHeightIfNeeded(RenderBox::LogicalExtentComputedValues&) const;
@@ -111,6 +105,8 @@ private:
     NODELETE bool needsGridAreaAdjustmentBeforeStaticPositioning() const;
     std::optional<LayoutUnit> remainingSpaceForStaticAlignment(LayoutUnit itemSize) const;
     bool shouldAlignStaticPositionInInlineAxis() const;
+    WritingMode staticPositionContainingBlockWritingMode() const;
+    void resolveAutoInsetsFromAlignment(LayoutUnit staticDistance);
     void computeStaticPosition();
     LayoutUnit computedBlockStaticDistance() const;
 
@@ -133,10 +129,11 @@ private:
     LayoutUnit m_containingInlineSize;
 
     LayoutUnit m_bordersPlusPadding;
-    Style::MarginEdge m_marginBefore;
-    Style::MarginEdge m_marginAfter;
-    Style::InsetEdge m_insetBefore;
-    Style::InsetEdge m_insetAfter;
+    // Used values. std::nullopt is auto.
+    std::optional<LayoutUnit> m_marginBefore;
+    std::optional<LayoutUnit> m_marginAfter;
+    std::optional<LayoutUnit> m_insetBefore;
+    std::optional<LayoutUnit> m_insetAfter;
     bool m_useStaticPosition { false };
 #if ASSERT_ENABLED
     mutable bool m_isEligibleForStaticRangeAlignment { false };

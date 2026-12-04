@@ -54,6 +54,16 @@ static Vector<Backend> conversionBackends()
     return backends;
 }
 
+static Vector<Backend> interleavingBackends()
+{
+    Vector<Backend> backends;
+    for (auto backend : { Backend::LibYUV, Backend::Copy }) {
+        if (isBackendAvailable(backend))
+            backends.append(backend);
+    }
+    return backends;
+}
+
 static constexpr uint8_t guardByte = 0xEE;
 
 static DestinationPlane allocatePlane(Vector<uint8_t>& storage, size_t width, size_t height, SampleFormat format, uint8_t channels = 1, size_t offset = 0, size_t padding = 0)
@@ -218,9 +228,20 @@ static constexpr std::array conversionCases {
     ConversionCase { tenBitLSB, tenBitMSB, 1023, 0xFFC0 },
     ConversionCase { tenBitLSB, tenBitMSB, 1, 0x0040 },
     ConversionCase { twelveBitLSB, twelveBitMSB, 4095, 0xFFF0 },
+    ConversionCase { tenBitLSB, sixteenBit, 1023, 0xFFFF },
+    ConversionCase { tenBitLSB, sixteenBit, 512, 0x8020 },
+    ConversionCase { tenBitLSB, sixteenBit, 1, 0x0040 },
+    ConversionCase { twelveBitLSB, sixteenBit, 4095, 0xFFFF },
+    ConversionCase { twelveBitLSB, sixteenBit, 2048, 0x8008 },
+    ConversionCase { twelveBitLSB, sixteenBit, 1, 0x0010 },
+    ConversionCase { tenBitMSB, sixteenBit, 0xFFC0, 0xFFFF },
+    ConversionCase { tenBitMSB, sixteenBit, 0x8000, 0x8020 },
+    ConversionCase { twelveBitMSB, sixteenBit, 0xFFF0, 0xFFFF },
     ConversionCase { tenBitMSB, tenBitLSB, 0xFFC0, 1023 },
     ConversionCase { twelveBitMSB, twelveBitLSB, 0xFFF0, 4095 },
     ConversionCase { sixteenBit, twelveBitLSB, 0x0010, 1 },
+    ConversionCase { sixteenBit, tenBitLSB, 0xFFFF, 1023 },
+    ConversionCase { sixteenBit, twelveBitLSB, 0xFFFF, 4095 },
 };
 
 TEST(PlanarImageConverter, CopyPlaneConvertsBitDepthAndAlignment)
@@ -300,32 +321,41 @@ TEST(PlanarImageConverter, CopyPlaneHandlesUnalignedSixteenBitPlanes)
 
 TEST(PlanarImageConverter, InterleaveAndDeinterleaveEightBit)
 {
-    for (auto backend : conversionBackends()) {
-        BackendScope scope { backend };
-        Vector<uint8_t> uStorage;
-        Vector<uint8_t> vStorage;
-        Vector<uint8_t> uvStorage;
-        auto u = allocatePlane(uStorage, 3, 3, eightBit, 1, 0, 2);
-        auto v = allocatePlane(vStorage, 3, 3, eightBit, 1, 1, 0);
-        auto uv = allocatePlane(uvStorage, 3, 3, eightBit, 2, 2, 3);
-        for (size_t y = 0; y < 3; ++y) {
-            for (size_t x = 0; x < 3; ++x) {
-                setSampleAt(u, x, y, 10 * y + x);
-                setSampleAt(v, x, y, 100 + 10 * y + x);
-            }
-        }
-        ASSERT_TRUE(interleave(asSource(u), asSource(v), uv)) << "backend " << static_cast<int>(backend);
-        EXPECT_EQ(sampleAt(asSource(uv), 2, 1, 0), 12);
-        EXPECT_EQ(sampleAt(asSource(uv), 2, 1, 1), 112);
-        EXPECT_EQ(countModifiedBytesOutsideRows(uvStorage.span(), 2, asSource(uv)), 0u);
+    struct Layout {
+        size_t offset;
+        size_t padding;
+    };
+    // An odd stride, and 2-byte aligned rows.
+    static constexpr std::array uvLayouts { Layout { 2, 3 }, Layout { 2, 2 } };
 
-        fill(u, 0);
-        fill(v, 0);
-        ASSERT_TRUE(deinterleave(asSource(uv), u, v));
-        for (size_t y = 0; y < 3; ++y) {
-            for (size_t x = 0; x < 3; ++x) {
-                EXPECT_EQ(sampleAt(asSource(u), x, y), 10 * y + x);
-                EXPECT_EQ(sampleAt(asSource(v), x, y), 100 + 10 * y + x);
+    for (auto backend : interleavingBackends()) {
+        BackendScope scope { backend };
+        for (auto& layout : uvLayouts) {
+            Vector<uint8_t> uStorage;
+            Vector<uint8_t> vStorage;
+            Vector<uint8_t> uvStorage;
+            auto u = allocatePlane(uStorage, 3, 3, eightBit, 1, 0, 2);
+            auto v = allocatePlane(vStorage, 3, 3, eightBit, 1, 1, 0);
+            auto uv = allocatePlane(uvStorage, 3, 3, eightBit, 2, layout.offset, layout.padding);
+            for (size_t y = 0; y < 3; ++y) {
+                for (size_t x = 0; x < 3; ++x) {
+                    setSampleAt(u, x, y, 10 * y + x);
+                    setSampleAt(v, x, y, 100 + 10 * y + x);
+                }
+            }
+            ASSERT_TRUE(interleave(asSource(u), asSource(v), uv)) << "backend " << static_cast<int>(backend) << " padding " << layout.padding;
+            EXPECT_EQ(sampleAt(asSource(uv), 2, 1, 0), 12);
+            EXPECT_EQ(sampleAt(asSource(uv), 2, 1, 1), 112);
+            EXPECT_EQ(countModifiedBytesOutsideRows(uvStorage.span(), layout.offset, asSource(uv)), 0u);
+
+            fill(u, 0);
+            fill(v, 0);
+            ASSERT_TRUE(deinterleave(asSource(uv), u, v)) << "backend " << static_cast<int>(backend) << " padding " << layout.padding;
+            for (size_t y = 0; y < 3; ++y) {
+                for (size_t x = 0; x < 3; ++x) {
+                    EXPECT_EQ(sampleAt(asSource(u), x, y), 10 * y + x);
+                    EXPECT_EQ(sampleAt(asSource(v), x, y), 100 + 10 * y + x);
+                }
             }
         }
     }
@@ -333,36 +363,87 @@ TEST(PlanarImageConverter, InterleaveAndDeinterleaveEightBit)
 
 TEST(PlanarImageConverter, InterleaveAndDeinterleaveSixteenBit)
 {
-    if (!isBackendAvailable(Backend::LibYUV))
-        return;
+    for (auto backend : interleavingBackends()) {
+        BackendScope scope { backend };
+        for (auto format : { tenBitLSB, twelveBitLSB }) {
+            Vector<uint8_t> uStorage;
+            Vector<uint8_t> vStorage;
+            Vector<uint8_t> uvStorage;
+            auto u = allocatePlane(uStorage, 3, 2, format, 1, 1, 1);
+            auto v = allocatePlane(vStorage, 3, 2, format);
+            auto uv = allocatePlane(uvStorage, 3, 2, tenBitMSB, 2, 1, 3);
+            for (size_t y = 0; y < 2; ++y) {
+                for (size_t x = 0; x < 3; ++x) {
+                    setSampleAt(u, x, y, 300 + 10 * y + x);
+                    setSampleAt(v, x, y, 600 + 10 * y + x);
+                }
+            }
+            ASSERT_TRUE(interleave(asSource(u), asSource(v), uv)) << "backend " << static_cast<int>(backend);
+            unsigned shift = 16 - format.bitDepth;
+            EXPECT_EQ(sampleAt(asSource(uv), 1, 1, 0), 311 << shift);
+            EXPECT_EQ(sampleAt(asSource(uv), 1, 1, 1), 611 << shift);
+            EXPECT_EQ(countModifiedBytesOutsideRows(uvStorage.span(), 1, asSource(uv)), 0u);
 
-    for (auto format : { tenBitLSB, twelveBitLSB }) {
-        Vector<uint8_t> uStorage;
-        Vector<uint8_t> vStorage;
-        Vector<uint8_t> uvStorage;
-        auto u = allocatePlane(uStorage, 3, 2, format, 1, 1, 1);
-        auto v = allocatePlane(vStorage, 3, 2, format);
-        auto uv = allocatePlane(uvStorage, 3, 2, tenBitMSB, 2, 1, 3);
-        for (size_t y = 0; y < 2; ++y) {
-            for (size_t x = 0; x < 3; ++x) {
-                setSampleAt(u, x, y, 300 + 10 * y + x);
-                setSampleAt(v, x, y, 600 + 10 * y + x);
+            fill(u, 0);
+            fill(v, 0);
+            ASSERT_TRUE(deinterleave(asSource(uv), u, v)) << "backend " << static_cast<int>(backend);
+            for (size_t y = 0; y < 2; ++y) {
+                for (size_t x = 0; x < 3; ++x) {
+                    EXPECT_EQ(sampleAt(asSource(u), x, y), 300 + 10 * y + x);
+                    EXPECT_EQ(sampleAt(asSource(v), x, y), 600 + 10 * y + x);
+                }
             }
         }
-        ASSERT_TRUE(interleave(asSource(u), asSource(v), uv));
-        unsigned shift = 16 - format.bitDepth;
-        EXPECT_EQ(sampleAt(asSource(uv), 1, 1, 0), 311 << shift);
-        EXPECT_EQ(sampleAt(asSource(uv), 1, 1, 1), 611 << shift);
-        EXPECT_EQ(countModifiedBytesOutsideRows(uvStorage.span(), 1, asSource(uv)), 0u);
+    }
+}
 
-        fill(u, 0);
-        fill(v, 0);
-        ASSERT_TRUE(deinterleave(asSource(uv), u, v));
-        for (size_t y = 0; y < 2; ++y) {
-            for (size_t x = 0; x < 3; ++x) {
-                EXPECT_EQ(sampleAt(asSource(u), x, y), 300 + 10 * y + x);
-                EXPECT_EQ(sampleAt(asSource(v), x, y), 600 + 10 * y + x);
+TEST(PlanarImageConverter, InterleaveAndDeinterleaveOtherSixteenBitFormats)
+{
+    struct Case {
+        SampleFormat planar;
+        SampleFormat interleaved;
+        std::array<uint16_t, 2> planarSamples;
+        std::array<uint16_t, 2> interleavedSamples;
+    };
+    static constexpr std::array interleaveCases {
+        Case { tenBitLSB, tenBitLSB, { 700, 701 }, { 700, 701 } },
+        Case { twelveBitMSB, tenBitMSB, { 0xABC0, 0x1230 }, { 0xABC0, 0x1230 } },
+        Case { sixteenBit, sixteenBit, { 0x1234, 0xFEDC }, { 0x1234, 0xFEDC } },
+    };
+    static constexpr std::array deinterleaveCases {
+        Case { tenBitLSB, twelveBitMSB, { 687, 72 }, { 0xABC0, 0x1230 } },
+        Case { twelveBitLSB, sixteenBit, { 4095, 291 }, { 0xFFFF, 0x1234 } },
+    };
+
+    for (auto backend : interleavingBackends()) {
+        BackendScope scope { backend };
+        for (auto& testCase : interleaveCases) {
+            Vector<uint8_t> uStorage;
+            Vector<uint8_t> vStorage;
+            Vector<uint8_t> uvStorage;
+            auto u = allocatePlane(uStorage, 2, 1, testCase.planar);
+            auto v = allocatePlane(vStorage, 2, 1, testCase.planar);
+            auto uv = allocatePlane(uvStorage, 2, 1, testCase.interleaved, 2);
+            fill(u, testCase.planarSamples[0]);
+            fill(v, testCase.planarSamples[1]);
+            ASSERT_TRUE(interleave(asSource(u), asSource(v), uv)) << "backend " << static_cast<int>(backend);
+            EXPECT_EQ(sampleAt(asSource(uv), 1, 0, 0), testCase.interleavedSamples[0]);
+            EXPECT_EQ(sampleAt(asSource(uv), 1, 0, 1), testCase.interleavedSamples[1]);
+        }
+        for (auto& testCase : deinterleaveCases) {
+            Vector<uint8_t> uStorage;
+            Vector<uint8_t> vStorage;
+            Vector<uint8_t> uvStorage;
+            auto u = allocatePlane(uStorage, 2, 1, testCase.planar);
+            auto v = allocatePlane(vStorage, 2, 1, testCase.planar);
+            auto uv = allocatePlane(uvStorage, 2, 1, testCase.interleaved, 2);
+            for (size_t x = 0; x < 2; ++x) {
+                setSampleAt(uv, x, 0, testCase.interleavedSamples[0], 0);
+                setSampleAt(uv, x, 0, testCase.interleavedSamples[1], 1);
             }
+            ASSERT_TRUE(deinterleave(asSource(uv), u, v)) << "backend " << static_cast<int>(backend);
+            EXPECT_EQ(sampleAt(asSource(u), 1, 0), testCase.planarSamples[0]);
+            EXPECT_EQ(sampleAt(asSource(v), 1, 0), testCase.planarSamples[1]);
         }
     }
 }
@@ -480,6 +561,91 @@ TEST(PlanarImageConverter, FullRangeRoundTripIsExact)
         EXPECT_EQ(sampleAt(asSource(u), x, 0), x);
         EXPECT_EQ(sampleAt(asSource(v), x, 0), 255 - x);
     }
+}
+
+// 10-bit LSB samples convert to the same values as their MSB aligned equivalents, and samples above 1023 as 1023.
+TEST(PlanarImageConverter, FullToVideoRangeFromTenBitLSB)
+{
+    // Every 10-bit level, once each.
+    constexpr size_t width = 64;
+    constexpr size_t height = 16;
+    auto level = [](size_t x, size_t y) {
+        return static_cast<uint16_t>(y * width + x);
+    };
+
+    Vector<uint8_t> msbStorage;
+    auto msb = allocatePlane(msbStorage, width, height, tenBitMSB);
+    for (size_t y = 0; y < height; ++y) {
+        for (size_t x = 0; x < width; ++x)
+            setSampleAt(msb, x, y, level(x, y) << 6);
+    }
+
+    for (auto component : { Component::Luma, Component::Chroma }) {
+        Vector<uint8_t> fromMSBStorage;
+        auto fromMSB = allocatePlane(fromMSBStorage, width, height, tenBitMSB);
+        ASSERT_TRUE(copyPlane(asSource(msb), fromMSB, RangeConversion::FullToVideo, component));
+
+        // A padded stride, then rows that aren't 2-byte aligned.
+        for (auto [offset, padding] : { std::pair<size_t, size_t> { 0, 6 }, std::pair<size_t, size_t> { 1, 3 } }) {
+            Vector<uint8_t> lsbStorage;
+            Vector<uint8_t> fromLSBStorage;
+            auto lsb = allocatePlane(lsbStorage, width, height, tenBitLSB, 1, offset, padding);
+            auto fromLSB = allocatePlane(fromLSBStorage, width, height, tenBitMSB, 1, offset, padding);
+            for (size_t y = 0; y < height; ++y) {
+                for (size_t x = 0; x < width; ++x)
+                    setSampleAt(lsb, x, y, level(x, y));
+            }
+            ASSERT_TRUE(copyPlane(asSource(lsb), fromLSB, RangeConversion::FullToVideo, component));
+            for (size_t y = 0; y < height; ++y) {
+                for (size_t x = 0; x < width; ++x)
+                    EXPECT_EQ(sampleAt(asSource(fromLSB), x, y), sampleAt(asSource(fromMSB), x, y)) << "at " << x << "," << y;
+            }
+            EXPECT_EQ(countModifiedBytesOutsideRows(fromLSBStorage.span(), offset, asSource(fromLSB)), 0u);
+        }
+
+        Vector<uint8_t> strayStorage;
+        Vector<uint8_t> clampedStorage;
+        auto stray = allocatePlane(strayStorage, 3, 1, tenBitLSB);
+        auto clamped = allocatePlane(clampedStorage, 3, 1, tenBitMSB);
+        setSampleAt(stray, 0, 0, 1023);
+        setSampleAt(stray, 1, 0, 1024);
+        setSampleAt(stray, 2, 0, 0xFFFF);
+        ASSERT_TRUE(copyPlane(asSource(stray), clamped, RangeConversion::FullToVideo, component));
+        EXPECT_EQ(sampleAt(asSource(clamped), 0, 0), sampleAt(asSource(fromMSB), width - 1, height - 1));
+        EXPECT_EQ(sampleAt(asSource(clamped), 1, 0), sampleAt(asSource(clamped), 0, 0));
+        EXPECT_EQ(sampleAt(asSource(clamped), 2, 0), sampleAt(asSource(clamped), 0, 0));
+    }
+
+    if (!isBackendAvailable(Backend::LibYUV))
+        return;
+
+    Vector<uint8_t> chromaStorage;
+    auto chroma = allocatePlane(chromaStorage, width, height, tenBitMSB);
+    ASSERT_TRUE(copyPlane(asSource(msb), chroma, RangeConversion::FullToVideo, Component::Chroma));
+    auto expectedChroma = [&](uint16_t value) {
+        return sampleAt(asSource(chroma), value % width, value / width);
+    };
+
+    Vector<uint8_t> uStorage;
+    Vector<uint8_t> vStorage;
+    Vector<uint8_t> uvStorage;
+    auto u = allocatePlane(uStorage, width, height, tenBitLSB, 1, 1, 1);
+    auto v = allocatePlane(vStorage, width, height, tenBitLSB);
+    auto uv = allocatePlane(uvStorage, width, height, tenBitMSB, 2, 1, 3);
+    for (size_t y = 0; y < height; ++y) {
+        for (size_t x = 0; x < width; ++x) {
+            setSampleAt(u, x, y, level(x, y));
+            setSampleAt(v, x, y, 1023 - level(x, y));
+        }
+    }
+    ASSERT_TRUE(interleave(asSource(u), asSource(v), uv, RangeConversion::FullToVideo));
+    for (size_t y = 0; y < height; ++y) {
+        for (size_t x = 0; x < width; ++x) {
+            EXPECT_EQ(sampleAt(asSource(uv), x, y, 0), expectedChroma(level(x, y))) << "at " << x << "," << y;
+            EXPECT_EQ(sampleAt(asSource(uv), x, y, 1), expectedChroma(1023 - level(x, y))) << "at " << x << "," << y;
+        }
+    }
+    EXPECT_EQ(countModifiedBytesOutsideRows(uvStorage.span(), 1, asSource(uv)), 0u);
 }
 
 #endif // USE(ACCELERATE)

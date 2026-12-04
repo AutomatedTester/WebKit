@@ -554,8 +554,8 @@ void TextBoxPainter::paintBackgroundFill()
 {
     // Composition, highlights and other marked text cover the content, while the selection uses the line's selection extent.
     auto lineBox = makeIterator()->lineBox();
-    auto contentLogicalTop = lineBox.contentLogicalTopAdjustedForPrecedingLineBox();
-    auto contentLogicalBottom = lineBox.contentLogicalBottomAdjustedForFollowingLineBox();
+    auto contentLogicalTop = lineBox.contentAreaLogicalTopAdjustedForPrecedingLineBox();
+    auto contentLogicalBottom = lineBox.contentAreaLogicalBottomAdjustedForFollowingLineBox();
 
     if (m_containsComposition && !m_compositionWithCustomUnderlines) {
         Ref editor = protect(m_renderer->frame())->editor();
@@ -718,7 +718,7 @@ void TextBoxPainter::paintSynthesizedGlyph()
     // Drawn from the font metrics rather than from the character the counter style produced, matching the width TextUtil::width reserved for it.
     auto& fontMetrics = m_style->metricsOfPrimaryFont();
     auto ascent = fontMetrics.ascent();
-    auto bulletWidth = (ascent * 2 / 3 + 1) / 2;
+    auto bulletWidth = Layout::InlineTextBox::listBulletSize(ascent);
 
     auto& context = m_paintInfo.context();
     auto color = m_style->visitedDependentTextFillColorApplyingColorFilter();

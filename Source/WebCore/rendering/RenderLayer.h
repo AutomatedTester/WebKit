@@ -88,6 +88,7 @@ class HitTestingTransformState;
 class Region;
 namespace Paint {
 class ClipPathScope;
+class ReplicaPainter;
 }
 class RegionContext;
 class RenderFragmentedFlow;
@@ -181,7 +182,7 @@ class RenderLayer final : public UniquelyOwned<RenderLayer> {
 #endif
 public:
     friend class WTF::RefCountedWithInlineWeakPtr<RenderLayer>;
-    friend class RenderReplica;
+    friend class Paint::ReplicaPainter;
     friend class RenderLayerFilters;
     friend class RenderLayerBacking;
     friend class RenderLayerCompositor;
@@ -345,6 +346,7 @@ private:
     }
 
     NODELETE void setAncestorsHaveCompositingDirtyFlag(Compositing);
+    NODELETE void propagateCompositingDirtyFlagsToAncestors();
 
 public:
     bool hasDescendantNeedingCompositingRequirementsTraversal() const { return m_compositingDirtyBits.contains(Compositing::HasDescendantNeedingRequirementsTraversal); }
@@ -691,8 +693,8 @@ public:
     // Ancestor compositing layer, excluding this.
     RenderLayer* ancestorCompositingLayer() const { return enclosingCompositingLayer(ExcludeSelf); }
 
-    RenderLayer* enclosingPixelMovingFilterLayer(IncludeSelfOrNot = IncludeSelf) const;
-    RenderLayer* enclosingFilterRepaintLayer() const;
+    CheckedPtr<RenderLayer> enclosingPixelMovingFilterLayer(IncludeSelfOrNot = IncludeSelf) const;
+    CheckedPtr<RenderLayer> enclosingFilterRepaintLayer() const;
     enum class UseFilterOutsets : bool { Add, AlreadyIncluded };
     void setFilterBackendNeedsRepaintingInRect(const LayoutRect&, UseFilterOutsets = UseFilterOutsets::Add);
 

@@ -245,7 +245,7 @@ bool checkUsageDescriptionStringForSpeechRecognition()
 
 static RetainPtr<NSString> visibleDomain(const String& host)
 {
-    auto domain = WTF::URLHelpers::userVisibleURL(host.utf8().span());
+    auto domain = WTF::URLHelpers::userVisibleURL(makeUTF8CString(host).span());
     return startsWithLettersIgnoringASCIICase(domain, "www."_s) ? StringView(domain).substring(4).createNSString() : domain.createNSString();
 }
 
@@ -404,7 +404,7 @@ void alertForPermission(WebPageProxy& page, PermissionPromptRequest&& request, C
     auto completionBlock = makeBlockPtr(WTF::move(completionHandler));
 
 #if PLATFORM(MAC)
-    RetainPtr alert = adoptNS([NSAlert new]);
+    SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr alert = adoptNS([NSAlert new]);
     [alert setMessageText:alertTitle.get()];
     if (RetainPtr informativeText = promptInformativeText(request))
         [alert setInformativeText:informativeText.get()];
@@ -626,6 +626,8 @@ public:
 
     Vector<Device> cameras() const final { return devicesForTesting(CapturePreviewDeviceType::Camera); }
     Vector<Device> microphones() const final { return devicesForTesting(CapturePreviewDeviceType::Microphone); }
+    bool cameraMenuEnabled() const final { return [m_prompt selection].isMenuEnabled(CapturePreviewDeviceType::Camera); }
+    bool microphoneMenuEnabled() const final { return [m_prompt selection].isMenuEnabled(CapturePreviewDeviceType::Microphone); }
     String selectedCameraID() const final { return [m_prompt selection].selectedDeviceID(CapturePreviewDeviceType::Camera); }
     String selectedMicrophoneID() const final { return [m_prompt selection].selectedDeviceID(CapturePreviewDeviceType::Microphone); }
     unsigned audioLevelUpdateCount() const final { return [m_prompt audioLevelUpdateCount]; }

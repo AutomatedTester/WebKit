@@ -34,13 +34,12 @@
 #define SET_NESTED(group, parent, variable, value) SET_STYLE_PROPERTY(group->parent->variable, group.access().parent.access().variable, value)
 #define SET_DOUBLY_NESTED(group, grandparent, parent, variable, value) SET_STYLE_PROPERTY(group->grandparent->parent->variable, group.access().grandparent.access().parent.access().variable, value)
 #define SET_NESTED_STRUCT(group, parent, variable, value) SET_STYLE_PROPERTY(group->parent.variable, group.access().parent.variable, value)
-#define SET_STYLE_PROPERTY_PAIR(read, write, variable1, value1, variable2, value2) do { Ref readable { *read }; if (!compareEqual(readable->variable1, value1) || !compareEqual(readable->variable2, value2)) { auto& writable = write; writable.variable1 = value1; writable.variable2 = value2; } } while (0)
+#define SET_STYLE_PROPERTY_PAIR(read, write, variable1, value1, variable2, value2) do { Ref readable { *read }; if (!compareEqual(readable->variable1, value1) || !compareEqual(readable->variable2, value2)) { [&](auto& writable) { writable.variable1 = value1; writable.variable2 = value2; }(write); } } while (0)
 #define SET_PAIR(group, variable1, value1, variable2, value2) SET_STYLE_PROPERTY_PAIR(group, group.access(), variable1, value1, variable2, value2)
 #define SET_NESTED_PAIR(group, parent, variable1, value1, variable2, value2) SET_STYLE_PROPERTY_PAIR(group->parent, group.access().parent.access(), variable1, value1, variable2, value2)
 #define SET_DOUBLY_NESTED_PAIR(group, grandparent, parent, variable1, value1, variable2, value2) SET_STYLE_PROPERTY_PAIR(group->grandparent->parent, group.access().grandparent.access().parent.access(), variable1, value1, variable2, value2)
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 template<typename T, typename U> inline bool compareEqual(const T& a, const U& b)
 {
@@ -184,9 +183,14 @@ inline void ComputedStyleBase::setNativeAppearanceDisabled(bool value)
     SET_NESTED(m_nonInheritedData, rareData, nativeAppearanceDisabled, value);
 }
 
-inline void ComputedStyleBase::setIsForceHidden()
+inline void ComputedStyleBase::setIsForceHiddenByPositionVisibility()
 {
-    SET(m_inheritedRareData, isForceHidden, true);
+    SET(m_inheritedRareData, isForceHiddenByPositionVisibility, true);
+}
+
+inline void ComputedStyleBase::setIsHiddenByVisibilityAdjustment()
+{
+    SET(m_inheritedRareData, isHiddenByVisibilityAdjustment, true);
 }
 
 inline void ComputedStyleBase::setAutoRevealsWhenFound()
@@ -316,11 +320,6 @@ inline bool ComputedStyleBase::setUsedZoom(float zoomLevel)
     return true;
 }
 
-inline void ComputedStyleBase::setDeviceScaleFactor(float scaleFactor)
-{
-    SET(m_inheritedRareData, deviceScaleFactor, scaleFactor);
-}
-
 // MARK: - Aggregates
 
 inline Animations& ComputedStyleBase::ensureAnimations()
@@ -446,8 +445,7 @@ inline void ComputedStyleBase::setPageSize(PageSize&& pageSize)
     SET_NESTED(m_nonInheritedData, rareData, pageSize, WTF::move(pageSize));
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 #undef SET
 #undef SET_DOUBLY_NESTED

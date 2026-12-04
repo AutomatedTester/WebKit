@@ -41,7 +41,9 @@ enum class BleedAvoidance : uint8_t {
 enum class StretchingMode { Normal, Explicit };
 
 class BorderEdge;
-class BorderShape;
+namespace Paint {
+class BorderShapePainter;
+}
 class GraphicsContext;
 class Image;
 class ImageBuffer;
@@ -82,7 +84,6 @@ public:
 
     ASCIILiteral renderName() const override;
     bool canHaveChildren() const override { return isInlineBox(); }
-    void paint(PaintInfo&, const LayoutPoint&) override { ASSERT_NOT_REACHED(); }
 
     LayoutSize relativePositionOffset() const;
 
@@ -126,6 +127,7 @@ public:
     virtual LayoutSize contentBoxSize() const;
     virtual LayoutUnit availableLogicalHeight(AvailableLogicalHeightType) const;
     virtual std::optional<LayoutUnit> availableLogicalHeightForPercentageComputation() const;
+    bool hasDefiniteLogicalHeight() const;
     virtual bool hasDefiniteLogicalHeightForPercentageResolutionFromStyle() const;
     void absoluteQuads(Vector<FloatQuad>&, bool* wasFixed = nullptr) const override;
     LayoutSize offsetFromContainer(const RenderElement&, const LayoutPoint&, bool* offsetDependsOnPoint = nullptr) const override;
@@ -209,7 +211,7 @@ public:
     inline LayoutUnit marginLogicalHeight() const;
     inline LayoutUnit marginLogicalWidth() const;
 
-    BorderShape borderShapeForContentClipping(const LayoutRect& borderBoxRect, RectEdges<bool> closedEdges = { true }) const;
+    Paint::BorderShapePainter borderShapeForContentClipping(const LayoutRect& borderBoxRect, RectEdges<bool> closedEdges = { true }) const;
     bool borderObscuresBackgroundEdge(const FloatSize& contextScale) const;
     bool borderObscuresBackground() const;
 
@@ -229,7 +231,7 @@ public:
 
     void applyTransform(TransformationMatrix&, const Style::ComputedStyle&, const FloatRect& boundingBox, OptionSet<Style::TransformResolverOption>) const override;
 
-    void imageChanged(WrappedImagePtr, const IntRect* = nullptr) override;
+    void imageChanged(const Style::Image&, const IntRect* = nullptr) override;
 
     NODELETE bool fixedBackgroundPaintsInLocalCoordinates() const;
     DecodingMode decodingModeForImageDraw(const Image&, const PaintInfo&) const;

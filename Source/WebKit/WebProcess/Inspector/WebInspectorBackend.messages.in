@@ -67,6 +67,11 @@ messages -> WebInspectorBackend {
     # the page target doesn't reach (cross-origin subframes under Site Isolation) run it too.
     SetBootstrapScript(String source)
 
+    # Forward the typed emulation overrides from the UIProcess as a single struct so a process
+    # joining the inspected page under Site Isolation (cross-origin frame spawn or process swap)
+    # inherits the same emulation config.
+    SetEmulationOverrides(struct Inspector::EmulationOverrides overrides)
+
     # Returns, for each requested frame that is local to this process, its committed document's
     # loaderId and cached subresources as typed data, for the UIProcess ProxyingPageAgent to build
     # Page.getResourceTree cross-process under Site Isolation. The proxy walks the frame tree and
@@ -97,6 +102,11 @@ messages -> WebInspectorBackend {
     # without cross-origin checks. Reply is {content, mimeType, status}, or an unexpected error string
     # (same empty-string == connection-loss convention as GetResponseBody above).
     LoadResource(WebCore::FrameIdentifier frameID, String url) -> (std::expected<std::tuple<String, String, int>, String> result) Async
+
+    # Network.resolveWebSocket: wrap the WebSocket whose channel has this progress identifier with the injected
+    # script of the frame that owns it. Reply is the Runtime.RemoteObject as a JSON string, or an unexpected error
+    # string (same empty-string == connection-loss convention as GetResponseBody above).
+    ResolveWebSocket(uint64_t channelID, String objectGroup) -> (std::expected<String, String> result) Async
 
     # Page.searchInResource (requestId branch): search one XHR/Fetch body in this process's store.
     SearchInRequest(WebCore::ResourceLoaderIdentifier resourceID, String query, bool caseSensitive, bool isRegex) -> (Vector<Inspector::SearchMatch> matches, String errorString) Async

@@ -42,8 +42,7 @@
 #include <wtf/TZoneMalloc.h>
 #include <wtf/unicode/CharacterNames.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 struct SameSizeAsBorderValue {
     Color m_color;
@@ -418,7 +417,7 @@ const WTF::String& ComputedStyle::hyphenString() const
             static MainThreadNeverDestroyed<const WTF::String> hyphenMinusString(span(hyphenMinus));
             static MainThreadNeverDestroyed<const WTF::String> hyphenString(span(hyphen));
 
-            return protect(protect(fontCascade())->primaryFont())->glyphForCharacter(hyphen) ? hyphenString : hyphenMinusString;
+            return protect(fontCascade().primaryFont())->glyphForCharacter(hyphen) ? hyphenString : hyphenMinusString;
         },
         [](const String& string) -> const WTF::String& {
             return string.value;
@@ -713,5 +712,4 @@ const BorderValue& ComputedStyle::borderEnd(const WritingMode writingMode) const
     return writingMode.isInlineTopToBottom() ? borderBottom() : borderTop();
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

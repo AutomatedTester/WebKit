@@ -224,7 +224,7 @@ void ViewTimeline::cacheCurrentTime()
         if (!subjectRenderer)
             return { };
 
-        CheckedPtr sourceRenderer = sourceScrollerRenderer();
+        CheckedPtr sourceRenderer = downcast<RenderBox>(this->sourceRenderer());
         CheckedPtr sourceScrollableArea = scrollableAreaForSourceRenderer(sourceRenderer.get(), protect(subject->element->document()));
         if (!sourceScrollableArea)
             return { };
@@ -350,24 +350,30 @@ RefPtr<Element> ViewTimeline::bindingsSource() const
 
 RefPtr<Element> ViewTimeline::source() const
 {
-    if (CheckedPtr sourceRender = sourceScrollerRenderer())
+    if (CheckedPtr sourceRender = sourceRenderer())
         return sourceRender->element();
     return nullptr;
 }
 
-const RenderBox* ViewTimeline::sourceScrollerRenderer() const
+const RenderElement* ViewTimeline::sourceRenderer() const
+{
+    auto nearestScrollContainer = sourceFromNearestScrollContainer();
+    return nearestScrollContainer ? nearestScrollContainer->renderer.get() : nullptr;
+}
+
+auto ViewTimeline::sourceFromNearestScrollContainer() const -> std::optional<NearestScrollContainer>
 {
     auto subject = m_subject.styleable();
     if (!subject)
-        return nullptr;
+        return std::nullopt;
 
     CheckedPtr subjectRenderer = subject->renderer();
     if (!subjectRenderer)
-        return { };
+        return std::nullopt;
 
     // https://drafts.csswg.org/scroll-animations-1/#dom-scrolltimeline-source
     // Determine source renderer by looking for the nearest ancestor that establishes a scroll container
-    return subjectRenderer->enclosingScrollableContainer();
+    return nearestScrollContainer(*subjectRenderer);
 }
 
 CheckedPtr<const RenderElement> ViewTimeline::stickyContainer() const
@@ -378,7 +384,7 @@ CheckedPtr<const RenderElement> ViewTimeline::stickyContainer() const
 
     CheckedPtr renderer = subject->renderer();
 
-    CheckedPtr scrollerRenderer = sourceScrollerRenderer();
+    CheckedPtr scrollerRenderer = sourceRenderer();
     for (; renderer && renderer.get() != scrollerRenderer; renderer = renderer->parent()) {
         if (renderer->isStickilyPositioned())
             return renderer;

@@ -398,6 +398,7 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
     get assertionFailuresBreakpoint() { return this._assertionFailuresBreakpoint; }
     get allMicrotasksBreakpoint() { return this._allMicrotasksBreakpoint; }
     get breakpoints() { return this._breakpoints; }
+    get symbolicBreakpoints() { return this._symbolicBreakpoints; }
 
     createAssertionFailuresBreakpoint(options = {})
     {
@@ -1032,6 +1033,9 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
 
         WI.Script.resetUniqueDisplayNameNumbers(target);
 
+        for (let script of this._targetDebuggerDataMap.get(target)?.scripts || [])
+            script.releaseDisplayName();
+
         // Only clear state belonging to the target that was cleared. The Debugger domain's
         // targetTypes includes "frame", so a subframe appearing emits this for its own target.
         this._internalWebKitScripts.delete(target);
@@ -1336,7 +1340,8 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
 
         function didSetBreakpoint(target, error, breakpointIdentifier, locations) {
             if (error) {
-                WI.reportInternalError(error);
+                if (!target.isDestroyed)
+                    WI.reportInternalError(error);
                 return;
             }
 
@@ -1387,7 +1392,8 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
         function didRemoveBreakpoint(target, error)
         {
             if (error) {
-                WI.reportInternalError(error);
+                if (!target.isDestroyed)
+                    WI.reportInternalError(error);
                 return;
             }
 
@@ -1416,9 +1422,6 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
         console.assert(breakpoint instanceof WI.SymbolicBreakpoint, breakpoint);
         console.assert(!breakpoint.disabled, breakpoint);
         console.assert(WI.SymbolicBreakpoint.supported(target), target);
-
-        if (!this._restoringBreakpoints && !this.breakpointsDisabledTemporarily)
-            this.breakpointsEnabled = true;
 
         target.DebuggerAgent.addSymbolicBreakpoint.invoke({
             symbol: breakpoint.symbol,
@@ -1478,9 +1481,6 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
     _updateSpecialBreakpoint(breakpoint, specificTarget)
     {
         console.assert(breakpoint.special, breakpoint);
-
-        if (!breakpoint.disabled && !this._restoringBreakpoints && !this.breakpointsDisabledTemporarily)
-            this.breakpointsEnabled = true;
 
         let targets = specificTarget ? [specificTarget] : this.#allSupportedTargets();
 
@@ -1651,8 +1651,8 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
         if (breakpoint.disabled)
             return;
 
-        console.assert(breakpoint.editable);
-        if (!breakpoint.editable)
+        console.assert(breakpoint.supportsOptions);
+        if (!breakpoint.supportsOptions)
             return;
 
         // Remove the breakpoint with its old id.
@@ -1796,6 +1796,9 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
                     frame.extraScriptCollection.remove(script);
             }
         }
+
+        for (let script of this._targetDebuggerDataMap.get(target)?.scripts || [])
+            script.releaseDisplayName();
 
         this._targetDebuggerDataMap.delete(target);
 

@@ -31,8 +31,11 @@
 #include "DocumentWriter.h"
 
 #include "ContentSecurityPolicy.h"
+#include "CrossOriginEmbedderPolicy.h"
+#include "CrossOriginOpenerPolicy.h"
 #include "DOMImplementation.h"
 #include "DocumentInlines.h"
+#include "DocumentIsolationPolicy.h"
 #include "DocumentLoader.h"
 #include "DocumentPage.h"
 #include "DocumentView.h"
@@ -40,6 +43,7 @@
 #include "FrameLoaderStateMachine.h"
 #include "HistoryController.h"
 #include "HistoryItem.h"
+#include "IntegrityPolicy.h"
 #include "LocalDOMWindow.h"
 #include "LocalFrame.h"
 #include "LocalFrameInlines.h"
@@ -100,7 +104,7 @@ void DocumentWriter::replaceDocumentWithResultOfExecutingJavascriptURL(const Str
         }
 
         if (RefPtr parser = frame->document()->parser())
-            parser->appendBytes(*this, byteCast<uint8_t>(source.utf8().span()));
+            parser->appendBytes(*this, utf8Bytes(source));
     }
 
     end();
@@ -167,7 +171,7 @@ bool DocumentWriter::begin(const URL& urlReference, bool dispatch, Document* own
     if (document->isPluginDocument() && document->isSandboxed(SandboxFlag::Plugins))
         document = SinkDocument::create(frame, url);
 
-    // Keep the existing document alive through FrameLoader::clear(), as FrameLoader::didBeginDocument() still uses the previous window's document.
+    // Keep the existing document alive through FrameLoader::detachCurrentDocument(), as FrameLoader::didBeginDocument() still uses the previous window's document.
     RefPtr existingDocument = frame->document();
 
     if (ownerDocument) {
@@ -213,7 +217,7 @@ bool DocumentWriter::begin(const URL& urlReference, bool dispatch, Document* own
             currentHistoryItem->setPolicyContainer(document->policyContainer());
     }
 
-    if (existingDocument && existingDocument->contentSecurityPolicy() && document->contentSecurityPolicy())
+    if (!ownerDocument && frameLoader->stateMachine().isDisplayingInitialEmptyDocument() && existingDocument && existingDocument->contentSecurityPolicy() && document->contentSecurityPolicy())
         protect(document->contentSecurityPolicy())->setInsecureNavigationRequestsToUpgrade(existingDocument->contentSecurityPolicy()->takeNavigationRequestsToUpgrade());
 
     document->initContentSecurityPolicy();
@@ -261,10 +265,10 @@ bool DocumentWriter::begin(const URL& urlReference, bool dispatch, Document* own
             document->createDOMWindow();
     };
 
-    frameLoader->clear(document.ptr(), !shouldReuseDefaultView, !shouldReuseDefaultView, true, WTF::move(handleDOMWindowCreation));
+    frameLoader->detachCurrentDocument(document.ptr(), shouldReuseDefaultView ? ClearWindowProperties::No : ClearWindowProperties::Yes, shouldReuseDefaultView ? ClearScriptObjects::No : ClearScriptObjects::Yes, ClearFrameView::Yes, WTF::move(handleDOMWindowCreation));
     clear();
 
-    // frameLoader->clear() might fire unload event which could remove the view of the document.
+    // frameLoader->detachCurrentDocument() might fire unload event which could remove the view of the document.
     // Bail out if document has no view.
     if (!document->view())
         return false;
@@ -277,10 +281,47 @@ bool DocumentWriter::begin(const URL& urlReference, bool dispatch, Document* own
     if (m_decoder)
         document->setDecoder(m_decoder.copyRef());
 
-    // Documents that inherit their origin, such as about:blank, keep the identifier they inherited.
     if (RefPtr documentLoader = frameLoader->documentLoader()) {
+        // Documents that inherit their origin, such as about:blank, keep the identifier they inherited.
         if (auto agentClusterIdentifier = documentLoader->agentClusterAssignment().identifier; agentClusterIdentifier && !frameLoader->stateMachine().creatingInitialEmptyDocument())
             document->setAgentClusterIdentifier(agentClusterIdentifier);
+
+        if (document->url().protocolIsInHTTPFamilyOrBlob()) {
+            auto isSecureContext = document->isSecureContext() ? IsSecureContext::Yes : IsSecureContext::No;
+            document->setCrossOriginEmbedderPolicy(obtainCrossOriginEmbedderPolicy(documentLoader->response(), isSecureContext, credentiallessSupport(document->settingsValues()), document.ptr()));
+
+            if (auto ipAddressSpace = documentLoader->response().ipAddressSpace(); ipAddressSpace != IPAddressSpace::Unknown)
+                document->setIPAddressSpace(ipAddressSpace);
+
+            if (!frameLoader->stateMachine().creatingInitialEmptyDocument()) {
+                auto& agentClusterAssignment = documentLoader->agentClusterAssignment();
+                if (frame->settings().originAgentClusterEnabled())
+                    document->setIsOriginKeyed(agentClusterAssignment.isOriginKeyed);
+                // The UI process decides the value, since it determines the agent cluster. The rest is only for reporting.
+                DocumentIsolationPolicy documentIsolationPolicy;
+                if (frame->settings().documentIsolationPolicyEnabled() && frame->settings().siteIsolationEnabled())
+                    documentIsolationPolicy = obtainDocumentIsolationPolicy(documentLoader->response(), isSecureContext, credentiallessSupport(document->settingsValues()));
+                ASSERT(documentIsolationPolicy.value == agentClusterAssignment.documentIsolationPolicy);
+                documentIsolationPolicy.value = agentClusterAssignment.documentIsolationPolicy;
+                document->setDocumentIsolationPolicy(documentIsolationPolicy);
+            }
+        }
+
+        String referrerPolicy = documentLoader->response().httpHeaderField(HTTPHeaderName::ReferrerPolicy);
+        if (!referrerPolicy.isNull())
+            document->processReferrerPolicy(referrerPolicy, ReferrerPolicySource::HTTPHeader);
+
+        // https://html.spec.whatwg.org/multipage/browsing-the-web.html#initialise-the-document-object (Step 7)
+        if (frame->isMainFrame()) {
+            if (auto crossOriginOpenerPolicy = documentLoader->crossOriginOpenerPolicy())
+                document->setCrossOriginOpenerPolicy(WTF::move(*crossOriginOpenerPolicy));
+        }
+
+        if (auto integrityPolicy = documentLoader->integrityPolicy())
+            document->setIntegrityPolicy(WTF::move(integrityPolicy));
+
+        if (auto integrityPolicyReportOnly = documentLoader->integrityPolicyReportOnly())
+            document->setIntegrityPolicyReportOnly(WTF::move(integrityPolicyReportOnly));
     }
 
     frame->setDocument(document.copyRef());

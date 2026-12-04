@@ -27,8 +27,12 @@
 
 #include "StyleFreeformGradient.h"
 #include "StyleGeneratedImage.h"
+#include "StyleGeneratedImageCache.h"
 
 namespace WebCore {
+
+class FreeformGradient;
+
 namespace Style {
 
 class FreeformGradientImage final : public GeneratedImage {
@@ -57,11 +61,13 @@ private:
     ImageDrawResult drawAsPattern(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatRect& tile, const AffineTransform&, const FloatPoint& phase, const FloatSize& spacing, bool isForFirstLine) const final;
     bool knownToBeOpaque(const RenderElement&) const final;
     bool containsCurrentColor() const final;
-    void didAddClient(RenderElement&) final { }
-    void didRemoveClient(RenderElement&) final { }
+
+    using CachedGradient = GeneratedImageCacheEntry<WebCore::FreeformGradient>;
+    Ref<WebCore::FreeformGradient> gradientForSize(const RenderElement&, FloatSize, bool isForFirstLine, CachedGradient*&) const;
 
     Gradient m_gradient;
     bool m_containsCurrentColor { false };
+    mutable GeneratedImageCache<WebCore::FreeformGradient> m_gradients;
 };
 
 } // namespace Style

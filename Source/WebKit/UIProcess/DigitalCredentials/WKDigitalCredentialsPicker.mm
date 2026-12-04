@@ -209,6 +209,10 @@ using WebCore::DigitalCredentialPresentationProtocol;
 
     [self performRequest:requestData];
 
+    // performRequest: can reject the request right away, which also dismisses the picker.
+    if (!_completionHandler)
+        return;
+
     if ([self.delegate respondsToSelector:@selector(digitalCredentialsPickerDidPresent:)])
         [self.delegate digitalCredentialsPickerDidPresent:self];
 }
@@ -224,6 +228,12 @@ using WebCore::DigitalCredentialPresentationProtocol;
 
 - (void)performRequest:(const WebCore::DigitalCredentialsRequestData &)requestData
 {
+    if (!_presentmentController) {
+        RELEASE_LOG_ERROR(DigitalCredentials, "WKDigitalCredentialsPicker: WKIdentityDocumentPresentmentController is unavailable. libWebKitSwift is optional in the base system.");
+        [self completeWith:makeUnexpected(WebCore::ExceptionData { ExceptionCode::TypeError, "The Digital Credentials picker is not available."_s })];
+        return;
+    }
+
     RetainPtr request = WebKit::createPresentmentRequest(requestData);
     if (!request) {
         [self completeWith:makeUnexpected(WebCore::ExceptionData { ExceptionCode::TypeError, "No supported credential requests to present."_s })];
@@ -260,7 +270,7 @@ using WebCore::DigitalCredentialPresentationProtocol;
                 consoleMessage = makeString(consoleMessage, " ("_s, String(debugDescription.get()), ")"_s);
 
             auto targetFrameID = page->focusedFrame() ? page->focusedFrame()->frameID() : page->mainFrame()->frameID();
-            page->addConsoleMessage(targetFrameID, MessageSource::JS, MessageLevel::Error, makeString("Digital Credential request failed: "_s, consoleMessage));
+            page->addConsoleMessage(targetFrameID, MessageSource::Other, MessageLevel::Error, makeString("Digital Credential request failed: "_s, consoleMessage));
         }
     }
     [self completeWith:WTF::move(result)];

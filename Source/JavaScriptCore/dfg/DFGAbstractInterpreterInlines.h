@@ -136,6 +136,11 @@ TriState AbstractInterpreter<AbstractStateType>::booleanResult(Node* node, Abstr
         return TriState::False;
     }
 
+    // Null and undefined are both falsy. Folding here also keeps CFA from visiting a Branch's taken
+    // successor with an empty condition, since InPlaceAbstractState::merge removes both from it there.
+    if (isOtherSpeculation(value.m_type))
+        return TriState::False;
+
     // Next check if we can fold because we know that the source is an object or string and does not equal undefined.
     if (isCellSpeculation(value.m_type) && !value.m_structure.isTop()) {
         bool allTrue = true;
@@ -547,13 +552,11 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     }
 
     case VarargsLengthWithSpread: {
-        clobberWorld();
         setTypeForNode(node, SpecInt32Only);
         break;
     }
 
     case LoadVarargsWithSpread: {
-        clobberWorld();
         LoadVarargsData* data = node->loadVarargsData();
         m_state.operand(data->count).setNonCellType(SpecInt32Only);
         for (unsigned i = data->limit - 1; i--;)
@@ -1438,6 +1441,37 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             DFG_ASSERT(m_graph, node, node->child1().useKind() == UntypedUse, node->child1().useKind());
             clobberWorld();
             setNonCellTypeForNode(node, SpecBytecodeNumber);
+            break;
+        }
+        break;
+    }
+
+    case ArithSign: {
+        JSValue child = forNode(node->child1()).value();
+        switch (node->child1().useKind()) {
+        case Int32Use:
+            if (child && child.isInt32()) {
+                setConstant(node, jsNumber((child.asInt32() > 0) - (child.asInt32() < 0)));
+                break;
+            }
+            setNonCellTypeForNode(node, SpecInt32Only);
+            break;
+        case DoubleRepUse:
+            if (std::optional<double> number = child.toNumberFromPrimitive()) {
+                setConstant(node, jsDoubleNumber(Math::mathSign(*number)));
+                break;
+            }
+            setNonCellTypeForNode(node, typeOfDoubleSign(forNode(node->child1()).m_type));
+            break;
+        default:
+            DFG_ASSERT(m_graph, node, node->child1().useKind() == UntypedUse, node->child1().useKind());
+            if (std::optional<double> number = child.toNumberFromPrimitive()) {
+                didFoldClobberWorld();
+                setConstant(node, jsDoubleNumber(Math::mathSign(*number)));
+                break;
+            }
+            clobberWorld();
+            setNonCellTypeForNode(node, SpecBytecodeDouble);
             break;
         }
         break;
@@ -2391,7 +2425,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             }
         }
         
-        if (node->child1() == node->child2()) {
+        if (node->child1().node() == node->child2().node()) {
             auto& value = forNode(node->child1());
             if (node->isBinaryUseKind(Int32Use)
                 || node->isBinaryUseKind(Int52RepUse)
@@ -4385,10 +4419,8 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         JSValue value = m_graph.tryGetConstantClosureVar(forNode(node->child1()), node->scopeOffset());
         if (node->hasDoubleResult()) {
             if (value && value.isNumber()) {
-                if (!std::isnan(value.asNumber())) {
-                    setConstant(node, *m_graph.freeze(value));
-                    break;
-                }
+                setConstant(node, *m_graph.freeze(value));
+                break;
             }
             setTypeForNode(node, SpecBytecodeDouble);
             break;

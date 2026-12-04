@@ -96,6 +96,7 @@
 #import <WebCore/UTIRegistry.h>
 #import <WebCore/ValidationBubble.h>
 #import <wtf/BlockPtr.h>
+#import <wtf/cf/TypeCastsCF.h>
 #import <wtf/cocoa/Entitlements.h>
 #import <wtf/cocoa/SpanCocoa.h>
 
@@ -137,7 +138,7 @@ void PageClientImpl::setViewNeedsDisplay(const Region&)
 
 void PageClientImpl::requestScroll(const FloatPoint& scrollPosition, const IntPoint& scrollOrigin, ScrollIsAnimated animated, InterruptScrollAnimation interrupt)
 {
-    [webView() _scrollToContentScrollPosition:scrollPosition scrollOrigin:scrollOrigin animated:animated == ScrollIsAnimated::Yes interruptAnimation:interrupt == InterruptScrollAnimation::Yes];
+    [webView() _scrollToContentScrollPosition:scrollPosition scrollOrigin:scrollOrigin animated:animated == ScrollIsAnimated::Yes interruptAnimation:interrupt];
 }
 
 WebCore::FloatPoint PageClientImpl::viewScrollPosition()
@@ -1143,14 +1144,14 @@ void PageClientImpl::videosInElementFullscreenChanged()
 
 void PageClientImpl::refView()
 {
-    SUPPRESS_UNRETAINED_ARG [m_contentView retain];
-    SUPPRESS_UNRETAINED_ARG [m_webView retain];
+    safeCFRetain(bridgeCFCast(m_contentView.get()));
+    safeCFRetain(bridgeCFCast(m_webView.get()));
 }
 
 void PageClientImpl::derefView()
 {
-    SUPPRESS_UNRETAINED_ARG [m_contentView release];
-    SUPPRESS_UNRETAINED_ARG [m_webView release];
+    safeCFRelease(bridgeCFCast(m_contentView.get()));
+    safeCFRelease(bridgeCFCast(m_webView.get()));
 }
 
 void PageClientImpl::didRestoreScrollPosition()

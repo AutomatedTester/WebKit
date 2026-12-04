@@ -190,6 +190,9 @@ public:
     void storeProperty(GPRReg valueGPR, GPRReg objectGPR, GPRReg offsetGPR, GPRReg scratchGPR);
 
     JumpList loadMegamorphicProperty(VM&, GPRReg baseGPR, GPRReg uidGPR, UniquedStringImpl*, GPRReg resultGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR);
+    // lookupBaseGPR supplies the StructureID for the lookup and may be scratch1GPR. Own properties load from baseGPR.
+    JumpList loadMegamorphicProperty(VM&, GPRReg baseGPR, GPRReg lookupBaseGPR, GPRReg uidGPR, UniquedStringImpl*, GPRReg resultGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR);
+    JumpList loadMegamorphicPrivateProperty(VM&, GPRReg baseGPR, GPRReg uidGPR, UniquedStringImpl*, GPRReg resultGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR);
     JumpList loadMegamorphicGetterSetter(VM&, GPRReg baseGPR, GPRReg uidGPR, UniquedStringImpl*, GPRReg resultGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR);
     template<uint32_t primaryMask, ptrdiff_t primaryEntriesOffset, uint32_t secondaryMask, ptrdiff_t secondaryEntriesOffset>
     JumpList findMegamorphicCacheEntry(VM&, GPRReg baseGPR, GPRReg uidGPR, UniquedStringImpl*, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR);
@@ -1055,6 +1058,23 @@ public:
         unboxDouble(gpr, gpr, fpr);
     }
 
+    // Unboxing yields bits below NumberTag << 1 for every boxed double, NaNs included because a boxed
+    // NaN is never impure, and bits at or above it for every other JSValue.
+    Jump unboxDoubleOrBranchIfNotDouble(GPRReg gpr, GPRReg scratchGPR, FPRReg fpr)
+    {
+        constexpr uint64_t firstNonDoubleBits = static_cast<uint64_t>(JSValue::NumberTag) << 1;
+        static_assert(isImpureNaN(std::bit_cast<double>(firstNonDoubleBits)));
+        static_assert(!isImpureNaN(std::bit_cast<double>(firstNonDoubleBits - 1)));
+        add64(GPRInfo::numberTagRegister, gpr, scratchGPR);
+#if CPU(ARM64)
+        Jump notDouble = branch64LeftShift(AboveOrEqual, scratchGPR, GPRInfo::numberTagRegister, TrustedImm32(1));
+#else
+        Jump notDouble = branch64(AboveOrEqual, scratchGPR, TrustedImm64(static_cast<int64_t>(firstNonDoubleBits)));
+#endif
+        move64ToDouble(scratchGPR, fpr);
+        return notDouble;
+    }
+
     Jump isStrictInt52(GPRReg valueGPR, GPRReg scratchGPR)
     {
 #if CPU(ARM64)
@@ -1356,6 +1376,9 @@ public:
         return branchTest8(Zero, AbsoluteAddress(vm.heap.addressOfMutatorShouldBeFenced()));
     }
     
+    JumpList emitTypeofIsObject(GPRReg valueGPR, GPRReg resultGPR);
+    JumpList emitTypeofIsFunction(GPRReg valueGPR, GPRReg resultGPR);
+
     // Emits the branch structure for typeof. The code emitted by this doesn't fall through. The
     // functor is called at those points where we have pinpointed a type. One way to use this is to
     // have the functor emit the code to put the type string into an appropriate register and then

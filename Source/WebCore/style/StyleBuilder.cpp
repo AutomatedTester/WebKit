@@ -62,8 +62,7 @@
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Builder);
 
@@ -113,6 +112,13 @@ Builder::Builder(Style::ComputedStyle& style, BuilderContext&& context, const Ma
 }
 
 Builder::~Builder() = default;
+
+void Builder::applyQuirkOverride(Style::ComputedStyle& style, BuilderContext&& context, CSSPropertyID propertyID, CSSValue& value)
+{
+    Ref matchResult = MatchResult::create();
+    Builder builder { style, WTF::move(context), matchResult.get() };
+    builder.applyProperty(propertyID, value, SelectorChecker::MatchDefault, PropertyCascade::Origin::Quirk);
+}
 
 void Builder::applyAllProperties()
 {
@@ -915,5 +921,4 @@ auto Builder::makeRollbackCascadeKeyForRevertRule(const PropertyCascade& parentC
     return { &parentCascade, 0, 0, 0, true };
 }
 
-}
 }

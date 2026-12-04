@@ -51,6 +51,7 @@ class AffineTransform;
 class Filter;
 class FilterResults;
 class FloatRoundedRect;
+class FreeformGradient;
 class Gradient;
 class ImageBuffer;
 class MeshGradient;
@@ -79,7 +80,7 @@ public:
         No,
         Yes
     };
-    NODELETE WEBCORE_EXPORT GraphicsContext(IsDeferred = IsDeferred::No, const GraphicsContextState::ChangeFlags& = { }, InterpolationQuality = InterpolationQuality::Default);
+    WEBCORE_EXPORT GraphicsContext(IsDeferred = IsDeferred::No, const GraphicsContextState::ChangeFlags& = { }, InterpolationQuality = InterpolationQuality::Default);
     WEBCORE_EXPORT GraphicsContext(IsDeferred, const GraphicsContextState&);
     WEBCORE_EXPORT virtual ~GraphicsContext();
 
@@ -326,6 +327,7 @@ public:
     virtual void drawLinesForText(const FloatPoint& origin, float thickness, std::span<const FloatSegment> lineSegments, bool isPrinting, bool doubleLines, StrokeStyle) = 0;
     virtual void drawDotsForDocumentMarker(const FloatRect&, DocumentMarkerLineStyle) = 0;
 
+    WEBCORE_EXPORT virtual void drawFreeformGradient(FreeformGradient&, const FloatRect& destination);
     WEBCORE_EXPORT virtual void drawMeshGradient(MeshGradient&, const FloatRect& destination);
 
     // Transparency Layers

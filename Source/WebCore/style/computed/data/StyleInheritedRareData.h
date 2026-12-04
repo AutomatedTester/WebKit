@@ -78,8 +78,7 @@
 #include <WebCore/StyleColorScheme.h>
 #endif
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 class AppleColorFilterData;
 class CustomPropertyData;
@@ -102,10 +101,6 @@ public:
 #endif
 
     float usedZoom;
-    // This lives here so that we can access the device scale factor cheaply during
-    // layout in order to perform pixel snapping for StyleLineWidth evaluations.
-    // Otherwise, we get significant regressions on performance benchmarks.
-    float deviceScaleFactor;
     WebkitTextStrokeWidth textStrokeWidth;
 
     Color textStrokeColor;
@@ -224,7 +219,8 @@ public:
     PREFERRED_TYPE(bool) unsigned effectivelyTransparent : 1;
     PREFERRED_TYPE(bool) unsigned effectiveWrapInsideAvoid : 1; // This box or an ancestor has wrap-inside: avoid.
     PREFERRED_TYPE(bool) unsigned isInSubtreeWithBlendMode : 1;
-    PREFERRED_TYPE(bool) unsigned isForceHidden : 1;
+    PREFERRED_TYPE(bool) unsigned isForceHiddenByPositionVisibility : 1;
+    PREFERRED_TYPE(bool) unsigned isHiddenByVisibilityAdjustment : 1;
     PREFERRED_TYPE(ContentVisibility) unsigned usedContentVisibility : 2;
     PREFERRED_TYPE(bool) unsigned autoRevealsWhenFound : 1;
     PREFERRED_TYPE(bool) unsigned insideDefaultButton : 1;
@@ -245,5 +241,4 @@ private:
     InheritedRareData(const InheritedRareData&);
 };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

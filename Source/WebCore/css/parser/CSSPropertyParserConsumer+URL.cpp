@@ -37,12 +37,9 @@
 #include "CSSPropertyParserState.h"
 #include "CSSURLValue.h"
 #include "CSSValueKeywords.h"
-#include <wtf/HashSet.h>
-#include <wtf/text/StringHash.h>
 #include <wtf/text/StringView.h>
 
-namespace WebCore {
-namespace CSSPropertyParserHelpers {
+namespace WebCore::CSSPropertyParserHelpers {
 
 // MARK: <url>
 // https://drafts.csswg.org/css-values/#urls
@@ -84,7 +81,6 @@ std::optional<CSS::URL> consumeURLRaw(CSSParserTokenRange& range, CSS::PropertyP
             return { };
 
         CSS::URLLinkParameterList::Container linkParameters;
-        HashSet<String, ASCIICaseInsensitiveHash> unknownModifierNames;
 
         while (!args.atEnd()) {
             switch (args.peek().functionId()) {
@@ -151,20 +147,9 @@ std::optional<CSS::URL> consumeURLRaw(CSSParserTokenRange& range, CSS::PropertyP
                 linkParameters.append(WTF::move(*parameter));
                 break;
             }
-            default: {
-                // Unknown <url-modifier>s are ignored. See https://github.com/w3c/csswg-drafts/issues/1603#issuecomment-467221081.
-                // NOTE: The spec / resolution doesn't say whether an unknown <url-modifier> may be repeated but WPT expects a repeat to be invalid.
-                auto& modifier = args.peek();
-                if (modifier.type() != IdentToken && modifier.type() != FunctionToken)
-                    return { };
-                if (!unknownModifierNames.add(modifier.value().toString()).isNewEntry)
-                    return { };
-                if (modifier.type() == FunctionToken)
-                    consumeFunction(args);
-                else
-                    args.consumeIncludingWhitespace();
-                break;
-            }
+            default:
+                // Unknown <url-modifier>s are invalid. See https://github.com/w3c/csswg-drafts/issues/14056#issuecomment-5605312744.
+                return { };
             }
         }
 
@@ -189,5 +174,4 @@ RefPtr<CSSValue> consumeURL(CSSParserTokenRange& range, CSS::PropertyParserState
     return nullptr;
 }
 
-} // namespace CSSPropertyParserHelpers
-} // namespace WebCore
+} // namespace WebCore::CSSPropertyParserHelpers

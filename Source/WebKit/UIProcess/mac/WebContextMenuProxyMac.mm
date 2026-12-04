@@ -289,6 +289,8 @@ void WebContextMenuProxyMac::setupServicesMenu()
         isPDFAttachment = attachment->utiType() == String(UTTypePDF.identifier);
     NSArray *items = nil;
     RetainPtr<NSItemProvider> itemProvider;
+    // FIXME: Adopt -[NSItemProvider initWithObject:] or -registerDataRepresentationForTypeIdentifier:.
+ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     if (hasControlledImage) {
         if (attachment)
             itemProvider = adoptNS([[NSItemProvider alloc] initWithItem:attachment->associatedElementNSData().get() typeIdentifier:attachment->utiType().createNSString().get()]);
@@ -312,6 +314,7 @@ void WebContextMenuProxyMac::setupServicesMenu()
         LOG_ERROR("No service controlled item represented in the context");
         return;
     }
+ALLOW_DEPRECATED_DECLARATIONS_END
 
     RetainPtr<NSSharingServicePicker> picker = adoptNS([[NSSharingServicePicker alloc] initWithItems:items]);
     [picker setStyle:hasControlledImage || isPDFAttachment ? NSSharingServicePickerStyleRollover : NSSharingServicePickerStyleTextSelection];
@@ -325,7 +328,7 @@ void WebContextMenuProxyMac::setupServicesMenu()
     imageRect = [webView convertRect:imageRect toView:nil];
     imageRect = [retainPtr([webView window]) convertRectToScreen:imageRect];
     [[WKSharingServicePickerDelegate sharedSharingServicePickerDelegate] setSourceFrame:imageRect];
-    [[WKSharingServicePickerDelegate sharedSharingServicePickerDelegate] setAttachmentID:m_context.controlledImageAttachmentID()];
+    [[WKSharingServicePickerDelegate sharedSharingServicePickerDelegate] setAttachmentID:m_context.controlledImageAttachmentID().createNSString().get()];
 
     m_menu = adoptNS([[picker menu] copy]);
 
@@ -869,7 +872,7 @@ void WebContextMenuProxyMac::getContextMenuFromItems(const Vector<WebContextMenu
     auto insertMenuItem = makeBlockPtr([protectedThis = Ref { *this }, weakPage = WeakPtr { page() }, imageURL = WTF::move(imageURL), imageBitmap = WTF::move(imageBitmap), lookUpImageItem = WTF::move(lookUpImageItem), copySubjectItem = WTF::move(copySubjectItem), completionHandler = WTF::move(completionHandler), itemsRemaining = filteredItems.size(), menu = WTF::move(menu), sparseMenuItems](NSMenuItem *item, NSUInteger index) mutable {
         ASSERT(index < [sparseMenuItems count]);
         ASSERT(![sparseMenuItems pointerAtIndex:index]);
-        [sparseMenuItems replacePointerAtIndex:index withPointer:item];
+        [sparseMenuItems replacePointerAtIndex:index withPointer:(__bridge void *)item];
         if (--itemsRemaining)
             return;
 

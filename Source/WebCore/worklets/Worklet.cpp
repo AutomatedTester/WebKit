@@ -40,6 +40,7 @@
 #include "WorkletPendingTasks.h"
 #include <wtf/Borrow.h>
 #include <wtf/CrossThreadCopier.h>
+#include <wtf/MainThread.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
 
@@ -53,7 +54,16 @@ Worklet::Worklet(Document& document)
 {
 }
 
-Worklet::~Worklet() = default;
+Worklet::~Worklet()
+{
+    ASSERT(isMainThread());
+
+    // Sever each proxy's back-pointer from its worklet thread while we still hold the owning
+    // reference, so that a worklet thread can never observe a non-null back-pointer to a proxy
+    // whose refcount has already reached zero.
+    for (Ref proxy : m_proxies)
+        proxy->detachFromThread();
+}
 
 Document* Worklet::document()
 {
@@ -87,9 +97,9 @@ void Worklet::addModule(const String& moduleURLString, WorkletOptions&& options,
     m_pendingTasksSet.add(pendingTasks);
 
     for (Ref proxy : borrow(m_proxies).get()) {
-        proxy->postTaskForModeToWorkletGlobalScope([pendingTasks = pendingTasks.copyRef(), moduleURL = moduleURL.isolatedCopy(), credentials = options.credentials, pendingActivity = makePendingActivity(*this)](ScriptExecutionContext& context) mutable {
-            downcast<WorkletGlobalScope>(context).fetchAndInvokeScript(moduleURL, credentials, [pendingTasks = WTF::move(pendingTasks), pendingActivity = WTF::move(pendingActivity)](std::optional<Exception>&& exception) mutable {
-                callOnMainThread([pendingTasks = WTF::move(pendingTasks), exception = crossThreadCopy(WTF::move(exception)), pendingActivity = WTF::move(pendingActivity)]() mutable {
+        proxy->postTaskForModeToWorkletGlobalScope([pendingTasks = pendingTasks.copyRef(), moduleURL = moduleURL.isolatedCopy(), credentials = options.credentials](ScriptExecutionContext& context) mutable {
+            downcast<WorkletGlobalScope>(context).fetchAndInvokeScript(moduleURL, credentials, [pendingTasks = WTF::move(pendingTasks)](std::optional<Exception>&& exception) mutable {
+                callOnMainThread([pendingTasks = WTF::move(pendingTasks), exception = crossThreadCopy(WTF::move(exception))] mutable {
                     if (exception)
                         pendingTasks->abort(WTF::move(*exception));
                     else
@@ -100,9 +110,14 @@ void Worklet::addModule(const String& moduleURLString, WorkletOptions&& options,
     }
 }
 
+bool Worklet::virtualHasPendingActivity() const
+{
+    return !m_pendingTasksSet.isEmpty();
+}
+
 void Worklet::finishPendingTasks(WorkletPendingTasks& tasks)
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     ASSERT(m_pendingTasksSet.contains(tasks));
 
     m_pendingTasksSet.remove(tasks);

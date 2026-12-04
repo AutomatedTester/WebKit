@@ -217,19 +217,19 @@ XYZA<float, WhitePoint::D50> ColorConversion<XYZA<float, WhitePoint::D50>, Lab<f
 
     auto computeXAndZ = [](float t, float linear) {
         float tCubed = t * t * t;
-        if (tCubed > LABe)
+        if (tCubed > LabConstants::epsilon)
             return tCubed;
 
-        return linear * (116.0f / LABk);
+        return linear * (116.0f / LabConstants::kappa);
     };
 
     auto computeY = [](float t) {
-        if (t > (LABk * LABe)) {
+        if (t > (LabConstants::kappa * LabConstants::epsilon)) {
             float value = (t + 16.0) / 116.0;
             return value * value * value;
         }
 
-        return t / LABk;
+        return t / LabConstants::kappa;
     };
 
     float x = D50WhitePoint[0] * computeXAndZ(f0, lightness116 + a500);
@@ -248,7 +248,7 @@ Lab<float> ColorConversion<Lab<float>, XYZA<float, WhitePoint::D50>>::convert(co
     float adjustedZ = z / D50WhitePoint[2];
 
     auto fTransform = [](float value) {
-        return value > LABe ? std::cbrt(value) : (LABk * value + 16.0f) / 116.0f;
+        return value > LabConstants::epsilon ? std::cbrt(value) : (LabConstants::kappa * value + 16.0f) / 116.0f;
     };
 
     float f0 = fTransform(adjustedX);
@@ -287,13 +287,13 @@ XYZA<float, WhitePoint::D65> ColorConversion<XYZA<float, WhitePoint::D65>, OKLab
     auto components = ColorComponents<float, 3> { lightness, a, b };
 
     // 1. Transform from Lab-coordinates into non-linear LMS "approximate cone responses".
-    auto nonLinearLMS = OKLabToNonLinearLMS.transformedColorComponents(components);
+    auto nonLinearLMS = OKLabConstants::okLabToNonLinearLMS.transformedColorComponents(components);
 
     // 2. Apply linearity.
     auto linearLMS = nonLinearLMS.map([] (float v) { return v * v * v; });
 
     // 3. Convert to XYZ.
-    auto [x, y, z] = LinearLMSToXYZD65.transformedColorComponents(linearLMS);
+    auto [x, y, z] = OKLabConstants::linearLMSToXYZD65.transformedColorComponents(linearLMS);
 
     return { x, y, z, alpha };
 }
@@ -307,13 +307,13 @@ OKLab<float> ColorConversion<OKLab<float>, XYZA<float, WhitePoint::D65>>::conver
     auto [x, y, z, alpha] = color.resolved();
 
     // 1. Convert XYZ into LMS "approximate cone responses".
-    auto linearLMS = XYZD65ToLinearLMS.transformedColorComponents(ColorComponents<float, 3> { x, y, z });
+    auto linearLMS = OKLabConstants::xyzD65ToLinearLMS.transformedColorComponents(ColorComponents<float, 3> { x, y, z });
 
     // 2. Apply non-linearity.
     auto nonLinearLMS = linearLMS.map([] (float v) { return std::cbrt(v); });
 
     // 3. Transform into Lab-coordinates.
-    auto [lightness, a, b] = NonLinearLMSToOKLab.transformedColorComponents(nonLinearLMS);
+    auto [lightness, a, b] = OKLabConstants::nonLinearLMSToOKLab.transformedColorComponents(nonLinearLMS);
 
     return makeFromComponentsClampingExceptAlpha<OKLab<float>>(lightness, a, b, alpha);
 }
@@ -334,11 +334,8 @@ OKLab<float> ColorConversion<OKLab<float>, OKLCHA<float>>::convert(const OKLCHA<
 
 ColorComponents<float, 4> convertAndResolveColorComponents(ColorSpaceName inputColorSpace, ColorComponents<float, 4> inputColorComponents, ColorSpaceName outputColorSpace)
 {
-    return callWithColorType<float>(inputColorSpace, [&]<typename InputColorType>() {
-        auto inputColor = makeFromComponents<InputColorType>(inputColorComponents);
-        return callWithColorType<float>(outputColorSpace, [&]<typename OutputColorType>() {
-            return asColorComponents(convertColor<OutputColorType>(inputColor).resolved());
-        });
+    return callWithColorType<float>(outputColorSpace, [&]<typename OutputColorType> {
+        return asColorComponents(convertColorComponents<OutputColorType>(inputColorSpace, inputColorComponents).resolved());
     });
 }
 
@@ -347,21 +344,19 @@ ColorComponents<float, 4> convertAndResolveColorComponents(ColorSpaceName inputC
 #if ENABLE(DESTINATION_COLOR_SPACE_ARBITRARY_CONVERSION)
     return platformConvertColorComponents(inputColorSpace, inputColorComponents, outputColorSpace);
 #else
-    return callWithColorType(inputColorComponents, inputColorSpace, [outputColorSpace] (const auto& inputColor) {
-        if (outputColorSpace == ColorSpace::SRGB())
-            return asColorComponents(convertColor<SRGBA<float>>(inputColor).resolved());
-        if (outputColorSpace == ColorSpace::LinearSRGB())
-            return asColorComponents(convertColor<LinearSRGBA<float>>(inputColor).resolved());
+    if (outputColorSpace == ColorSpace::SRGB())
+        return asColorComponents(convertColorComponents<SRGBA<float>>(inputColorSpace, inputColorComponents).resolved());
+    if (outputColorSpace == ColorSpace::LinearSRGB())
+        return asColorComponents(convertColorComponents<LinearSRGBA<float>>(inputColorSpace, inputColorComponents).resolved());
 #if ENABLE(DESTINATION_COLOR_SPACE_DISPLAY_P3)
-        if (outputColorSpace == ColorSpace::DisplayP3())
-            return asColorComponents(convertColor<DisplayP3<float>>(inputColor).resolved());
-        if (outputColorSpace == ColorSpace::LinearDisplayP3())
-            return asColorComponents(convertColor<LinearDisplayP3<float>>(inputColor).resolved());
+    if (outputColorSpace == ColorSpace::DisplayP3())
+        return asColorComponents(convertColorComponents<DisplayP3<float>>(inputColorSpace, inputColorComponents).resolved());
+    if (outputColorSpace == ColorSpace::LinearDisplayP3())
+        return asColorComponents(convertColorComponents<LinearDisplayP3<float>>(inputColorSpace, inputColorComponents).resolved());
 #endif
 
-        ASSERT_NOT_REACHED();
-        return asColorComponents(convertColor<SRGBA<float>>(inputColor).resolved());
-    });
+    ASSERT_NOT_REACHED();
+    return asColorComponents(convertColorComponents<SRGBA<float>>(inputColorSpace, inputColorComponents).resolved());
 #endif
 }
 

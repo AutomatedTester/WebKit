@@ -40,8 +40,7 @@
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace DisplayList {
+namespace WebCore::DisplayList {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RecorderImpl);
 
@@ -53,7 +52,7 @@ RecorderImpl::RecorderImpl(const GraphicsContextState& state, const FloatRect& i
 
 RecorderImpl::~RecorderImpl()
 {
-    ASSERT(stateStack().size() == 1); // If this fires, it indicates mismatched save/restore.
+    ASSERT(!stackSize()); // If this fires, it indicates mismatched save/restore.
 }
 
 Ref<const DisplayList> RecorderImpl::takeDisplayList()
@@ -77,7 +76,7 @@ void RecorderImpl::save(GraphicsContextState::Purpose purpose)
 
 bool RecorderImpl::restore(GraphicsContextState::Purpose purpose)
 {
-    if (stateStack().size() <= 1) {
+    if (!stackSize()) {
         LOG_ERROR("ERROR bool RecorderImpl::restore() stack is empty");
         return false;
     }
@@ -214,7 +213,10 @@ void RecorderImpl::clipTransformedPath(const AffineTransform& pathTransform, con
 void RecorderImpl::drawFilteredImageBuffer(ImageBuffer* sourceImage, const FloatRect& sourceImageRect, Filter& filter, FilterResults&)
 {
     appendStateChangeItemIfNecessary();
-    m_items.append(DrawFilteredImageBuffer(sourceImage, sourceImageRect, filter));
+    std::optional<SourceImageBuffer> source;
+    if (sourceImage)
+        source = Ref { *sourceImage };
+    m_items.append(DrawFilteredImageBuffer(WTF::move(source), sourceImageRect, filter));
 }
 
 void RecorderImpl::drawGlyphs(const Font& font, std::span<const GlyphBufferGlyph> glyphs, std::span<const GlyphBufferAdvance> advances, const FloatPoint& localAnchor, FontSmoothingMode smoothingMode)
@@ -314,6 +316,12 @@ void RecorderImpl::drawDotsForDocumentMarker(const FloatRect& rect, DocumentMark
 {
     appendStateChangeItemIfNecessary();
     m_items.append(DrawDotsForDocumentMarker(rect, style));
+}
+
+void RecorderImpl::drawFreeformGradient(FreeformGradient& gradient, const FloatRect& destination)
+{
+    appendStateChangeItemIfNecessary();
+    m_items.append(DrawFreeformGradient(gradient, destination));
 }
 
 void RecorderImpl::drawMeshGradient(MeshGradient& gradient, const FloatRect& destination)
@@ -512,5 +520,10 @@ void RecorderImpl::drawPlaceholder(Function<void(GraphicsContext&)>&& function)
     m_items.append(DrawPlaceholder(WTF::move(function)));
 }
 
-} // namespace DisplayList
-} // namespace WebCore
+void RecorderImpl::drawPDFPage(Ref<SharedPDFDocument>&& document, unsigned pageIndex, const FloatRect& pageRect, std::optional<SourceNativeImage>&& fallbackImage)
+{
+    appendStateChangeItemIfNecessary();
+    m_items.append(DrawPDFPage(WTF::move(document), pageIndex, pageRect, WTF::move(fallbackImage)));
+}
+
+} // namespace WebCore::DisplayList

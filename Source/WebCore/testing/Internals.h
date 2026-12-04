@@ -336,6 +336,7 @@ public:
     void setUserAgentPart(Element&, const AtomString&);
 
     // DOMTimers throttling testing.
+    int timerNestingLevel();
     ExceptionOr<bool> isTimerThrottled(int timeoutId);
     ExceptionOr<bool> isTimerAligned(int timeoutId);
     String requestAnimationFrameThrottlingReasons() const;
@@ -548,6 +549,7 @@ public:
     bool hasCorrectionIndicatorMarker(int from, int length);
 #if ENABLE(WRITING_TOOLS)
     bool hasWritingToolsTextSuggestionMarker(int from, int length);
+    bool writingToolsAvailable() const;
 #endif
     bool hasTransparentContentMarker(int from, int length);
     bool hasDictationStreamingOpacityMarker(int from, int length);
@@ -687,6 +689,7 @@ public:
     // BaseAudioContext lifetime testing.
     NODELETE static uint64_t baseAudioContextIdentifier(const BaseAudioContext&);
     static bool isBaseAudioContextAlive(uint64_t contextID);
+    static bool hasAudioWorkletGlobalScope(const Document&);
 
     Vector<float> waveShaperProcessCurveWithData(Vector<float> source, Vector<float> curve);
 
@@ -732,6 +735,7 @@ public:
 
     ExceptionOr<void> setUseFixedLayout(bool);
     ExceptionOr<void> setFixedLayoutSize(int width, int height);
+    ExceptionOr<void> setVisualUpdatesAllowed(bool);
     ExceptionOr<void> setViewExposedRect(float left, float top, float width, float height);
     void setPrinting(int width, int height);
 
@@ -942,6 +946,7 @@ public:
     ExceptionOr<bool> isCanvasContextHDR(const HTMLCanvasElement&);
 
     ExceptionOr<void> setPageShouldSuppressHDR(bool);
+    bool pageIsTakingSnapshotsForApplicationSuspension();
 
     ExceptionOr<void> setIsPlayingToBluetoothOverride(std::optional<bool>);
 
@@ -1036,7 +1041,10 @@ public:
     unsigned inflightBeaconsCount() const;
 
     enum class PageOverlayType { View, Document };
-    ExceptionOr<Ref<MockPageOverlay>> installMockPageOverlay(PageOverlayType);
+    struct MockPageOverlayOptions {
+        bool associateWithLocalRoot { false };
+    };
+    ExceptionOr<Ref<MockPageOverlay>> installMockPageOverlay(PageOverlayType, const MockPageOverlayOptions&);
     ExceptionOr<String> pageOverlayLayerTreeAsText(unsigned short flags) const;
 
     void setPageMuted(StringView);
@@ -1629,6 +1637,7 @@ public:
     bool supportsPictureInPicture();
 
     String focusRingColor();
+    String autocorrectionReplacementMarkerColor(Node&);
 
     double switchAnimationVisuallyOnDuration() const;
 
@@ -1647,6 +1656,7 @@ public:
 #if ENABLE(APP_HIGHLIGHTS)
     Vector<String> appHighlightContextMenuItemTitles() const;
     unsigned numberOfAppHighlights();
+    bool appHighlightsVisible();
 #endif
 
     Vector<Ref<AbstractRange>> textExtractionHighlightRanges() const;
@@ -1777,16 +1787,17 @@ public:
     void getImageBufferResourceLimits(ImageBufferResourceLimitsPromise&&);
 
     void setResourceCachingDisabledByWebInspector(bool);
+    bool isNetworkInterceptionConfiguredForTesting(const String& url);
     ExceptionOr<void> lowerAllFrameMemoryMonitorLimits();
 
-#if ENABLE(DAMAGE_TRACKING)
+#if ENABLE(DAMAGE_TESTING)
     struct FrameDamage {
         unsigned sequenceId { 0 };
         RefPtr<DOMRectReadOnly> bounds;
         Vector<Ref<DOMRectReadOnly>> rects;
     };
     ExceptionOr<Vector<FrameDamage>> getFrameDamageHistory() const;
-#endif // ENABLE(DAMAGE_TRACKING)
+#endif
 
     ExceptionOr<Ref<ReadableStream>> readableStreamFromMessagePort(JSDOMGlobalObject&, MessagePort&);
     ExceptionOr<Ref<WritableStream>> writableStreamFromMessagePort(JSDOMGlobalObject&, MessagePort&);
@@ -1806,6 +1817,7 @@ public:
     unsigned numberOfHostedPromotedChildrenInSpatialPortal(Element&);
     NODELETE bool establishesSpatialPortal(Element&);
     NODELETE RefPtr<Element> spatialPortalAnchorForModel(HTMLModelElement&);
+    RefPtr<Element> spatialPortalAnchorForPromotedChild(Element&);
     NODELETE std::optional<Vector<double>> spatialPortalResolvedTransform(Element&);
     NODELETE String effectiveEnvironmentMap(Element&);
 #endif
@@ -1889,7 +1901,7 @@ private:
     RefPtr<ArtworkImageLoader> m_artworkLoader;
     std::unique_ptr<ArtworkImagePromise> m_artworkImagePromise;
 #endif
-    std::unique_ptr<InspectorStubFrontend> m_inspectorFrontend;
+    RefPtr<InspectorStubFrontend> m_inspectorFrontend;
     RefPtr<CacheStorageConnection> m_cacheStorageConnection;
 
     HashMap<unsigned, std::unique_ptr<WebCore::SleepDisabler>> m_sleepDisablers;

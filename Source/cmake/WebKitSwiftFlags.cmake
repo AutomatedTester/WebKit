@@ -149,8 +149,6 @@ set(WEBKIT_SWIFT_FATAL_DIAGNOSTIC_FLAGS
     "-Werror NoUsage"
     "-Werror NoUseUnstructuredThrowingTask"
     "-Werror UnnecessaryEffectMarker"
-    "-Werror UnusedImportAccess"
-    "-Werror VariableNeverMutated"
     ${WEBKIT_SWIFT_MEMORY_SAFETY_ERROR_FLAGS}
 )
 
@@ -196,6 +194,39 @@ webkit_add_swift_options(
     ${WEBKIT_SWIFT_DEBUG_INFO_FLAGS}
 )
 
+# Applies the flags that depend on the Swift compiler's version. CMake knows the version only after
+# enable_language(Swift), which CMakeLists.txt calls after including this file, so it calls this function right after.
+function(webkit_add_swift_compiler_version_options)
+    # The Apple ports always use the experimental features and memory safety flags, as Xcode does. Other ports use
+    # them from Swift 6.4: with them, Swift 6.3 can't import the MSVC C++ library's std::optional on Windows.
+    if (APPLE OR CMAKE_Swift_COMPILER_VERSION VERSION_GREATER_EQUAL 6.4)
+        webkit_add_swift_options(
+            ${WEBKIT_SWIFT_EXPERIMENTAL_FEATURE_FLAGS}
+            ${WEBKIT_SWIFT_MEMORY_SAFETY_FLAGS}
+        )
+
+        # Enable the experimental SuppressedAssociatedTypes feature only before Swift 6.4, as CommonBase.xcconfig
+        # does for the 26.x SDKs. Later Swift versions deprecate it in favor of SE-503, which
+        # SuppressedAssociatedTypesWithDefaults enables.
+        if (CMAKE_Swift_COMPILER_VERSION VERSION_LESS 6.4)
+            webkit_add_swift_options("-enable-experimental-feature SuppressedAssociatedTypes")
+        endif ()
+    endif ()
+
+    # Treat these warnings as errors only from Swift 6.4, as CommonBase.xcconfig does for SDKs that ship it. Swift 6.3
+    # lacks the `@diagnose` attribute that silences intended DeprecatedDeclaration and UnusedImportAccess warnings,
+    # needs `var` bindings in some places (rdar://170907318), and warns about declarations it can't import in headers
+    # WebKit can't change, such as the MSVC C++ library's <span>.
+    if (CMAKE_Swift_COMPILER_VERSION VERSION_GREATER_EQUAL 6.4)
+        webkit_add_swift_options(
+            "-Werror ClangDeclarationImport"
+            "-Werror DeprecatedDeclaration"
+            "-Werror UnusedImportAccess"
+            "-Werror VariableNeverMutated"
+        )
+    endif ()
+endfunction()
+
 webkit_add_swift_options(
     "-module-cache-path ${CMAKE_BINARY_DIR}/SwiftModuleCache"
     # Needed because WebKit's modules are marked [system].
@@ -204,6 +235,11 @@ webkit_add_swift_options(
 set_property(DIRECTORY "${CMAKE_BINARY_DIR}" APPEND PROPERTY
     ADDITIONAL_CLEAN_FILES "${CMAKE_BINARY_DIR}/SwiftModuleCache")
 
+# An object-library WTF has no libWTF to link, so keep importers of its Swift module from autolinking one.
+if (WTF_LIBRARY_TYPE STREQUAL "OBJECT")
+    webkit_add_swift_options("-Xfrontend -disable-autolink-library -Xfrontend WTF")
+endif ()
+
 # Ninja tricks compilers into turning off color support. See the matching clang
 # flags in WebKitCompilerFlags.cmake.
 if (CMAKE_GENERATOR STREQUAL "Ninja")
@@ -211,11 +247,6 @@ if (CMAKE_GENERATOR STREQUAL "Ninja")
 endif ()
 
 if (APPLE)
-    webkit_add_swift_options(
-        ${WEBKIT_SWIFT_EXPERIMENTAL_FEATURE_FLAGS}
-        ${WEBKIT_SWIFT_MEMORY_SAFETY_FLAGS}
-    )
-
     webkit_add_swift_options(
         -explicit-module-build
         # Reuse the previous build's dependency scan, revalidated against its
@@ -244,5 +275,8 @@ if (APPLE)
 else ()
     webkit_add_swift_options(
         "-Xcc -fmodules-validate-system-headers"
+        # No WebKit Swift code uses Regex: do not link _StringProcessing and
+        # _RegexParser into every process.
+        "-Xfrontend -disable-implicit-string-processing-module-import"
     )
 endif ()

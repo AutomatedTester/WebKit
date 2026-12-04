@@ -62,12 +62,14 @@
 #include "Scheduler.h"
 #include "Screen.h"
 #include "SecurityOrigin.h"
+#include "Settings.h"
 #include "Site.h"
 #include "StyleMedia.h"
 #include "Viewport.h"
 #include "VisualViewport.h"
 #include "WebCoreOpaqueRoot.h"
 #include "WebKitPoint.h"
+#include "WindowFocusAllowedIndicator.h"
 #include "WindowProxy.h"
 #include "dom/SandboxFlags.h"
 #include "page/RemoteFrame.h"
@@ -185,11 +187,10 @@ WindowProxy* DOMWindow::opener() const
     if (!frame)
         return nullptr;
 
-    RefPtr openerFrame = frame->opener();
-    if (!openerFrame)
+    if (!frame->opener())
         return nullptr;
 
-    return &openerFrame->windowProxy();
+    return &frame->opener()->windowProxy();
 }
 
 WindowProxy* DOMWindow::top() const
@@ -558,6 +559,22 @@ ExceptionOr<bool> DOMWindow::originAgentCluster() const
     if (!localThis)
         return Exception { ExceptionCode::SecurityError };
     return localThis->originAgentCluster();
+}
+
+bool DOMWindow::isWindowFocusAllowed(const LocalDOMWindow& incumbentWindow) const
+{
+    RefPtr frame = this->frame();
+    if (!frame)
+        return false;
+
+    RefPtr openerFrame = frame->opener();
+    if (openerFrame && openerFrame != frame && incumbentWindow.frame() == openerFrame) {
+        RefPtr page = openerFrame->page();
+        if (page && page->isVisibleAndActive())
+            return true;
+    }
+
+    return WindowFocusAllowedIndicator::windowFocusAllowed() || !frame->settings().windowFocusRestricted();
 }
 
 void DOMWindow::focus(LocalDOMWindow& incumbentWindow)
@@ -996,13 +1013,13 @@ bool DOMWindow::isCurrentlyDisplayedInFrame() const
     return frame && frame->window() == this;
 }
 
-void DOMWindow::printErrorMessage(const String& message) const
+void DOMWindow::printErrorMessage(const String& message, MessageSource source) const
 {
     if (message.isEmpty())
         return;
 
     if (CheckedPtr frameConsole = console())
-        frameConsole->addMessage(MessageSource::JS, MessageLevel::Error, message);
+        frameConsole->addMessage(source, MessageLevel::Error, message);
 }
 
 String DOMWindow::crossDomainAccessErrorMessage(const LocalDOMWindow& activeWindow, IncludeTargetOrigin includeTargetOrigin)
@@ -1093,7 +1110,7 @@ bool DOMWindow::isInsecureScriptAccess(const LocalDOMWindow& activeWindow, const
         }
     }
 
-    activeWindow.printErrorMessage(crossDomainAccessErrorMessage(activeWindow, IncludeTargetOrigin::Yes));
+    activeWindow.printErrorMessage(crossDomainAccessErrorMessage(activeWindow, IncludeTargetOrigin::Yes), MessageSource::Security);
     return true;
 }
 

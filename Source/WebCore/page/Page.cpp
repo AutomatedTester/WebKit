@@ -189,6 +189,7 @@
 #include "ScriptRunner.h"
 #include "ScriptedAnimationController.h"
 #include "ScrollLatchingController.h"
+#include "ScrollbarTheme.h"
 #include "ScrollingCoordinator.h"
 #include "ServiceWorkerGlobalScope.h"
 #include "ServiceWorkerThread.h"
@@ -363,7 +364,7 @@ static void networkStateChanged(bool isOnLine)
     }
 
     auto& eventName = isOnLine ? eventNames().onlineEvent : eventNames().offlineEvent;
-    for (auto& frame : frames) {
+    for (auto& frame : borrow(frames)) {
         if (RefPtr document = frame->document())
             document->dispatchWindowEvent(Event::create(eventName, Event::CanBubble::No, Event::IsCancelable::No));
     }
@@ -1507,7 +1508,7 @@ struct FindReplacementRange {
 static void replaceRanges(Page& page, const Vector<FindReplacementRange>& ranges, const String& replacementText)
 {
     HashMap<Ref<ContainerNode>, Vector<FindReplacementRange>> rangesByContainerNode;
-    for (auto& range : ranges) {
+    for (auto& range : borrow(ranges)) {
         auto& rangeList = rangesByContainerNode.ensure(range.root, [] {
             return Vector<FindReplacementRange> { };
         }).iterator->value;
@@ -1554,14 +1555,14 @@ static void replaceRanges(Page& page, const Vector<FindReplacementRange>& ranges
         return frameToTraversalIndexMap.get(*firstFrame) > frameToTraversalIndexMap.get(*secondFrame);
     });
 
-    for (auto& container : containerNodesInOrderOfReplacement) {
+    for (auto& container : borrow(containerNodesInOrderOfReplacement)) {
         RefPtr frame = container->document().frame();
         if (!frame)
             continue;
 
         // Iterate backwards through ranges when replacing text, such that earlier text replacements don't clobber replacement ranges later on.
-        auto& ranges = rangesByContainerNode.find(container)->value;
-        for (auto iterator = ranges.rbegin(); iterator != ranges.rend(); ++iterator) {
+        Borrow ranges = rangesByContainerNode.find(container)->value;
+        for (auto iterator = ranges->rbegin(); iterator != ranges->rend(); ++iterator) {
             auto range = resolveCharacterRange(makeRangeSelectingNodeContents(container), iterator->range);
             if (range.collapsed())
                 continue;
@@ -1941,6 +1942,15 @@ void Page::setDeviceScaleFactor(float scaleFactor)
     setNeedsRecalcStyleInAllFrames();
     for (auto& rootFrame : m_rootFrames)
         rootFrame->deviceOrPageScaleFactorChanged();
+
+    // Layout snaps to device pixels.
+    forEachDocument([](Document& document) {
+        if (CheckedPtr renderView = document.renderView()) {
+            renderView->setNeedsLayoutAndInvalidateContentLogicalWidths();
+            for (CheckedRef renderer : descendantsOfType<RenderElement>(*renderView))
+                renderer->setNeedsLayoutAndInvalidateContentLogicalWidths();
+        }
+    });
     BackForwardCache::singleton().markPagesForDeviceOrPageScaleChanged(*this);
 
     pageOverlayController().didChangeDeviceScaleFactor();
@@ -2065,6 +2075,15 @@ void Page::didCommitLoad()
     m_hasEverSetVisibilityAdjustment = false;
     m_userHasInteractedSinceLastPageLoad = false;
     m_userHasInteractedSinceLastPageLoadExcludingForcedUserGestures = false;
+
+    if (m_mediaUserInteractionOriginToCarryForward) {
+        RefPtr localMainFrame = this->localMainFrame();
+        RefPtr mainFrameDocument = localMainFrame ? localMainFrame->document() : nullptr;
+        if (!mainFrameDocument
+            || isReload(localMainFrame->loader().loadType())
+            || mainFrameDocument->securityOrigin().data() != *m_mediaUserInteractionOriginToCarryForward)
+            clearMediaUserInteractionToCarryForwardAcrossNavigation();
+    }
 
     m_mainFrameURLFragment = { };
 
@@ -2204,9 +2223,30 @@ void Page::lockAllOverlayScrollbarsToHidden(bool lockOverlayScrollbars)
         if (!scrollableAreas)
             continue;
 
-        for (CheckedRef area : *scrollableAreas)
-            area->lockOverlayScrollbarStateToHidden(lockOverlayScrollbars);
+        // Unlocking runs pending scroll bar style updates, which can add and remove scrollable areas.
+        for (auto& weakArea : copyToVectorOf<WeakPtr<ScrollableArea>>(*scrollableAreas)) {
+            if (CheckedPtr area = weakArea.get())
+                area->lockOverlayScrollbarStateToHidden(lockOverlayScrollbars);
+        }
     }
+}
+
+void Page::setScrollbarStyleOverride(std::optional<ScrollbarStyle> styleOverride)
+{
+    if (styleOverride == m_scrollbarStyleOverride)
+        return;
+
+    m_scrollbarStyleOverride = styleOverride;
+
+    forEachLocalFrame([](LocalFrame& frame) {
+        if (RefPtr frameView = frame.view())
+            frameView->scrollbarStyleDidChange();
+    });
+}
+
+ScrollbarStyle Page::scrollbarStyle() const
+{
+    return m_scrollbarStyleOverride.value_or(ScrollbarTheme::theme().scrollbarStyle());
 }
 
 PageGroup& Page::group()
@@ -3030,6 +3070,11 @@ void Page::timelineControllerMaximumAnimationFrameRateDidChange(AnimationTimelin
     chrome().client().renderingUpdateFramesPerSecondChanged();
 }
 
+bool Page::isWebExtensionPage() const
+{
+    return m_contentSecurityPolicyModeForExtension != ContentSecurityPolicyModeForExtension::None;
+}
+
 std::optional<FramesPerSecond> Page::preferredRenderingUpdateFramesPerSecond(OptionSet<PreferredRenderingUpdateOption> flags) const
 {
     // Unless the call site specifies an explicit set of options, this method will account for both
@@ -3156,7 +3201,7 @@ void Page::userStyleSheetLocationChanged()
         if (auto result = DataURLDecoder::decode(url)) {
             Ref decoder = TextResourceDecoder::create(TextResourceDecoder::ContentType::CSS, PAL::UTF8Encoding());
             decoder->setEncoding(result->charset, TextResourceDecoder::EncodingSource::HTTPHeader);
-            m_userStyleSheet = decoder->decodeAndFlush(result->data.span());
+            m_userStyleSheet = decoder->decodeAndFlush(borrow(result->data)->span());
         }
     }
 
@@ -3427,12 +3472,26 @@ void Page::storageBlockingStateChanged()
     });
 }
 
+static constexpr MediaProducerMediaStateFlags isPlayingMediaMask { MediaProducerMediaState::IsPlayingAudio, MediaProducerMediaState::IsPlayingVideo };
+
 void Page::updateIsPlayingMedia()
 {
     MediaProducerMediaStateFlags state;
+    MediaProducerMediaStateFlags carryForwardOriginState;
+    bool hasCarryForwardOrigin = !!m_mediaUserInteractionOriginToCarryForward;
     forEachDocument([&](auto& document) {
-        state.add(document.mediaState());
+        auto documentState = document.mediaState();
+        state.add(documentState);
+        if (hasCarryForwardOrigin && document.securityOrigin().data() == *m_mediaUserInteractionOriginToCarryForward)
+            carryForwardOriginState.add(documentState);
     });
+
+    if (hasCarryForwardOrigin) {
+        auto playingState = carryForwardOriginState & isPlayingMediaMask;
+        if (playingState != m_playingMediaStateOfCarryForwardOrigin)
+            restampMediaUserInteractionToCarryForwardAcrossNavigation();
+        m_playingMediaStateOfCarryForwardOrigin = playingState;
+    }
 
     if (state == m_mediaState)
         return;
@@ -3440,6 +3499,38 @@ void Page::updateIsPlayingMedia()
     m_mediaState = state;
 
     chrome().client().isPlayingMediaDidChange(state);
+}
+
+static constexpr Seconds mediaUserInteractionCarryForwardWindow = 10_s;
+
+void Page::noteMediaUserInteractionToCarryForwardAcrossNavigation(const SecurityOriginData& origin)
+{
+    RELEASE_LOG(Media, "%p - Page::noteMediaUserInteractionToCarryForwardAcrossNavigation: arming for %" PUBLIC_LOG_STRING, this, makeUTF8CString(origin.toString()));
+    m_mediaUserInteractionOriginToCarryForward = origin;
+    m_lastPlaybackTimeOfMediaUserInteractedWith = MonotonicTime::now();
+}
+
+void Page::clearMediaUserInteractionToCarryForwardAcrossNavigation()
+{
+    if (!m_mediaUserInteractionOriginToCarryForward)
+        return;
+    RELEASE_LOG(Media, "%p - Page::clearMediaUserInteractionToCarryForwardAcrossNavigation: revoking", this);
+    m_mediaUserInteractionOriginToCarryForward = std::nullopt;
+    m_playingMediaStateOfCarryForwardOrigin = { };
+}
+
+void Page::restampMediaUserInteractionToCarryForwardAcrossNavigation()
+{
+    if (!m_mediaUserInteractionOriginToCarryForward)
+        return;
+    m_lastPlaybackTimeOfMediaUserInteractedWith = MonotonicTime::now();
+}
+
+bool Page::canCarryMediaUserInteractionForwardAcrossNavigation(const SecurityOriginData& origin) const
+{
+    if (!m_mediaUserInteractionOriginToCarryForward || *m_mediaUserInteractionOriginToCarryForward != origin)
+        return false;
+    return MonotonicTime::now() - m_lastPlaybackTimeOfMediaUserInteractedWith < mediaUserInteractionCarryForwardWindow;
 }
 
 void Page::schedulePlaybackControlsManagerUpdate()
@@ -4761,7 +4852,7 @@ void Page::setFullscreenAutoHideDuration(Seconds duration)
     });
 }
 
-Document* Page::outermostFullscreenDocument() const
+RefPtr<Document> Page::outermostFullscreenDocument() const
 {
 #if ENABLE(FULLSCREEN_API)
     RefPtr localMainFrame = dynamicDowncast<LocalFrame>(m_mainFrame.get());
@@ -4782,7 +4873,7 @@ Document* Page::outermostFullscreenDocument() const
 
         currentDocument = fullscreenFrame->contentDocument();
     }
-    return outermostFullscreenDocument.unsafeGet();
+    return outermostFullscreenDocument;
 #else
     return nullptr;
 #endif
@@ -4893,7 +4984,7 @@ void Page::forEachDocumentFromMainFrame(const Frame& mainFrame, NOESCAPE const F
             documents.append(document.releaseNonNull());
     }
 
-    for (auto& document : documents)
+    for (auto& document : borrow(documents))
         functor(document);
 }
 
@@ -4953,7 +5044,7 @@ void Page::forEachRenderableDocument(NOESCAPE const Function<void(Document&)>& f
             continue;
         documents.append(document.releaseNonNull());
     }
-    for (auto& document : documents)
+    for (auto& document : borrow(documents))
         functor(document);
 }
 
@@ -4976,7 +5067,7 @@ void Page::forEachLocalFrame(NOESCAPE const Function<void(LocalFrame&)>& functor
             frames.append(localFrame.releaseNonNull());
     }
 
-    for (auto& frame : frames)
+    for (auto& frame : borrow(frames))
         functor(frame);
 }
 
@@ -4987,7 +5078,7 @@ void Page::forEachRootFrameView(NOESCAPE const Function<void(LocalFrameView&)>& 
         return rootFrame->view();
     });
 
-    for (auto& view : views)
+    for (auto& view : borrow(views))
         functor(view);
 }
 
@@ -5086,7 +5177,7 @@ static void dispatchPrintEvent(Frame& mainFrame, const AtomString& eventType, Di
         frames.append(localFrame.releaseNonNull());
     }
 
-    for (auto& frame : frames) {
+    for (auto& frame : borrow(frames)) {
         if (RefPtr window = frame->window()) {
             auto dispatchEvent = [window = WTF::move(window), eventType] {
                 window->dispatchEvent(Event::create(eventType, Event::CanBubble::No, Event::IsCancelable::No), protect(window->document()).get());
@@ -5476,7 +5567,7 @@ void Page::updateElementsWithTextRecognitionResults()
         elementsToUpdate.append({ WTF::move(protectedElement), result });
     }
 
-    for (auto& [element, result] : elementsToUpdate) {
+    for (auto& [element, result] : borrow(elementsToUpdate)) {
         protect(protect(element->document())->eventLoop())->queueTask(TaskSource::InternalAsyncTask, [result = TextRecognitionResult { result }, weakElement = WeakPtr { element }] {
             if (RefPtr element = weakElement.get())
                 ImageOverlay::updateWithTextRecognitionResult(*element, result, ImageOverlay::CacheTextRecognitionResults::No);
@@ -5532,7 +5623,7 @@ JSC::JSGlobalObject* Page::serviceWorkerGlobalObject(DOMWrapperWorld& world)
 
 void Page::setServiceWorkerGlobalScope(ServiceWorkerGlobalScope& serviceWorkerGlobalScope)
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     ASSERT(m_isServiceWorkerPage);
     m_serviceWorkerGlobalScope = serviceWorkerGlobalScope;
 }
@@ -5948,12 +6039,10 @@ void Page::setAccessibilityRootObject(AccessibilityRootAtspi* rootObject)
 #endif // USE(ATSPI)
 
 #if ENABLE(WEBXR)
-#if PLATFORM(IOS_FAMILY)
 bool Page::hasActiveImmersiveSession() const
 {
     return !!activeImmersiveXRSession();
 }
-#endif // PLATFORM(IOS_FAMILY)
 
 RefPtr<WebXRSession> Page::activeImmersiveXRSession() const
 {
@@ -5967,8 +6056,10 @@ RefPtr<WebXRSession> Page::activeImmersiveXRSession() const
         if (!navigator)
             continue;
 
-        if (RefPtr xrSystem = NavigatorWebXR::xrIfExists(*navigator))
-            return xrSystem->activeImmersiveSession();
+        if (RefPtr xrSystem = NavigatorWebXR::xrIfExists(*navigator)) {
+            if (RefPtr session = xrSystem->activeImmersiveSession())
+                return session;
+        }
     }
 
     return nullptr;

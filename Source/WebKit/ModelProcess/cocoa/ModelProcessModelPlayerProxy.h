@@ -185,6 +185,7 @@ public:
     void setAnchor(WebCore::NodeIdentifier, std::optional<WebCore::NodeIdentifier> anchorNode, const String& placement) final;
     void setPortalHostedLayers(Vector<WebCore::PortalHostedLayer>&&);
     void setPortalHostedLayerContents(WebCore::NodeIdentifier, MachSendRight&&);
+    void setPromotedChildAnchor(WebCore::NodeIdentifier rootNodeID, std::optional<WebCore::NodeIdentifier> anchorNode, const String& placement);
 #endif
     void setStageMode(WebCore::StageModeOperation) final;
     void beginStageModeTransform(const WebCore::TransformationMatrix&) final;
@@ -261,7 +262,8 @@ private:
     void setGroundingShadowsEnabled(bool);
 #endif
 #if ENABLE(SPATIAL_PORTAL)
-    simd_float4x4 contentTransformMatrix() const;
+    enum class TranslationUnits : bool { Rendering, Reporting };
+    simd_float4x4 contentTransformMatrix(TranslationUnits) const;
 #endif
     using EnvironmentMapKind = WebCore::EnvironmentMapKind;
 
@@ -278,7 +280,9 @@ private:
     void updateAnchorParenting();
     void updatePortalSceneLayerGeometry();
     void updateDisplayedPortalChildren();
+    void updatePortalChildAnchoring();
     void updatePortalSceneLayerHierarchy();
+    void updateAnchoredPortalChildTransforms();
 #endif
     void applyDefaultIBL();
     void removeIBL();
@@ -309,7 +313,7 @@ private:
     void setUpLoadedEntity(WebCore::NodeIdentifier, WKRKEntity *);
     simd_float3 reportingModelScale() const;
     void clearReportingModelIfNeeded(WebCore::NodeIdentifier);
-    TrackedModel& ensureTrackedModel(WebCore::NodeIdentifier);
+    TrackedModel& ensureTrackedModel(WebCore::NodeIdentifier) LIFETIME_BOUND;
     TrackedModel* trackedModel(WebCore::NodeIdentifier);
     const TrackedModel* trackedModel(WebCore::NodeIdentifier) const;
     TrackedModelMap::iterator findTrackedModelForLoader(const WebCore::REModelLoader&);
@@ -346,7 +350,7 @@ private:
 
     float m_pitch { 0 };
 
-    RESRT m_transformSRT; // SRT=Scaling/Rotation/Translation. This is stricter than a WebCore::TransformationMatrix.
+    RESRT m_transformSRT { RESRTIdentity() }; // SRT=Scaling/Rotation/Translation. This is stricter than a WebCore::TransformationMatrix.
     bool m_transformNeedsUpdateAfterNextLayout { false };
     bool m_entityTransformSetByScript { false };
 
@@ -373,6 +377,17 @@ private:
     Vector<PortalSceneLayer> m_portalSceneLayers;
     RetainPtr<CALayer> m_portalSceneLayerContainer;
 
+    struct AnchoredPortalChild {
+        std::optional<WebCore::NodeIdentifier> anchorNode;
+        String placement;
+        RetainPtr<CALayer> groupLayer;
+        RetainPtr<WKRKEntity> groupEntity;
+        RetainPtr<WKRKEntity> placementEntity;
+        simd_quatf correction { simd_quaternion(0.0f, simd_make_float3(1, 0, 0)) };
+        bool isAttached { false };
+    };
+    HashMap<WebCore::NodeIdentifier, AnchoredPortalChild> m_anchoredPortalChildren;
+    Vector<std::pair<WebCore::NodeIdentifier, WebCore::TransformationMatrix>> m_lastSentAnchoredPortalChildTransforms;
     Vector<WebCore::NodeIdentifier> m_displayedPortalChildren;
 #endif
 

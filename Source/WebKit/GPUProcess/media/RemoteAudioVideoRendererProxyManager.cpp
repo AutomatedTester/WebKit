@@ -246,10 +246,10 @@ RefPtr<WebCore::AudioVideoRenderer> RemoteAudioVideoRendererProxyManager::render
     return nullptr;
 }
 
-RemoteAudioVideoRendererProxyManager::RendererContext& RemoteAudioVideoRendererProxyManager::contextFor(RemoteAudioVideoRendererIdentifier identifier)
+RemoteAudioVideoRendererProxyManager::RendererContext& RemoteAudioVideoRendererProxyManager::contextFor(RemoteAudioVideoRendererIdentifier identifier) LIFETIME_BOUND
 {
     auto iterator = m_renderers.find(identifier);
-    ASSERT_WITH_SECURITY_IMPLICATION(iterator != m_renderers.end());
+    RELEASE_ASSERT(iterator != m_renderers.end());
     return iterator->value;
 }
 

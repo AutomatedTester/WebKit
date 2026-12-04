@@ -71,6 +71,10 @@ public:
 #elif USE(COORDINATED_GRAPHICS)
     virtual void setDisplayBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&) = 0;
     virtual void display(CoordinatedPlatformLayer&, std::optional<Damage>&&) = 0;
+    // Called on the main thread with the layer that gets buffers without waiting for display().
+    virtual void setTargetLayer(CoordinatedPlatformLayer&);
+    virtual void clearTargetLayer(CoordinatedPlatformLayer&);
+    virtual std::unique_ptr<CoordinatedPlatformLayerBuffer> takeDisplayBuffer();
 #if USE(SKIA)
     void setThreadSafeGrContext(const sk_sp<GrContextThreadSafeProxy>&);
     const sk_sp<GrContextThreadSafeProxy>& threadSafeGrContext() const;
@@ -98,6 +102,10 @@ public:
 
 #if PLATFORM(COCOA)
     virtual bool tryDisplaySurface(const MachSendRight&, ContentsFormat, bool, PlaceholderFrameIdentifier) { return false; }
+#elif USE(COORDINATED_GRAPHICS)
+    // Shows a buffer that the compositor can use as-is (zero-copy).
+    virtual bool tryDisplayBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&, PlaceholderFrameIdentifier) { return false; }
+    virtual bool needsFrame() { return false; }
 #endif
 
     // Set only when the layer is hosted in another process, and so can be targeted from one.

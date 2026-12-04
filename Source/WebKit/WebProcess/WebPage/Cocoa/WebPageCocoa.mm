@@ -1296,7 +1296,7 @@ std::pair<URL, DidFilterLinkDecoration> WebPage::applyLinkDecorationFilteringWit
             if (!removedParameters.isEmpty()) {
                 send(Messages::WebPageProxy::DidApplyLinkDecorationFiltering(url, sanitizedURL));
                 auto removedParametersString = makeStringByJoining(borrow(removedParameters).get(), ", "_s);
-                WEBPAGE_RELEASE_LOG(ResourceLoadStatistics, "applyLinkDecorationFilteringWithResult: Removed all query parameters after cross-site navigation: %s", removedParametersString.utf8());
+                WEBPAGE_RELEASE_LOG(ResourceLoadStatistics, "applyLinkDecorationFilteringWithResult: Removed all query parameters after cross-site navigation: %s", makeUTF8CString(removedParametersString));
             }
             return { sanitizedURL, removedParameters.isEmpty() ? DidFilterLinkDecoration::No : DidFilterLinkDecoration::Yes };
         }
@@ -1331,7 +1331,7 @@ std::pair<URL, DidFilterLinkDecoration> WebPage::applyLinkDecorationFilteringWit
         if (trigger == LinkDecorationFilteringTrigger::Navigation)
             send(Messages::WebPageProxy::DidApplyLinkDecorationFiltering(url, sanitizedURL));
         auto removedParametersString = makeStringByJoining(removedParameters, ", "_s);
-        WEBPAGE_RELEASE_LOG(ResourceLoadStatistics, "applyLinkDecorationFilteringWithResult: Blocked known tracking query parameters: %s", removedParametersString.utf8());
+        WEBPAGE_RELEASE_LOG(ResourceLoadStatistics, "applyLinkDecorationFilteringWithResult: Blocked known tracking query parameters: %s", makeUTF8CString(removedParametersString));
     }
 
     return { sanitizedURL, DidFilterLinkDecoration::Yes };
@@ -1819,7 +1819,7 @@ BoxSideSet WebPage::sidesRequiringFixedContainerEdges() const
     return sides;
 }
 
-void WebPage::getWebArchivesForFrames(const Vector<WebCore::FrameIdentifier>& frameIdentifiers, CompletionHandler<void(HashMap<WebCore::FrameIdentifier, Ref<WebCore::LegacyWebArchive>>&&)>&& completionHandler)
+void WebPage::getWebArchivesForFrames(const Vector<WebCore::FrameIdentifier>& frameIdentifiers, const Vector<WebCore::MarkupExclusionRule>& markupExclusionRules, const String& mainResourceFileName, CompletionHandler<void(HashMap<WebCore::FrameIdentifier, Ref<WebCore::LegacyWebArchive>>&&)>&& completionHandler)
 {
     if (!m_page)
         return completionHandler({ });
@@ -1840,7 +1840,9 @@ void WebPage::getWebArchivesForFrames(const Vector<WebCore::FrameIdentifier>& fr
 
         WebCore::LegacyWebArchive::ArchiveOptions options {
             LegacyWebArchive::ShouldSaveScriptsFromMemoryCache::Yes,
-            LegacyWebArchive::ShouldArchiveSubframes::No
+            LegacyWebArchive::ShouldArchiveSubframes::No,
+            markupExclusionRules,
+            mainResourceFileName
         };
         if (RefPtr archive = WebCore::LegacyWebArchive::create(*document, WTF::move(options)))
             result.add(localFrame->frameID(), archive.releaseNonNull());
@@ -3576,8 +3578,12 @@ Awaitable<std::optional<WebCore::RemoteUserInputEventData>> WebPage::potentialTa
 
 Awaitable<std::optional<WebCore::FrameIdentifier>> WebPage::commitPotentialTap(std::optional<WebCore::FrameIdentifier> frameID, OptionSet<WebEventModifier> modifiers, TransactionID lastLayerTreeTransactionId, WebCore::PointerID pointerId, CompletesDoubleClick completesDoubleClick)
 {
-    if (RefPtr remoteFrame = remoteFrameForTapTarget(this->localRootFrame(frameID).get(), protect(m_potentialTapNode).get(), m_potentialTapLocation))
+    if (RefPtr remoteFrame = remoteFrameForTapTarget(this->localRootFrame(frameID).get(), protect(m_potentialTapNode).get(), m_potentialTapLocation)) {
+        if (auto selectionChangedHandler = std::exchange(m_selectionChangedHandler, { }))
+            selectionChangedHandler();
+        clearPotentialTap();
         co_return remoteFrame->frameID();
+    }
 
 #if ENABLE(TWO_PHASE_CLICKS)
     auto invalidTargetForSingleClick = !m_potentialTapNode;
@@ -3664,12 +3670,25 @@ Awaitable<std::optional<WebCore::FrameIdentifier>> WebPage::commitPotentialTap(s
         handleSyntheticClick(frameID, *nodeRespondingToClick, adjustedPoint, modifiers, pointerId);
 #endif // ENABLE(TWO_PHASE_CLICKS)
 
-    m_potentialTapNode = nullptr;
-    m_potentialTapLocation = FloatPoint();
-    m_potentialTapSecurityOrigin = nullptr;
+    clearPotentialTap();
 
     co_return std::nullopt;
 }
+
+void WebPage::clearPotentialTap()
+{
+    m_potentialTapNode = nullptr;
+    m_potentialTapLocation = FloatPoint();
+    m_potentialTapSecurityOrigin = nullptr;
+}
+
+#if ENABLE(CONTENT_CHANGE_OBSERVER)
+static void notifyContentChangeObserversOfCancelledPotentialTap(Page& page)
+{
+    for (Ref rootFrame : copyToVectorOf<Ref<LocalFrame>>(page.rootFrames()))
+        ContentChangeObserver::didCancelPotentialTap(rootFrame);
+}
+#endif
 
 void WebPage::cancelPotentialTapInFrame(WebFrame& frame)
 {
@@ -3682,18 +3701,18 @@ void WebPage::cancelPotentialTapInFrame(WebFrame& frame)
             return;
     }
 
-    m_potentialTapNode = nullptr;
-    m_potentialTapLocation = FloatPoint();
-    m_potentialTapSecurityOrigin = nullptr;
+    clearPotentialTap();
 }
 
 void WebPage::cancelPotentialTap()
 {
 #if ENABLE(CONTENT_CHANGE_OBSERVER)
-    if (RefPtr localMainFrame = protect(*m_page)->localMainFrame())
-        ContentChangeObserver::didCancelPotentialTap(*localMainFrame);
+    notifyContentChangeObserversOfCancelledPotentialTap(protect(*m_page));
 #endif
-    cancelPotentialTapInFrame(m_mainFrame);
+
+    if (auto selectionChangedHandler = std::exchange(m_selectionChangedHandler, { }))
+        selectionChangedHandler();
+    clearPotentialTap();
 
 #if HAVE(APPKIT_GESTURES_SUPPORT)
     dispatchDeferredSyntheticClickIfNeeded();
@@ -3948,8 +3967,7 @@ void WebPage::commitPotentialTapFailed(LocalFrame* localRootFrame)
         selectionChangedHandler();
 
 #if ENABLE(CONTENT_CHANGE_OBSERVER)
-    if (RefPtr localMainFrame = protect(*m_page)->localMainFrame())
-        ContentChangeObserver::didCancelPotentialTap(*localMainFrame);
+    notifyContentChangeObserversOfCancelledPotentialTap(protect(*m_page));
 #endif
 #if PLATFORM(IOS_FAMILY)
     clearSelectionAfterTapIfNeeded();
@@ -4247,7 +4265,24 @@ std::optional<float> WebPage::scaleFromUIProcess(const VisibleContentRectUpdateI
         scaleFromUIProcess = currentScale;
     }
 
-    scaleFromUIProcess = std::min<float>(maximumPageScaleFactorForUIProcessScale(), std::max<float>(minimumPageScaleFactorForUIProcessScale(), scaleFromUIProcess));
+    double minimumScale = minimumPageScaleFactorForUIProcessScale();
+    double maximumScale = maximumPageScaleFactorForUIProcessScale();
+
+#if PLATFORM(MAC)
+    if (m_page->delegatesScaling()) {
+        // Every update from the UI process carries the scale it is currently showing, even when only scrolling.
+        // That scale may be outside the clamp range below, for example when a link preview shrinks the page to fit.
+        // Clamping an unchanged scale would undo it, so only clamp a scale that actually changes.
+        if (scaleFromUIProcess == currentScale)
+            return std::nullopt;
+
+        // The scale from the UI process includes the view scale, but the clamp range is in page scale.
+        minimumScale *= viewScaleFactor();
+        maximumScale *= viewScaleFactor();
+    }
+#endif
+
+    scaleFromUIProcess = std::min<float>(maximumScale, std::max<float>(minimumScale, scaleFromUIProcess));
     if (scalesAreEssentiallyEqual(currentScale, scaleFromUIProcess)) {
         // The epsilon filter is what we want mid-gesture, but not at the hand-off, where dropping the final
         // scale would leave the visual transform and the tile rasterization permanently disagreeing.
@@ -4262,7 +4297,7 @@ std::optional<float> WebPage::scaleFromUIProcess(const VisibleContentRectUpdateI
 
     // The UI process terminates us for an invalid scale, which the clamp above does not rule out.
     if (!isValidScaleFactor(scaleFromUIProcess)) [[unlikely]] {
-        WEBPAGE_RELEASE_LOG_ERROR(ViewState, "scaleFromUIProcess: ignoring out-of-range scale factor %f (clamp range [%f, %f])", scaleFromUIProcess, minimumPageScaleFactorForUIProcessScale(), maximumPageScaleFactorForUIProcessScale());
+        WEBPAGE_RELEASE_LOG_ERROR(ViewState, "scaleFromUIProcess: ignoring out-of-range scale factor %f (clamp range [%f, %f])", scaleFromUIProcess, minimumScale, maximumScale);
         return std::nullopt;
     }
 
@@ -4294,8 +4329,13 @@ void WebPage::updateVisibleContentRects(const VisibleContentRectUpdateInfo& visi
     LOG_WITH_STREAM(VisibleRects, stream << "\nWebPage " << m_identifier << " updateVisibleContentRects " << visibleContentRectUpdateInfo);
 
     // Skip any VisibleContentRectUpdate that have been queued before DidCommitLoad suppresses the updates in the UIProcess.
-    if (m_mainFrame->firstLayerTreeTransactionIDAfterDidCommitLoad() && visibleContentRectUpdateInfo.lastLayerTreeTransactionID().lessThanSameProcess(*m_mainFrame->firstLayerTreeTransactionIDAfterDidCommitLoad()) && !visibleContentRectUpdateInfo.isFirstUpdateForNewViewSize())
+    if (m_mainFrame->firstLayerTreeTransactionIDAfterDidCommitLoad() && visibleContentRectUpdateInfo.lastLayerTreeTransactionID().lessThanSameProcess(*m_mainFrame->firstLayerTreeTransactionIDAfterDidCommitLoad()) && !visibleContentRectUpdateInfo.isFirstUpdateForNewViewSize()) {
+#if PLATFORM(MAC)
+        if (m_page->delegatesScaling() && visibleContentRectUpdateInfo.inStableState())
+            protect(m_drawingArea)->triggerRenderingUpdate();
+#endif
         return;
+    }
 
     m_hasReceivedVisibleContentRectsAfterDidCommitLoad = true;
     m_isInStableState = visibleContentRectUpdateInfo.inStableState();
@@ -4305,6 +4345,13 @@ void WebPage::updateVisibleContentRects(const VisibleContentRectUpdateInfo& visi
     // Skip progressively redrawing tiles if pinch-zooming while the system is under memory pressure.
     if (scaleFromUIProcess && !m_isInStableState && MemoryPressureHandler::singleton().isUnderMemoryPressure())
         return;
+
+#if PLATFORM(MAC)
+    auto triggerRenderingUpdateIfStable = makeScopeExit([this, protectedThis = Ref { *this }] {
+        if (m_page->delegatesScaling() && m_isInStableState)
+            protect(m_drawingArea)->triggerRenderingUpdate();
+    });
+#endif
 
     if (m_isInStableState)
         m_hasStablePageScaleFactor = true;
@@ -4432,8 +4479,9 @@ void WebPage::updateVisibleContentRects(const VisibleContentRectUpdateInfo& visi
             send(Messages::WebPageProxy::DidSetPageScaleFactor(scaleFromUIProcess.value()));
         }
 
+        // scrollPosition would scroll the page to it, stopping a rubber band; applyScrollUpdate() below applies it instead.
         if (!hasSetPageScale && m_isInStableState && shouldSetCorePageScale)
-            setCorePageScaleFactor(scaleToUse, scrollPosition, true);
+            setCorePageScaleFactor(scaleToUse, frameView->scrollPosition(), true);
     }
 
     if (scrollPosition != frameView->scrollPosition())

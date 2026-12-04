@@ -39,6 +39,7 @@
 #include "InspectorMemoryAgent.h"
 #include "InstrumentingAgents.h"
 #include "JSExecState.h"
+#include "PerformanceMeasure.h"
 #include "TimelineRecordFactory.h"
 #include "WebConsoleAgent.h"
 #include "WebDebuggerAgent.h"
@@ -46,8 +47,12 @@
 #include <JavaScriptCore/Breakpoint.h>
 #include <JavaScriptCore/ConsoleMessage.h>
 #include <JavaScriptCore/Debugger.h>
+#include <JavaScriptCore/InjectedScript.h>
+#include <JavaScriptCore/InjectedScriptManager.h>
 #include <JavaScriptCore/InspectorScriptProfilerAgent.h>
+#include <JavaScriptCore/JSCInlines.h>
 #include <JavaScriptCore/ScriptArguments.h>
+#include <utility>
 #include <wtf/SetForScope.h>
 #include <wtf/Stopwatch.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -63,6 +68,7 @@ InspectorTimelineAgent::InspectorTimelineAgent(WebAgentContext& context)
     : InspectorAgentBase("Timeline"_s, context)
     , m_frontendDispatcher(makeUniqueRef<Inspector::TimelineFrontendDispatcher>(context.frontendRouter))
     , m_backendDispatcher(Inspector::TimelineBackendDispatcher::create(protect(context.backendDispatcher), this))
+    , m_injectedScriptManager(context.injectedScriptManager)
 {
 }
 
@@ -97,9 +103,11 @@ Inspector::Protocol::ErrorStringOr<void> InspectorTimelineAgent::disable()
     return { };
 }
 
-Inspector::Protocol::ErrorStringOr<void> InspectorTimelineAgent::start(std::optional<int>&& maxCallStackDepth)
+Inspector::Protocol::ErrorStringOr<void> InspectorTimelineAgent::start(std::optional<int>&& maxCallStackDepth, const String& objectGroup)
 {
     m_trackingFromFrontend = true;
+
+    m_userTimingObjectGroup = objectGroup;
 
     if (!tracking())
         internalStart(WTF::move(maxCallStackDepth));
@@ -109,9 +117,22 @@ Inspector::Protocol::ErrorStringOr<void> InspectorTimelineAgent::start(std::opti
 
 Inspector::Protocol::ErrorStringOr<void> InspectorTimelineAgent::stop()
 {
-    if (tracking())
-        internalStop();
+    ASSERT(tracking() || m_pendingConsoleProfileRecords.isEmpty());
 
+    if (tracking()) {
+        // End open console profiles with the capture, so that their `console.profileEnd()` does not stop a capture
+        // that is not running, and the next `console.profile()` starts a new one.
+        for (auto& record : m_pendingConsoleProfileRecords)
+            didCompleteRecordEntry(record);
+
+        internalStop();
+    }
+
+    // A programmatic capture can end here instead of in `stopProgrammaticCapture()`, either because its console
+    // profiles were ended above, or because a later `Timeline.start` kept `console.profileEnd()` from stopping it.
+    restoreBreakpointsAfterProgrammaticCapture();
+
+    m_pendingConsoleProfileRecords.clear();
     m_trackingFromFrontend = false;
 
     return { };
@@ -192,6 +213,7 @@ void InspectorTimelineAgent::internalStop()
         didCompleteCurrentRecord(m_recordStack.last().type);
 
     m_recordStack.clear();
+    m_userTimingObjectGroup = { };
 
     m_frontendDispatcher->recordingStopped(timestamp());
 }
@@ -343,7 +365,41 @@ void InspectorTimelineAgent::didPerformanceMark(const String& label, std::option
         if (!timestamp)
             return; // Stopwatch wasn't running at the time of timeInMonotonicTime.
     }
-    appendRecord(TimelineRecordFactory::createTimeStampData(label), TimelineRecordType::TimeStamp, true, timestamp);
+    appendRecord(TimelineRecordFactory::createTimeStampData(label), TimelineRecordType::PerformanceMark, true, timestamp);
+}
+
+void InspectorTimelineAgent::performanceMeasure(PerformanceMeasure& entry, MonotonicTime startTime, MonotonicTime endTime, JSC::JSGlobalObject& globalObject)
+{
+    if (endTime < startTime)
+        std::swap(startTime, endTime);
+
+    auto endTimestamp = timestampFromMonotonicTime(endTime);
+    if (!endTimestamp)
+        return;
+
+    double startTimestamp = timestampFromMonotonicTime(startTime).value_or(0.0);
+
+    auto data = TimelineRecordFactory::createTimeRangeData(entry.name(), startTimestamp, *endTimestamp);
+
+    auto detail = entry.detail(globalObject);
+    if (!detail.isUndefinedOrNull()) {
+        auto injectedScript = m_injectedScriptManager->injectedScriptFor(&globalObject);
+        ASSERT(!injectedScript.hasNoValue());
+        if (!injectedScript.hasNoValue()) {
+            // Backend-initiated captures have no frontend-owned object group.
+            if (m_userTimingObjectGroup.isEmpty() && detail.isObject()) {
+                if (auto preview = injectedScript.previewValue(detail)) {
+                    auto payload = JSON::Object::create();
+                    payload->setString("type"_s, "object"_s);
+                    payload->setValue("preview"_s, preview.releaseNonNull());
+                    data->setValue("detail"_s, WTF::move(payload));
+                }
+            } else if (auto wrappedDetail = injectedScript.wrapObject(detail, m_userTimingObjectGroup, true))
+                data->setValue("detail"_s, wrappedDetail.releaseNonNull());
+        }
+    }
+
+    appendRecord(WTF::move(data), TimelineRecordType::PerformanceMeasure, true, startTimestamp);
 }
 
 void InspectorTimelineAgent::startProgrammaticCapture()
@@ -351,7 +407,7 @@ void InspectorTimelineAgent::startProgrammaticCapture()
     ASSERT(!tracking());
 
     // Disable breakpoints during programmatic capture.
-    if (CheckedPtr webDebuggerAgent = Ref { m_instrumentingAgents.get() }->enabledWebDebuggerAgent()) {
+    if (CheckedPtr webDebuggerAgent = debuggerAgentForProgrammaticCapture()) {
         m_programmaticCaptureRestoreBreakpointActiveValue = webDebuggerAgent->breakpointsActive();
         if (m_programmaticCaptureRestoreBreakpointActiveValue)
             std::ignore = webDebuggerAgent->setBreakpointsActive(false);
@@ -372,11 +428,22 @@ void InspectorTimelineAgent::stopProgrammaticCapture()
     toggleTimelineInstrument(InstrumentState::Stop);
     toggleScriptProfilerInstrument(InstrumentState::Stop);
 
-    // Re-enable breakpoints if they were enabled.
-    if (m_programmaticCaptureRestoreBreakpointActiveValue) {
-        if (CheckedPtr webDebuggerAgent = Ref { m_instrumentingAgents.get() }->enabledWebDebuggerAgent())
-            std::ignore = webDebuggerAgent->setBreakpointsActive(true);
-    }
+    restoreBreakpointsAfterProgrammaticCapture();
+}
+
+void InspectorTimelineAgent::restoreBreakpointsAfterProgrammaticCapture()
+{
+    // Clearing the value keeps a later stop from turning on breakpoints that the user has turned off since.
+    if (!std::exchange(m_programmaticCaptureRestoreBreakpointActiveValue, false))
+        return;
+
+    if (CheckedPtr webDebuggerAgent = debuggerAgentForProgrammaticCapture())
+        std::ignore = webDebuggerAgent->setBreakpointsActive(true);
+}
+
+WebDebuggerAgent* InspectorTimelineAgent::debuggerAgentForProgrammaticCapture() const
+{
+    return protect(m_instrumentingAgents)->enabledWebDebuggerAgent();
 }
 
 void InspectorTimelineAgent::toggleInstruments(InstrumentState state)
@@ -570,6 +637,10 @@ NODELETE static Inspector::Protocol::Timeline::EventType toProtocol(TimelineReco
         return Inspector::Protocol::Timeline::EventType::Time;
     case TimelineRecordType::TimeEnd:
         return Inspector::Protocol::Timeline::EventType::TimeEnd;
+    case TimelineRecordType::PerformanceMark:
+        return Inspector::Protocol::Timeline::EventType::PerformanceMark;
+    case TimelineRecordType::PerformanceMeasure:
+        return Inspector::Protocol::Timeline::EventType::PerformanceMeasure;
 
     case TimelineRecordType::FunctionCall:
         return Inspector::Protocol::Timeline::EventType::FunctionCall;
@@ -628,6 +699,8 @@ bool InspectorTimelineAgent::shouldNestUnder(TimelineRecordType type, TimelineRe
         case TimelineRecordType::TimeStamp:
         case TimelineRecordType::Time:
         case TimelineRecordType::TimeEnd:
+        case TimelineRecordType::PerformanceMark:
+        case TimelineRecordType::PerformanceMeasure:
         case TimelineRecordType::ProbeSample:
         case TimelineRecordType::ConsoleProfile:
         case TimelineRecordType::RequestAnimationFrame:
@@ -662,6 +735,8 @@ bool InspectorTimelineAgent::shouldNestUnder(TimelineRecordType type, TimelineRe
     case TimelineRecordType::TimeStamp:
     case TimelineRecordType::Time:
     case TimelineRecordType::TimeEnd:
+    case TimelineRecordType::PerformanceMark:
+    case TimelineRecordType::PerformanceMeasure:
     case TimelineRecordType::ConsoleProfile:
     case TimelineRecordType::Screenshot:
         return false;

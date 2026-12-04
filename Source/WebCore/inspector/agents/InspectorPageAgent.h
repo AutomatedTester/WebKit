@@ -90,9 +90,7 @@ public:
     Inspector::Protocol::ErrorStringOr<void> setBootstrapScript(const String& source);
     void searchInResource(const Inspector::Protocol::Network::FrameId&, const String& url, const String& query, std::optional<bool>&& caseSensitive, std::optional<bool>&& isRegex, const Inspector::Protocol::Network::RequestId&, Ref<SearchInResourceCallback>&&);
     void searchInResources(const String&, std::optional<bool>&& caseSensitive, std::optional<bool>&& isRegex, Ref<SearchInResourcesCallback>&&);
-#if !PLATFORM(IOS_FAMILY)
     Inspector::Protocol::ErrorStringOr<void> setShowRulers(bool);
-#endif
     Inspector::Protocol::ErrorStringOr<void> setShowPaintRects(bool);
     Inspector::Protocol::ErrorStringOr<void> setEmulatedMedia(const String&);
     void snapshotNode(Inspector::Protocol::DOM::NodeId, const String& targetId, Ref<SnapshotNodeCallback>&&);
@@ -123,6 +121,8 @@ public:
     void didScroll();
     void didRecalculateStyle();
 
+    const String& bootstrapScript() const LIFETIME_BOUND { return m_bootstrapScript; }
+
     Frame* frameForId(const Inspector::Protocol::Network::FrameId&);
     WEBCORE_EXPORT String frameId(Frame*);
     String loaderId(DocumentLoader*);
@@ -135,6 +135,10 @@ public:
 
 private:
     double timestamp();
+
+    enum class DisableReason : bool { Command, FrontendTeardown };
+    void disableInternal(DisableReason);
+    void setEmulatedMediaInternal(const String&, InspectorBackendClient::EmulatedMediaRelay);
 
     NODELETE InspectorOverlay& overlay() const;
 

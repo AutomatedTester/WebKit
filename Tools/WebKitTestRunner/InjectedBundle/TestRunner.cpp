@@ -220,7 +220,7 @@ void TestRunner::waitUntilDone()
         [[maybe_unused]] WTF::String testURL = "(unknown test)"_s;
         if (WKURLRef url = m_testURL.get())
             testURL = toWTFString(adoptWK(WKURLCopyString(url)));
-        LOG_ERROR("(%s) testRunner.waitUntilDone() called after test has terminated. Possibly an async handler was not awaited.", testURL.utf8());
+        LOG_ERROR("(%s) testRunner.waitUntilDone() called after test has terminated. Possibly an async handler was not awaited.", makeUTF8CString(testURL));
         return;
     }
 
@@ -1613,11 +1613,6 @@ void TestRunner::generateTestReport(JSContextRef context, JSStringRef message, J
 void TestRunner::dumpBackForwardList()
 {
     postSynchronousPageMessage("DumpBackForwardList");
-}
-
-bool TestRunner::shouldDumpBackForwardListsForAllWindows() const
-{
-    return postSynchronousPageMessageReturningBoolean("ShouldDumpBackForwardListsForAllWindows");
 }
 
 void TestRunner::dumpChildFrameScrollPositions()

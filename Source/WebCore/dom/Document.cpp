@@ -607,7 +607,7 @@ static bool canAccessAncestor(const SecurityOrigin& activeSecurityOrigin, Frame*
 static void printNavigationErrorMessage(Document& document, Frame& frame, const URL& activeURL, ASCIILiteral reason)
 {
     auto documentURL = frame.urlForConsoleLog();
-    protect(document.window())->printErrorMessage(makeString("Unsafe JavaScript attempt to initiate navigation for frame with URL '"_s, documentURL.string(), "' from frame with URL '"_s, activeURL.string(), "'. "_s, reason, '\n'));
+    protect(document.window())->printErrorMessage(makeString("Unsafe JavaScript attempt to initiate navigation for frame with URL '"_s, documentURL.string(), "' from frame with URL '"_s, activeURL.string(), "'. "_s, reason, '\n'), MessageSource::Security);
 }
 
 uint64_t Document::s_globalTreeVersion = 0;
@@ -785,6 +785,8 @@ Document::Document(LocalFrame* frame, Document* contextDocument, RefPtr<Security
 
     if (!settings.mutationEventsEnabled())
         m_shouldNotFireMutationEvents = true;
+
+    updateDeviceScaleFactor();
 }
 
 void Document::populateDocumentSyncDataForNewlyConstructedDocument(DocumentSyncDataType dataType)
@@ -1286,7 +1288,7 @@ Editor& Document::ensureEditor()
 DeferredFetchRegistry& Document::ensureDeferredFetchRegistry()
 {
     if (!m_deferredFetchRegistry)
-        m_deferredFetchRegistry = DeferredFetchRegistry::create(*this);
+        lazyInitialize(m_deferredFetchRegistry, DeferredFetchRegistry::create(*this));
     return *m_deferredFetchRegistry;
 }
 
@@ -1808,7 +1810,7 @@ ExceptionOr<Ref<Node>> Document::importNode(Node& nodeToImport, Variant<bool, Im
     case NodeType::ProcessingInstruction:
     case NodeType::Comment:
     case NodeType::DocumentType:
-        return nodeToImport.cloneNodeInternal(*this, subtree ? Node::CloningOperation::Everything : Node::CloningOperation::SelfOnly, registry.get());
+        return nodeToImport.cloneNodeInternal(*this, subtree ? Node::CloningOperation::Everything : Node::CloningOperation::SelfWithShadowTree, registry.get());
 
     case NodeType::Attribute: {
         auto& attribute = uncheckedDowncast<Attr>(nodeToImport);
@@ -1995,7 +1997,7 @@ void Document::setReadyState(ReadyState readyState)
                 eventTiming->domLoading = now;
             // We do this here instead of in the Document constructor because monotonicTimestamp() is 0 when the Document constructor is running.
             if (!url().isEmpty())
-                WTFBeginSignpostWithTimeDelta(this, NavigationAndPaintTiming, -Seconds(monotonicTimestamp()), "Loading %" PRIVATE_LOG_STRING " | isMainFrame: %d", url().string().utf8(), frame() && frame()->isMainFrame());
+                WTFBeginSignpostWithTimeDelta(this, NavigationAndPaintTiming, -Seconds(monotonicTimestamp()), "Loading %" PRIVATE_LOG_STRING " | isMainFrame: %d", makeUTF8CString(url().string()), frame() && frame()->isMainFrame());
             WTFEmitSignpost(this, NavigationAndPaintTiming, "domLoading");
         }
         break;
@@ -2748,12 +2750,16 @@ void Document::updateRenderTree(std::unique_ptr<Style::Update> styleUpdate)
             RenderTreeUpdater updater(*this, callbackDisabler);
             updater.commit(WTF::move(styleUpdate));
         }
+        if (m_contentVisibilityDocumentState)
+            m_contentVisibilityDocumentState->finishRenderTreeUpdate();
     }
 }
 
 void Document::resolveStyle(ResolveStyleType type)
 {
     ScriptDisallowedScope::InMainThread scriptDisallowedScope;
+
+    ASSERT(m_deviceScaleFactor == (page() ? page()->deviceScaleFactor() : 1));
 
     ASSERT_WITH_SECURITY_IMPLICATION(!view() || !view()->isPainting());
 
@@ -3058,7 +3064,7 @@ auto Document::updateLayout(OptionSet<LayoutOptions> layoutOptions, const Elemen
     UpdateLayoutResult result = UpdateLayoutResult::NoChange;
 
     {
-        RenderView::RepaintRegionAccumulator repaintRegionAccumulator(renderView());
+        RenderView::RepaintRegionAccumulator repaintRegionAccumulator(protect(renderView()));
         ScriptDisallowedScope::InMainThread scriptDisallowedScope;
 
         if (!layoutOptions.contains(LayoutOptions::DoNotLayoutAncestorDocuments)) {
@@ -3210,7 +3216,7 @@ bool Document::updateLayoutIfDimensionsOutOfDate(Element& element, OptionSet<Dim
         return true;
     }
 
-    RenderView::RepaintRegionAccumulator repaintRegionAccumulator(renderView());
+    RenderView::RepaintRegionAccumulator repaintRegionAccumulator(protect(renderView()));
 
     // Mimic the structure of updateLayout(), but at each step, see if we have been forced into doing a full layout.
     if (RefPtr owner = ownerElement()) {
@@ -3354,11 +3360,28 @@ bool Document::isPageBoxVisible(int pageIndex)
     return pageStyle->visibility() != Visibility::Hidden; // display property doesn't apply to @page.
 }
 
+// Percentages use the page box left and right its width, top and bottom its height.
+// https://drafts.csswg.org/css-page-3/#page-properties
+static RectEdges<std::optional<float>> pageMarginForStyle(const Style::ComputedStyle& pageStyle, FloatSize pageBoxSize)
+{
+    const auto& zoomFactor = pageStyle.usedZoomForLength();
+    auto resolve = [&zoomFactor](const Style::MarginEdge& margin, float percentageBasis) -> std::optional<float> {
+        if (margin.isAuto())
+            return std::nullopt;
+        return Style::evaluate<float>(margin, percentageBasis, zoomFactor);
+    };
+    return {
+        resolve(pageStyle.marginTop(), pageBoxSize.height()),
+        resolve(pageStyle.marginRight(), pageBoxSize.width()),
+        resolve(pageStyle.marginBottom(), pageBoxSize.height()),
+        resolve(pageStyle.marginLeft(), pageBoxSize.width()),
+    };
+}
+
 void Document::pageSizeAndMarginsInPixels(int pageIndex, IntSize& pageSize, int& marginTop, int& marginRight, int& marginBottom, int& marginLeft)
 {
     updateStyleIfNeeded();
     auto style = protect(styleScope().resolver())->styleForPage(pageIndex);
-    const auto& zoomFactor = style->usedZoomForLength();
 
     pageSize = WTF::switchOn(style->pageSize(),
         [&](const CSS::Keyword::Auto&) {
@@ -3383,12 +3406,22 @@ void Document::pageSizeAndMarginsInPixels(int pageIndex, IntSize& pageSize, int&
         }
     );
 
-    // The percentage is calculated with respect to the width even for margin top and bottom.
-    // http://www.w3.org/TR/CSS2/box.html#margin-properties
-    marginTop = style->marginTop().isAuto() ? marginTop : Style::evaluate<int>(style->marginTop(), pageSize.width(), zoomFactor);
-    marginRight = style->marginRight().isAuto() ? marginRight : Style::evaluate<int>(style->marginRight(), pageSize.width(), zoomFactor);
-    marginBottom = style->marginBottom().isAuto() ? marginBottom : Style::evaluate<int>(style->marginBottom(), pageSize.width(), zoomFactor);
-    marginLeft = style->marginLeft().isAuto() ? marginLeft : Style::evaluate<int>(style->marginLeft(), pageSize.width(), zoomFactor);
+    auto margin = pageMarginForStyle(*style, pageSize);
+    auto toPixels = [](std::optional<float> side, int& value) {
+        if (side)
+            value = static_cast<int>(*side);
+    };
+    toPixels(margin.top(), marginTop);
+    toPixels(margin.right(), marginRight);
+    toPixels(margin.bottom(), marginBottom);
+    toPixels(margin.left(), marginLeft);
+}
+
+RectEdges<std::optional<float>> Document::pageMarginInPixels(int pageIndex, FloatSize pageBoxSizeInPixels)
+{
+    updateStyleIfNeeded();
+    auto style = protect(styleScope().resolver())->styleForPage(pageIndex);
+    return pageMarginForStyle(*style, pageBoxSizeInPixels);
 }
 
 void Document::fontsNeedUpdate(FontSelector&)
@@ -3517,6 +3550,7 @@ void Document::frameDestroyed()
 void Document::willDetachPage()
 {
     FrameDestructionObserver::willDetachPage();
+    m_deviceScaleFactor = 1;
 #if ENABLE(CONTENT_CHANGE_OBSERVER)
     contentChangeObserver().willDetachPage();
 #endif
@@ -3531,6 +3565,7 @@ void Document::attachToCachedFrame(CachedFrameBase& cachedFrame)
     ASSERT(m_backForwardCacheState == Document::InBackForwardCache);
     if (CheckedPtr localFrameView = dynamicDowncast<LocalFrameView>(cachedFrame.view()))
         observeFrame(protect(localFrameView->frame()).ptr());
+    updateDeviceScaleFactor();
 }
 
 void Document::detachFromCachedFrame(CachedFrameBase& cachedFrame)
@@ -3574,23 +3609,30 @@ void Document::destroyRenderTree()
 
     // FIXME: RenderObject::view() uses m_renderView and we can't null it before destruction is completed
     {
-        RenderTreeBuilder builder(*m_renderView);
-        // FIXME: This is a workaround for leftover content (see webkit.org/b/182547).
-        while (WeakPtr child = m_renderView->firstChild())
-            builder.destroy(*child);
+        {
+            // The builder refers to the RenderView, so it must go away before the RenderView is destroyed.
+            RenderTreeBuilder builder(protect(*m_renderView));
+            // FIXME: This is a workaround for leftover content (see webkit.org/b/182547).
+            while (WeakPtr child = m_renderView->firstChild()) {
+                // destroy() deletes the renderer, so it cannot be protected.
+                SUPPRESS_UNCHECKED_ARG builder.destroy(*child);
+            }
 
-        if (RefPtr view = this->view()) {
-            CheckedRef layoutContext = view->layoutContext();
-            layoutContext->deleteDetachedRenderersNow();
-            layoutContext->deleteDetachedInlineContentNow();
+            if (RefPtr view = this->view()) {
+                CheckedRef layoutContext = view->layoutContext();
+                layoutContext->deleteDetachedRenderersNow();
+                layoutContext->deleteDetachedInlineContentNow();
+            }
         }
+
+        // The RenderView is anonymous so RenderObject::willBeDestroyed() doesn't clear the
+        // Document's renderer. Clear it before destroying the RenderView.
+        Node::setRenderer(nullptr);
 
         // destroy() deletes the RenderView, so it cannot be protected.
         SUPPRESS_UNCHECKED_ARG m_renderView->destroy();
     }
     m_renderView.release();
-
-    Node::setRenderer(nullptr);
 
     m_textAutoSizing = nullptr;
 
@@ -3606,8 +3648,8 @@ void Document::willBeRemovedFromFrame()
     // Activate any pending fetchLater() requests before the document goes away.
     // Must happen before we start tearing down subsystems the load path relies on
     // (e.g. the CachedResourceLoader / DocumentLoader below).
-    if (RefPtr registry = m_deferredFetchRegistry)
-        registry->documentIsBeingDestroyed();
+    if (m_deferredFetchRegistry)
+        m_deferredFetchRegistry->documentIsBeingDestroyed();
 
 #if ENABLE(WEB_RTC)
     if (RefPtr rtcNetworkManager = m_rtcNetworkManager)
@@ -4234,9 +4276,9 @@ void Document::implicitOpen()
     setReadyState(ReadyState::Loading);
 }
 
-RefPtr<FontLoadRequest> Document::fontLoadRequest(const String& url, bool isSVG, bool isInitiatingElementInUserAgentShadowTree, const CSS::URLModifiers& modifiers)
+RefPtr<FontLoadRequest> Document::fontLoadRequest(const CSS::URL& location, bool isSVG, bool isInitiatingElementInUserAgentShadowTree)
 {
-    RefPtr cachedFont = protect(fontLoader())->cachedFont(encodingParseURL(url), isSVG, isInitiatingElementInUserAgentShadowTree, modifiers);
+    RefPtr cachedFont = protect(fontLoader())->cachedFont(location, isSVG, isInitiatingElementInUserAgentShadowTree);
     if (!cachedFont)
         return nullptr;
     return CachedFontLoadRequest::create(*cachedFont, *this);
@@ -4815,7 +4857,7 @@ const URL& Document::urlForBindings()
                 if (areSameSiteIgnoringPublicSuffix(sourceURL.host(), currentHost))
                     return false;
             }
-            addConsoleMessage(MessageSource::JS, MessageLevel::Info, makeLogMessage(m_url, ScriptTrackingPrivacyCategory::QueryParameters));
+            addConsoleMessage(MessageSource::Security, MessageLevel::Info, makeLogMessage(m_url, ScriptTrackingPrivacyCategory::QueryParameters));
 
             return true;
         };
@@ -5170,7 +5212,7 @@ SocketProvider* Document::socketProvider()
 
 RefPtr<RTCDataChannelRemoteHandlerConnection> Document::createRTCDataChannelRemoteHandlerConnection()
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     RefPtr page = this->page();
     if (!page)
         return nullptr;
@@ -5450,7 +5492,7 @@ void Document::processMetaHttpEquiv(const String& equiv, const AtomString& conte
 
     case HTTPHeaderName::SetCookie:
         if (isHTMLDocument())
-            addConsoleMessage(MessageSource::Security, MessageLevel::Error, "The Set-Cookie meta tag is obsolete and was ignored. Use the HTTP header Set-Cookie or document.cookie instead."_s);
+            addConsoleMessage(MessageSource::Storage, MessageLevel::Error, "The Set-Cookie meta tag is obsolete and was ignored. Use the HTTP header Set-Cookie or document.cookie instead."_s);
         break;
 
     case HTTPHeaderName::ContentLanguage:
@@ -5547,7 +5589,7 @@ bool Document::isViewportDocument() const
         return false;
 
 #if ENABLE(FULLSCREEN_API)
-    if (auto* outermostFullscreenDocument = page->outermostFullscreenDocument())
+    if (RefPtr outermostFullscreenDocument = page->outermostFullscreenDocument())
         return outermostFullscreenDocument == this;
 #endif
 
@@ -5832,7 +5874,7 @@ void Document::processReferrerPolicy(const String& policy, ReferrerPolicySource 
     auto referrerPolicy = parseReferrerPolicy(policy, source);
     if (!referrerPolicy) {
         // Unknown policy values are ignored (https://w3c.github.io/webappsec-referrer-policy/#unknown-policy-values).
-        addConsoleMessage(MessageSource::Rendering, MessageLevel::Error, makeString("Failed to set referrer policy: The value '"_s, policy, "' is not one of 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin' or 'unsafe-url'."_s));
+        addConsoleMessage(MessageSource::Network, MessageLevel::Error, makeString("Failed to set referrer policy: The value '"_s, policy, "' is not one of 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin' or 'unsafe-url'."_s));
         return;
     }
     setReferrerPolicy(referrerPolicy.value());
@@ -6011,7 +6053,7 @@ Ref<Node> Document::cloneNodeInternal(Document&, CloningOperation type, CustomEl
 {
     Ref clone = createCloned(clonedDocumentType(), url(), baseURL(), m_aboutBaseURL, m_documentURI, m_compatibilityMode, m_parserContentPolicy, protect(contextDocument()), protect(securityOriginPolicy()), contentType(), protect(decoder()));
     switch (type) {
-    case CloningOperation::SelfOnly:
+    case CloningOperation::SelfWithShadowTree:
     case CloningOperation::SelfWithTemplateContent:
         break;
     case CloningOperation::Everything:
@@ -6025,7 +6067,7 @@ SerializedNode Document::serializeNode(CloningOperation type) const
 {
     Vector<SerializedNode> children;
     switch (type) {
-    case CloningOperation::SelfOnly:
+    case CloningOperation::SelfWithShadowTree:
     case CloningOperation::SelfWithTemplateContent:
         break;
     case CloningOperation::Everything:
@@ -6331,6 +6373,22 @@ void Document::noteUserInteractionWithMediaElement()
     updateIsPlayingMedia();
 }
 
+void Document::noteUserDidEnableMediaElementAudio(const Document& unmutingDocument)
+{
+    RefPtr page = this->page();
+    if (!page || !page->userDidInteractWithPage())
+        return;
+
+    if (!quirks().allowsAutoplayToCarryForwardAcrossNavigation())
+        return;
+
+    auto origin = securityOrigin().data();
+    if (unmutingDocument.securityOrigin().data() != origin)
+        return;
+
+    page->noteMediaUserInteractionToCarryForwardAcrossNavigation(origin);
+}
+
 bool Document::isCapturing() const
 {
     return MediaProducer::isCapturing(m_mediaState);
@@ -6472,7 +6530,7 @@ void Document::screenshareCaptureStateDidChange()
     processCaptureStateDidChange([] (auto& page) {
         return page.mutedState().contains(MediaProducerMutedState::ScreenCaptureIsMuted) || page.mutedState().contains(MediaProducerMutedState::WindowCaptureIsMuted);
     }, [] (auto& source) {
-        return source.deviceType() == CaptureDevice::DeviceType::Screen || source.deviceType() == CaptureDevice::DeviceType::Window;
+        return CaptureDevice::isVideoScreenShare(source.deviceType());
     }, MediaSessionAction::Togglescreenshare);
 }
 
@@ -6543,6 +6601,7 @@ static void updateCaptureSourceToPageMutedState(Document& document, Page& page, 
         source.setMuted(page.mutedState().contains(MediaProducerMutedState::ScreenCaptureIsMuted));
         break;
     case CaptureDevice::DeviceType::Window:
+    case CaptureDevice::DeviceType::BrowserTab:
         source.setMuted(page.mutedState().contains(MediaProducerMutedState::WindowCaptureIsMuted));
         break;
     case CaptureDevice::DeviceType::SystemAudio:
@@ -6827,6 +6886,15 @@ void Document::invalidateRenderingDependentRegions()
 #endif
 }
 
+bool Document::canDispatchFocusOrBlurEvents() const
+{
+    RefPtr page = this->page();
+    bool isExtensionPageOrFocused = page && (page->focusController().isFocused() || page->isWebExtensionPage());
+
+    // Focus events are always dispatched for both extension pages and user gestures.
+    return isExtensionPageOrFocused || UserGestureIndicator::processingUserGesture();
+}
+
 bool Document::setFocusedElement(Element* newFocusedElement, const FocusOptions& options)
 {
     // Make sure newFocusedElement is actually in this document
@@ -6858,7 +6926,7 @@ bool Document::setFocusedElement(Element* newFocusedElement, const FocusOptions&
             }
 
             // Dispatch the blur or focusout events and let the node do any other blur related activities (important for text fields)
-            if (RefPtr page = this->page(); (page && page->focusController().isFocused()) || UserGestureIndicator::processingUserGesture()) {
+            if (canDispatchFocusOrBlurEvents()) {
                 oldFocusedElement->dispatchBlurEvent(newFocusedElement);
 
                 if (m_focusedElement) {
@@ -6940,7 +7008,7 @@ bool Document::setFocusedElement(Element* newFocusedElement, const FocusOptions&
         }
 
         // Dispatch the focus or focusin events and let the node do any other focus related activities (important for text fields)
-        if (RefPtr page = this->page(); (page && page->focusController().isFocused()) || UserGestureIndicator::processingUserGesture()) {
+        if (canDispatchFocusOrBlurEvents()) {
             focusedElement->dispatchFocusEvent(oldFocusedElement.copyRef(), options);
 
             if (m_focusedElement != focusedElement) {
@@ -7215,6 +7283,29 @@ void Document::nodeWillBeMoved(Node& node)
 {
     ASSERT_WITH_SECURITY_IMPLICATION(ScriptDisallowedScope::InMainThread::hasDisallowedScope());
 
+    if (RefPtr element = dynamicDowncast<Element>(node)) {
+        if (element->isComposedTreeInclusiveAncestorOf(m_hoveredElement.get())) {
+            for (Ref hoveredElement : composedTreeLineage(*m_hoveredElement)) {
+                hoveredElement->setHovered(false);
+                if (hoveredElement.ptr() == element)
+                    break;
+            }
+            m_hoveredElement = element;
+            hoveredElementDidDetach(*element);
+        }
+
+        if (element->isComposedTreeInclusiveAncestorOf(m_activeElement.get())) {
+            for (Ref activeElement : composedTreeLineage(*m_activeElement)) {
+                activeElement->setActive(false);
+                m_userActionElements.setInActiveChain(activeElement, false);
+                if (activeElement.ptr() == element)
+                    break;
+            }
+            m_activeElement = element;
+            elementInActiveChainDidDetach(*element);
+        }
+    }
+
     for (Ref nodeIterator : m_nodeIterators)
         nodeIterator->nodeWillBeRemoved(node);
 
@@ -7371,7 +7462,7 @@ void Document::dispatchWindowEvent(Event& event, EventTarget* target)
 
 void Document::dispatchWindowLoadEvent()
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(ScriptDisallowedScope::InMainThread::isScriptAllowed());
+    RELEASE_ASSERT(ScriptDisallowedScope::InMainThread::isScriptAllowed());
     if (!m_domWindow)
         return;
     protect(window())->dispatchLoadEvent();
@@ -7615,7 +7706,7 @@ HTMLFrameOwnerElement* Document::ownerElement() const
 
 std::optional<OwnerPermissionsPolicyData> Document::ownerPermissionsPolicy() const
 {
-    if (WeakPtr currentFrame = frame())
+    if (RefPtr currentFrame = frame())
         return currentFrame->ownerPermissionsPolicy();
 
     return std::nullopt;
@@ -7944,8 +8035,8 @@ void Document::setBackForwardCacheState(BackForwardCacheState state)
             idbConnectionProxy->setContextSuspended(*this, false);
         break;
     case AboutToEnterBackForwardCache:
-        if (RefPtr registry = m_deferredFetchRegistry)
-            registry->documentIsAboutToEnterBackForwardCache();
+        if (m_deferredFetchRegistry)
+            m_deferredFetchRegistry->documentIsAboutToEnterBackForwardCache();
         break;
     }
 }
@@ -8028,7 +8119,7 @@ void Document::resume(ReasonForSuspension reason)
     m_isSuspended = false;
 
     if (settings().serviceWorkersEnabled() && reason == ReasonForSuspension::BackForwardCache)
-        setServiceWorkerConnection(&ServiceWorkerProvider::singleton().serviceWorkerConnection());
+        setServiceWorkerConnection(ServiceWorkerProvider::singleton().serviceWorkerConnection());
 
 #if ENABLE(MODEL_ELEMENT_IMMERSIVE)
     if (reason == ReasonForSuspension::BackForwardCache) {
@@ -8091,8 +8182,8 @@ void Document::storageBlockingStateDidChange()
 // Used only by WebKitLegacy.
 void Document::privateBrowsingStateDidChange(PAL::SessionID sessionID)
 {
-    if (RefPtr logger = m_logger)
-        logger->setEnabled(this, isAlwaysOnLoggingAllowed());
+    if (m_logger)
+        m_logger->setEnabled(this, isAlwaysOnLoggingAllowed());
 
 #if ENABLE(VIDEO)
     forEachMediaElement([sessionID] (HTMLMediaElement& element) {
@@ -8274,7 +8365,7 @@ void Document::logXSLTDeprecationWarningIfNeeded()
     if (m_hasLoggedXSLTDeprecationWarning)
         return;
     m_hasLoggedXSLTDeprecationWarning = true;
-    addConsoleMessage(MessageSource::JS, MessageLevel::Warning, "XSLT is deprecated and will be removed in a future version of WebKit."_s);
+    addConsoleMessage(MessageSource::XML, MessageLevel::Warning, "XSLT is deprecated and will be removed in a future version of WebKit."_s);
 }
 
 void Document::applyPendingXSLTransformsTimerFired()
@@ -8285,7 +8376,7 @@ void Document::applyPendingXSLTransformsTimerFired()
         return;
 
     m_hasPendingXSLTransforms = false;
-    ASSERT_WITH_SECURITY_IMPLICATION(ScriptDisallowedScope::InMainThread::isScriptAllowed());
+    RELEASE_ASSERT(ScriptDisallowedScope::InMainThread::isScriptAllowed());
     for (auto& processingInstruction : styleScope().collectXSLTransforms()) {
         ASSERT(processingInstruction->isXSL());
 
@@ -8334,7 +8425,7 @@ void Document::logXMLExternalEntityDeprecationWarningIfNeeded()
     if (document->m_hasLoggedXMLExternalEntityDeprecationWarning)
         return;
     document->m_hasLoggedXMLExternalEntityDeprecationWarning = true;
-    document->addConsoleMessage(MessageSource::JS, MessageLevel::Warning, "XML external entities are deprecated and will be removed in a future version of WebKit."_s);
+    document->addConsoleMessage(MessageSource::XML, MessageLevel::Warning, "XML external entities are deprecated and will be removed in a future version of WebKit."_s);
 }
 
 String Document::designMode() const
@@ -8962,12 +9053,15 @@ bool Document::crossOriginIsolated() const
 
 void Document::setAgentClusterIdentifier(std::optional<AgentClusterIdentifier> identifier)
 {
-    ASSERT(!m_eventLoop);
+    ASSERT(!m_eventLoop || !isInWebProcess()); // Frame::setOpenerForWebKitLegacy violates this condition.
     m_agentClusterIdentifier = identifier;
 }
 
 String Document::agentClusterID() const
 {
+    if (RefPtr contextDocument = m_contextDocument)
+        return contextDocument->agentClusterID();
+
     Ref origin = securityOrigin();
     auto& data = origin->data();
     // FIXME: The UI process should know when a document ends up with an opaque origin, so its identifier can account for that.
@@ -8978,6 +9072,8 @@ String Document::agentClusterID() const
     if (m_agentClusterIdentifier)
         return makeString("agent-cluster-"_s, m_agentClusterIdentifier->toUInt64());
     // Without a UI process, as in WebKitLegacy, there is no identifier.
+    if (data.protocol() == "file"_s)
+        return "file://"_s;
     return Site(data).toString();
 }
 
@@ -9168,10 +9264,7 @@ WindowEventLoop& Document::windowEventLoop()
 {
     ASSERT_WITH_SECURITY_IMPLICATION(isMainThread());
     if (!m_eventLoop) [[unlikely]] {
-        if (RefPtr contextDocument = m_contextDocument)
-            m_eventLoop = contextDocument->windowEventLoop();
-        else
-            m_eventLoop = WindowEventLoop::eventLoopForSecurityOrigin(protect(securityOrigin()));
+        m_eventLoop = WindowEventLoop::eventLoopForAgentCluster(agentClusterID());
         protect(m_eventLoop)->addAssociatedContext(*this);
     }
     return *m_eventLoop;
@@ -10080,7 +10173,7 @@ bool Document::allowsContentJavaScript() const
     return protect(frame()->loader().client())->allowsContentJavaScriptFromMostRecentNavigation() == AllowsContentJavaScript::Yes;
 }
 
-Element* eventTargetElementForDocument(Document* document)
+RefPtr<Element> eventTargetElementForDocument(Document* document)
 {
     if (!document)
         return nullptr;
@@ -10088,7 +10181,7 @@ Element* eventTargetElementForDocument(Document* document)
     if (RefPtr documentFullscreen = document->fullscreenIfExists(); documentFullscreen && documentFullscreen->isFullscreen() && is<HTMLVideoElement>(documentFullscreen->fullscreenElement()))
         return documentFullscreen->fullscreenElement();
 #endif
-    CheckedPtr element = document->focusedElement();
+    RefPtr element = document->focusedElement();
     if (!element) {
         if (auto* pluginDocument = dynamicDowncast<PluginDocument>(*document))
             element = pluginDocument->pluginElement();
@@ -10097,7 +10190,7 @@ Element* eventTargetElementForDocument(Document* document)
         element = document->bodyOrFrameset();
     if (!element)
         element = document->documentElement();
-    return element.unsafeGet();
+    return element;
 }
 
 // get(Bounding)ClientRect APIs now returns scaled (=zoomed) rect.
@@ -10431,12 +10524,10 @@ EditingBehavior Document::editingBehavior() const
     return EditingBehavior { settings().editingBehaviorType() };
 }
 
-float Document::deviceScaleFactor() const
+void Document::updateDeviceScaleFactor()
 {
-    float deviceScaleFactor = 1.0;
-    if (auto* documentPage = page())
-        deviceScaleFactor = documentPage->deviceScaleFactor();
-    return deviceScaleFactor;
+    RefPtr page = this->page();
+    m_deviceScaleFactor = page ? page->deviceScaleFactor() : 1;
 }
 
 float Document::pixelSnappingScaleFactor() const
@@ -10700,8 +10791,7 @@ void Document::removePlaybackTargetPickerClient(MediaPlaybackTargetClient& clien
     m_idToClientMap.remove(clientId);
     m_clientToIDMap.remove(client);
 
-    // Unable to ref the page as it may have started destruction.
-    if (WeakPtr page = this->page())
+    if (RefPtr page = this->page())
         page->removePlaybackTargetPickerClient(clientId);
 }
 
@@ -11190,8 +11280,7 @@ static bool isSourceMatchingMediaCaptureKind(const RealtimeMediaSource& source, 
     case MediaProducerMediaCaptureKind::Camera:
         return source.deviceType() == CaptureDevice::DeviceType::Camera;
     case MediaProducerMediaCaptureKind::Display: {
-        auto deviceType = source.deviceType();
-        return deviceType == CaptureDevice::DeviceType::Screen || deviceType == CaptureDevice::DeviceType::Window;
+        return CaptureDevice::isVideoScreenShare(source.deviceType());
     }
     case MediaProducerMediaCaptureKind::SystemAudio:
         return source.deviceType() == CaptureDevice::DeviceType::SystemAudio;
@@ -11314,7 +11403,7 @@ Logger& Document::logger()
 {
     if (!m_logger) {
         Ref logger = Logger::create(this);
-        m_logger = logger.copyRef();
+        lazyInitialize(m_logger, logger.copyRef());
         RefPtr page = this->page();
         logger->setEnabled(this, isAlwaysOnLoggingAllowed());
         logger->addObserver(*this);
@@ -12144,6 +12233,7 @@ const FixedVector<CSSPropertyID>& Document::exposedComputedCSSPropertyIDs()
 void Document::detachFromFrame()
 {
     observeFrame(nullptr);
+    updateDeviceScaleFactor();
 }
 
 void Document::willBeDisconnectedFromFrame(Document& parentDocument)
@@ -12181,7 +12271,7 @@ bool Document::hitTest(const HitTestRequest& request, const HitTestLocation& loc
     // ScrollView scrollbars are not the same as RenderLayer scrollbars tested by RenderLayer::hitTestOverflowControls,
     // so we need to test ScrollView scrollbars separately here. In case of using overlay scrollbars, the layer hit test
     // will always work so we need to check the ScrollView scrollbars in that case too.
-    if (!resultLayer || ScrollbarTheme::theme().usesOverlayScrollbars()) {
+    if (!resultLayer || frameView->usesOverlayScrollbars()) {
         // FIXME: Consider if this test should be done unconditionally.
         if (request.allowsFrameScrollbars()) {
             IntPoint windowPoint = frameView->contentsToWindow(location.roundedPoint());
@@ -12784,7 +12874,7 @@ PermissionsPolicy Document::permissionsPolicy() const
 
 void Document::securityOriginDidChange()
 {
-    ASSERT(!m_eventLoop);
+    ASSERT(!m_eventLoop || !isInWebProcess()); // Frame::setOpenerForWebKitLegacy violates this condition.
     m_syncData->documentSecurityOrigin = SecurityContext::securityOrigin();
     m_permissionsPolicy = nullptr;
     if (m_hasUnpartitionedStorageAccess) {
@@ -12864,8 +12954,8 @@ ResourceMonitor* Document::parentResourceMonitorIfExists()
 double Document::lookupCSSRandomBaseValue(const CSSCalc::RandomCachingKey& key) const
 {
     if (!m_randomCachingKeyMap)
-        m_randomCachingKeyMap = CSSCalc::RandomCachingKeyMap::create();
-    return protect(m_randomCachingKeyMap)->lookupCSSRandomBaseValue(key);
+        lazyInitialize(m_randomCachingKeyMap, CSSCalc::RandomCachingKeyMap::create());
+    return m_randomCachingKeyMap->lookupCSSRandomBaseValue(key);
 }
 
 void Document::prefetch(const URL& url, const Vector<String>& tags, std::optional<ReferrerPolicy> referrerPolicy, bool lowPriority)

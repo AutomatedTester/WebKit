@@ -26,6 +26,7 @@
 #pragma once
 
 #include <algorithm>
+#include <wtf/HashMap.h>
 #include <wtf/HashTable.h>
 #include <wtf/WeakPtr.h>
 
@@ -39,14 +40,15 @@ public:
     using WeakKeyType = WeakPtr<KeyType, WeakPtrImplType>;
     using ValueTraits = HashTraits<ValueType>;
     using MapType = HashMap<WeakKeyType, ValueType>;
+    static constexpr bool hasLifetimeBoundPeek = HasLifetimeBoundPeek<ValueTraits>;
 
-    struct PeekType {
+    struct WTF_VIEW_TYPE PeekType {
         // PeekType is a short-lived view created during iteration and never stored, so a raw reference is safe.
         SUPPRESS_UNCOUNTED_MEMBER SUPPRESS_UNCHECKED_MEMBER KeyType& key;
         ValueType& value;
     };
 
-    struct PeekPtrType {
+    struct WTF_VIEW_TYPE PeekPtrType {
         PeekPtrType(const PeekType& peek)
             : m_peek(peek)
         { }
@@ -71,20 +73,16 @@ public:
         using reference = IteratorPeekType;
 
     protected:
+        WeakHashMapIteratorBase() = default;
+
         WeakHashMapIteratorBase(MapType& weakHashMap, IteratorType position)
-            : m_weakHashMap { weakHashMap }
+            : m_weakHashMap { &weakHashMap }
             , m_position { position }
             , m_endPosition { weakHashMap.m_map.end() }
         {
         }
     
         ~WeakHashMapIteratorBase() = default;
-
-        ALWAYS_INLINE IteratorPeekType makePeek()
-        {
-            auto* entry = m_position.get();
-            return IteratorPeekType { *entry->key.get(), entry->value };
-        }
 
         ALWAYS_INLINE IteratorPeekType makePeek() const
         {
@@ -96,10 +94,10 @@ public:
         {
             ASSERT(m_position != m_endPosition);
             ++m_position;
-            m_weakHashMap.increaseOperationCountSinceLastCleanup();
+            m_weakHashMap->increaseOperationCountSinceLastCleanup();
         }
 
-        const MapType& m_weakHashMap;
+        const MapType* m_weakHashMap { nullptr };
         IteratorType m_position;
         IteratorType m_endPosition;
     };
@@ -110,14 +108,23 @@ public:
 
         bool operator==(const WeakHashMapIterator& other) const { return Base::m_position == other.Base::m_position; }
 
-        PeekPtrType get() { return Base::makePeek(); }
-        PeekType operator*() { return Base::makePeek(); }
-        PeekPtrType operator->() { return Base::makePeek(); }
+        WeakHashMapIterator() = default;
+
+        PeekPtrType get() const { return Base::makePeek(); }
+        PeekType operator*() const { return Base::makePeek(); }
+        PeekPtrType operator->() const { return Base::makePeek(); }
 
         WeakHashMapIterator& operator++()
         {
             Base::advance();
             return *this;
+        }
+
+        WeakHashMapIterator operator++(int)
+        {
+            auto result = *this;
+            ++*this;
+            return result;
         }
 
     private:
@@ -134,6 +141,8 @@ public:
 
         bool operator==(const WeakHashMapConstIterator& other) const { return Base::m_position == other.Base::m_position; }
 
+        WeakHashMapConstIterator() = default;
+
         const PeekPtrType get() const { return Base::makePeek(); }
         const PeekType operator*() const { return Base::makePeek(); }
         const PeekPtrType operator->() const { return Base::makePeek(); }
@@ -142,6 +151,13 @@ public:
         {
             Base::advance();
             return *this;
+        }
+
+        WeakHashMapConstIterator operator++(int)
+        {
+            auto result = *this;
+            ++*this;
+            return result;
         }
 
     private:
@@ -269,16 +285,11 @@ public:
         return takeOptional(&key);
     }
 
-    typename ValueTraits::PeekType get(const KeyType* key) const
-    {
-        increaseOperationCountSinceLastCleanup();
-        return m_map.get(key);
-    }
+    template<bool lifetimeBound = hasLifetimeBoundPeek> typename ValueTraits::PeekType get(const KeyType* key) const LIFETIME_BOUND requires (lifetimeBound) { return getImpl(key); }
+    template<bool lifetimeBound = hasLifetimeBoundPeek> typename ValueTraits::PeekType get(const KeyType* key) const requires (!lifetimeBound) { return getImpl(key); }
 
-    typename ValueTraits::PeekType get(const KeyType& key) const
-    {
-        return get(&key);
-    }
+    template<bool lifetimeBound = hasLifetimeBoundPeek> typename ValueTraits::PeekType get(const KeyType& key) const LIFETIME_BOUND requires (lifetimeBound) { return getImpl(&key); }
+    template<bool lifetimeBound = hasLifetimeBoundPeek> typename ValueTraits::PeekType get(const KeyType& key) const requires (!lifetimeBound) { return getImpl(&key); }
 
     std::optional<ValueType> getOptional(const KeyType* key) const
     {
@@ -382,6 +393,12 @@ public:
 #endif
 
 private:
+    typename ValueTraits::PeekType getImpl(const KeyType* key) const
+    {
+        increaseOperationCountSinceLastCleanup();
+        return m_map.get(key);
+    }
+
     ALWAYS_INLINE void cleanupHappened() const
     {
         m_operationCountSinceLastCleanup = 0;

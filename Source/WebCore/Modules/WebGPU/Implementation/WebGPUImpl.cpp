@@ -34,7 +34,6 @@
 #include "WebGPUImageCopyTextureTagged.h"
 #include "WebGPUPresentationContextDescriptor.h"
 #include <WebCore/ColorSpace.h>
-#include <WebCore/GraphicsContext.h>
 #include <WebCore/IOSurface.h>
 #include <WebCore/ImageBuffer.h>
 #include <WebCore/IntSize.h>
@@ -53,6 +52,11 @@ WebGPUIntegrationImpl::WebGPUIntegrationImpl(Ref<::WebGPU::Instance>&& instance)
 }
 
 WebGPUIntegrationImpl::~WebGPUIntegrationImpl() = default;
+
+void WebGPUIntegrationImpl::destroy()
+{
+    m_backing->destroy();
+}
 
 void WebGPUIntegrationImpl::requestAdapter(const WebGPU::RequestAdapterOptions& options, CompletionHandler<void(RefPtr<WebGPU::Adapter>&&)>&& callback)
 {
@@ -211,6 +215,7 @@ void WebGPUIntegrationImpl::copyExternalImageToTexture(WebGPU::Queue& queue, con
         .aspect = destination.aspect,
         .colorSpace = convertToWebGPU(destination.colorSpace),
         .premultipliedAlpha = destination.premultipliedAlpha,
+        .linearHeadroom = destination.linearHeadroom,
     }, copySize);
 }
 
@@ -231,6 +236,7 @@ RefPtr<WebGPU::ExternalTexture> WebGPUIntegrationImpl::importExternalTexture(Web
             .width = static_cast<uint32_t>(std::max(0, descriptor.visibleSize.width())),
             .height = static_cast<uint32_t>(std::max(0, descriptor.visibleSize.height())),
         },
+        .linearHeadroom = descriptor.linearHeadroom,
     });
 }
 
@@ -241,150 +247,6 @@ void WebGPUIntegrationImpl::updateExternalTexture(WebGPU::Device&, const WebGPU:
     RELEASE_ASSERT_NOT_REACHED();
 }
 #endif
-
-void WebGPUIntegrationImpl::paintToCanvas(WebCore::NativeImage& image, const WebCore::IntSize& canvasSize, WebCore::GraphicsContext& context)
-{
-    auto imageSize = image.size();
-    FloatRect canvasRect(FloatPoint(), canvasSize);
-    GraphicsContextStateSaver stateSaver(context);
-    context.setImageInterpolationQuality(InterpolationQuality::DoNotInterpolate);
-    context.drawNativeImage(image, canvasRect, FloatRect(FloatPoint(), imageSize), { CompositeOperator::Copy });
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPUCompositorIntegration&) const
-{
-    return true;
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::Buffer& buffer) const
-{
-    return buffer.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::Adapter& adapter) const
-{
-    return adapter.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::BindGroup& bindGroup) const
-{
-    return bindGroup.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::BindGroupLayout& bindGroupLayout) const
-{
-    return bindGroupLayout.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::CommandBuffer& commandBuffer) const
-{
-    return commandBuffer.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::CommandEncoder& commandEncoder) const
-{
-    return commandEncoder.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::ComputePassEncoder& computePassEncoder) const
-{
-    return computePassEncoder.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::ComputePipeline& computePipeline) const
-{
-    return computePipeline.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::Device& device) const
-{
-    return device.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::ExternalTexture& externalTexture) const
-{
-    return externalTexture.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::PipelineLayout& pipelineLayout) const
-{
-    return pipelineLayout.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::PresentationContext& presentationContext) const
-{
-    return presentationContext.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::QuerySet& querySet) const
-{
-    return querySet.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::Queue& queue) const
-{
-    return queue.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::RenderBundleEncoder& renderBundleEncoder) const
-{
-    return renderBundleEncoder.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::RenderBundle& renderBundle) const
-{
-    return renderBundle.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::RenderPassEncoder& renderPassEncoder) const
-{
-    return renderPassEncoder.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::RenderPipeline& renderPipeline) const
-{
-    return renderPipeline.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::Sampler& sampler) const
-{
-    return sampler.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::ShaderModule& shaderModule) const
-{
-    return shaderModule.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::Texture& texture) const
-{
-    return texture.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::TextureView& textureView) const
-{
-    return textureView.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::XRBinding& binding) const
-{
-    return binding.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::XRSubImage& subImage) const
-{
-    return subImage.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::XRProjectionLayer& layer) const
-{
-    return layer.isValid();
-}
-
-bool WebGPUIntegrationImpl::isValid(const WebGPU::XRView& view) const
-{
-    return view.isValid();
-}
 
 } // namespace WebCore
 

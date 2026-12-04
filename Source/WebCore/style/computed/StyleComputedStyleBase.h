@@ -79,6 +79,7 @@ enum class BlockStepAlign : uint8_t;
 enum class BlockStepInsert : uint8_t;
 enum class BlockStepRound : uint8_t;
 enum class BorderCollapse : bool;
+enum class BorderRadiusPercentageBasis : bool;
 enum class BorderStyle : uint8_t;
 enum class BoxAlignment : uint8_t;
 enum class BoxDecorationBreak : bool;
@@ -323,6 +324,7 @@ struct ObjectViewBox;
 struct OutlineOffset;
 struct OverflowClipMargin;
 struct PaddingEdge;
+struct PageName;
 struct PageSize;
 struct Perspective;
 struct PortalTransform;
@@ -543,8 +545,14 @@ public:
     // No setter. Set via `ComputedStyleProperties::setBlendMode()`.
     inline bool isInSubtreeWithBlendMode() const;
 
+    // Hidden together with all descendants, regardless of their 'visibility'.
     inline bool isForceHidden() const;
-    inline void setIsForceHidden();
+    // 'position-visibility' makes 'visibility' compute to 'force-hidden'.
+    inline bool isForceHiddenByPositionVisibility() const;
+    inline void setIsForceHiddenByPositionVisibility();
+    // Hidden by the user. This must not be observable by the page.
+    inline bool isHiddenByVisibilityAdjustment() const;
+    inline void setIsHiddenByVisibilityAdjustment();
 
     inline bool autoRevealsWhenFound() const;
     inline void setAutoRevealsWhenFound();
@@ -663,9 +671,6 @@ public:
 
     inline float usedZoom() const;
     inline bool setUsedZoom(float);
-
-    inline float deviceScaleFactor() const;
-    inline void setDeviceScaleFactor(float);
 
     void setZoomFromAnimation(Zoom);
 
@@ -825,6 +830,7 @@ public:
         PREFERRED_TYPE(bool) unsigned disallowsFastPathInheritance : 1;
         PREFERRED_TYPE(bool) unsigned hasZeroEffectiveBorderWidths : 1; // Maintained by the border setters.
         PREFERRED_TYPE(bool) unsigned hasZeroPadding : 1; // Maintained by the padding setters.
+        PREFERRED_TYPE(BorderRadiusPercentageBasis) unsigned borderRadiusPercentageBasis : 1;
 
         // Non-property related state bits. These do not get copied by copyNonInheritedFrom().
         PREFERRED_TYPE(bool) unsigned firstChildState : 1;
