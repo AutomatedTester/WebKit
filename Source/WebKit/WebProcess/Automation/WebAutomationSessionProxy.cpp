@@ -454,6 +454,13 @@ static JSValueRef shadowRootForElement(JSContextRef context, JSObjectRef functio
     return toRef(globalObject, WebCore::toJS(globalObject, elementGlobalObject, static_cast<WebCore::Node&>(*shadowRoot)));
 }
 
+// A script can throw an object whose name or message can't be converted to a string, such as a symbol.
+static String toStringIgnoringExceptions(JSContextRef context, JSValueRef value)
+{
+    RefPtr string = adoptRef(JSValueToStringCopy(context, value, nullptr));
+    return string ? string->string() : String();
+}
+
 static JSValueRef evaluateJavaScriptCallback(JSContextRef context, JSObjectRef function, JSObjectRef thisObject, size_t rawArgumentCount, const JSValueRef rawArguments[], JSValueRef* exception)
 {
     // This is using the JSC C API so we cannot take a std::span in argument directly.
@@ -462,7 +469,6 @@ static JSValueRef evaluateJavaScriptCallback(JSContextRef context, JSObjectRef f
     ASSERT(arguments.size() == 3);
     ASSERT(JSValueIsNumber(context, arguments[0]));
     ASSERT(JSValueIsNumber(context, arguments[1]));
-    ASSERT(JSValueIsObject(context, arguments[2]) || JSValueIsString(context, arguments[2]));
 
     RefPtr automationSessionProxy = WebProcess::singleton().automationSessionProxy();
     if (!automationSessionProxy)
@@ -484,7 +490,7 @@ static JSValueRef evaluateJavaScriptCallback(JSContextRef context, JSObjectRef f
     } else if (JSValueIsObject(context, arguments[2])) {
         JSObjectRef error = JSValueToObject(context, arguments[2], exception);
         JSValueRef nameValue = JSObjectGetProperty(context, error, OpaqueJSString::tryCreate("name"_s).get(), exception);
-        String exceptionName = adoptRef(JSValueToStringCopy(context, nameValue, nullptr))->string();
+        String exceptionName = toStringIgnoringExceptions(context, nameValue);
         String errorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::JavaScriptError);
         if (exceptionName == "JavaScriptTimeout"_s)
             errorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::JavaScriptTimeout);
@@ -504,7 +510,7 @@ static JSValueRef evaluateJavaScriptCallback(JSContextRef context, JSObjectRef f
             errorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::ElementNotInteractable);
 
         JSValueRef messageValue = JSObjectGetProperty(context, error, OpaqueJSString::tryCreate("message"_s).get(), exception);
-        auto exceptionMessage = adoptRef(JSValueToStringCopy(context, messageValue, exception))->string();
+        auto exceptionMessage = toStringIgnoringExceptions(context, messageValue);
         automationSessionProxy->didEvaluateJavaScriptFunction(frameID, callbackID, exceptionMessage, errorType);
     } else {
         String errorType = Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::InternalError);
@@ -1386,6 +1392,58 @@ void WebAutomationSessionProxy::setFilesForInputFileUpload(WebCore::PageIdentifi
     inputElement->setFiles(WebCore::FileList::create(WTF::move(fileObjects)));
 
     completionHandler(std::nullopt);
+}
+
+// https://w3c.github.io/webdriver-bidi/#command-input-setFiles
+std::expected<Ref<WebCore::HTMLInputElement>, String> WebAutomationSessionProxy::fileInputForBidi(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, const String& nodeHandle, uint64_t fileCount)
+{
+    RefPtr page = WebProcess::singleton().webPage(pageID);
+    if (!page)
+        return makeUnexpected(Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::FrameNotFound));
+
+    RefPtr frame = frameID ? WebProcess::singleton().webFrame(*frameID) : &page->mainWebFrame();
+    RefPtr coreLocalFrame = frame ? frame->coreLocalFrame() : nullptr;
+    if (!coreLocalFrame || !coreLocalFrame->view())
+        return makeUnexpected(Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::FrameNotFound));
+
+    RefPtr node = nodeForNodeHandle(*frame, nodeHandle);
+    if (!node)
+        return makeUnexpected(Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::NodeNotFound));
+    if (!is<WebCore::Element>(*node))
+        return makeUnexpected(Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::NodeIsNotAnElement));
+    RefPtr inputElement = dynamicDowncast<WebCore::HTMLInputElement>(*node);
+    if (!inputElement || !inputElement->isFileUpload() || inputElement->isDisabledFormControl() || (fileCount > 1 && !inputElement->multiple()))
+        return makeUnexpected(Inspector::Protocol::AutomationHelpers::getEnumConstantValue(Inspector::Protocol::Automation::ErrorMessage::UnableToSetFileInput));
+
+    return inputElement.releaseNonNull();
+}
+
+void WebAutomationSessionProxy::validateFileInputForBidi(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, String nodeHandle, uint64_t fileCount, CompletionHandler<void(std::expected<void, String>)>&& completionHandler)
+{
+    auto inputElementOrError = fileInputForBidi(pageID, frameID, nodeHandle, fileCount);
+    if (!inputElementOrError) {
+        completionHandler(makeUnexpected(inputElementOrError.error()));
+        return;
+    }
+
+    completionHandler({ });
+}
+
+void WebAutomationSessionProxy::setFilesForBidi(WebCore::PageIdentifier pageID, std::optional<WebCore::FrameIdentifier> frameID, String nodeHandle, Vector<String>&& paths, CompletionHandler<void(std::expected<void, String>)>&& completionHandler)
+{
+    auto inputElementOrError = fileInputForBidi(pageID, frameID, nodeHandle, paths.size());
+    if (!inputElementOrError) {
+        completionHandler(makeUnexpected(inputElementOrError.error()));
+        return;
+    }
+
+    Ref inputElement = WTF::move(*inputElementOrError);
+    Vector<Ref<WebCore::File>> fileObjects = paths.map([&](auto& path) {
+        return WebCore::File::create(protect(inputElement->document()).ptr(), path);
+    });
+    inputElement->setFiles(WebCore::FileList::create(WTF::move(fileObjects)));
+
+    completionHandler({ });
 }
 
 // In the main frame's document coordinates, even for an element in a subframe, including one hosted by another process.

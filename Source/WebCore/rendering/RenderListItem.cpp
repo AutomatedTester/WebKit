@@ -59,6 +59,7 @@
 #include "StyleContent.h"
 #include "StyleListStyleImageSizing.h"
 #include "StyleListStyleType.h"
+#include "TextUtil.h"
 #include "UnicodeBidi.h"
 #include <wtf/ScopedLambda.h>
 #include <wtf/StackStats.h>
@@ -117,16 +118,22 @@ static LayoutUnit excludedMarkerLogicalLeftOffsetFor(const RenderBlockFlow& firs
     //            |<---------|         toAssociatedListItem = -40
     //            |<----------------|  return value = -45
     // Both markers on the same line and these values are for the outer marker. The second offset is zero unless the line is inside a nested list item.
+    // The marker is on the inline start side of its list item, which is not that of a box running the other way, so
+    // the boxes in between are measured on the list item's side.
+    auto isLeftToRight = listItem.writingMode().isLogicalLeftInlineStart();
+    auto borderAndPaddingOnMarkerSide = [&](const RenderBoxModelObject& box) {
+        return isLeftToRight ? box.borderAndPaddingLogicalLeft() : box.borderAndPaddingLogicalRight();
+    };
     auto toEnclosingListItem = LayoutUnit { };
     auto hasAccountedForBorderAndPadding = false;
     CheckedPtr<const RenderBlock> ancestor = &firstFormattedLineRoot;
     for (; ancestor; ancestor = ancestor->containingBlock()) {
         if (!hasAccountedForBorderAndPadding)
-            toEnclosingListItem -= ancestor->borderAndPaddingStart();
+            toEnclosingListItem -= borderAndPaddingOnMarkerSide(*ancestor);
         if (is<RenderListItem>(*ancestor))
             break;
 
-        toEnclosingListItem -= ancestor->marginStart(ancestor->writingMode());
+        toEnclosingListItem -= ancestor->marginStart(listItem.writingMode());
         if (ancestor->isFlexItem()) {
             toEnclosingListItem -= ancestor->logicalLeft();
             hasAccountedForBorderAndPadding = true;
@@ -137,8 +144,8 @@ static LayoutUnit excludedMarkerLogicalLeftOffsetFor(const RenderBlockFlow& firs
 
     auto toAssociatedListItem = LayoutUnit { };
     if (ancestor && ancestor.get() != &listItem) {
-        for (CheckedPtr<const RenderBlock> box = ancestor->containingBlock(); box; box = box->containingBlock()) {
-            toAssociatedListItem -= (box->marginStart(box->writingMode()) + box->borderAndPaddingStart());
+        for (CheckedPtr<const RenderBoxModelObject> box = ancestor->containingBlock(); box; box = box->containingBlock()) {
+            toAssociatedListItem -= (box->marginStart(listItem.writingMode()) + borderAndPaddingOnMarkerSide(*box));
             if (box.get() == &listItem)
                 break;
         }
@@ -149,7 +156,7 @@ static LayoutUnit excludedMarkerLogicalLeftOffsetFor(const RenderBlockFlow& firs
     }
 
     // The offsets above are inline start relative (negative means further towards the inline start), while what we return is a logical left offset, so in a right to left inline direction it points the other way.
-    if (!listItem.writingMode().isLogicalLeftInlineStart())
+    if (!isLeftToRight)
         return -(toEnclosingListItem + toAssociatedListItem);
     return toEnclosingListItem + toAssociatedListItem;
 }
@@ -408,13 +415,18 @@ void RenderListItem::updateValue()
     }
 }
 
+static RenderImage* imageForMarker(const RenderListOutsideMarker& marker)
+{
+    if (listMarkerHasContent(marker.style(), marker.document()) || !listMarkerImage(marker.style()))
+        return nullptr;
+    CheckedPtr contentContainer = marker.contentContainer();
+    return contentContainer ? dynamicDowncast<RenderImage>(contentContainer->firstChild()) : nullptr;
+}
+
 RenderImage* RenderListItem::markerImage() const
 {
     CheckedPtr marker = markerBox();
-    if (!marker || listMarkerHasContent(marker->style(), document()) || !listMarkerImage(marker->style()))
-        return nullptr;
-    CheckedPtr contentContainer = marker->contentContainer();
-    return contentContainer ? dynamicDowncast<RenderImage>(contentContainer->firstChild()) : nullptr;
+    return marker ? imageForMarker(*marker) : nullptr;
 }
 
 LayoutSize RenderListItem::markerImageSize(const Style::Image& image) const
@@ -596,6 +608,61 @@ void RenderListItem::layoutBlock(RelayoutChildren relayoutChildren, LayoutUnit p
     addOverflowFromContainedBox(*excludedMarker);
 }
 
+static std::pair<float, float> layoutBoundsForMarkerText(const Style::ComputedStyle& style, const String& text)
+{
+    // FIXME: This should be part of InlineBoxBuilder (webkit.org/b/294342)
+    // This is essentially what we do in LineBoxBuilder::enclosingAscentDescentWithFallbackFonts.
+    auto ascentAndDescent = [&](auto& fontMetrics) {
+        auto ascent = fontMetrics.ascent();
+        auto descent = fontMetrics.descent();
+        auto halfLeading = (fontMetrics.lineSpacing() - (ascent + descent)) / 2.f;
+        return std::pair<float, float> { ascent + halfLeading, descent + halfLeading };
+    };
+    auto& metricsOfPrimaryFont = style.metricsOfPrimaryFont();
+    auto primaryFontHeight = metricsOfPrimaryFont.height();
+
+    if (style.textAutosizingAdjustedLineHeight().isNormal()) {
+        auto maxAscentAndDescent = ascentAndDescent(metricsOfPrimaryFont);
+
+        for (Ref fallbackFont : Layout::TextUtil::fallbackFontsForText(text, style, Layout::TextUtil::IncludeHyphen::No)) {
+            auto& fontMetrics = fallbackFont->fontMetrics();
+            if (primaryFontHeight >= fontMetrics.height()) {
+                // FIXME: Figure out why certain symbols (e.g. disclosure-open) would initiate fallback fonts with just slightly different (subpixel) metrics.
+                // This is mainly about preserving legacy behavior.
+                continue;
+            }
+            auto ascentDescent = ascentAndDescent(fontMetrics);
+            maxAscentAndDescent.first = std::max(maxAscentAndDescent.first, ascentDescent.first);
+            maxAscentAndDescent.second = std::max(maxAscentAndDescent.second, ascentDescent.second);
+        }
+        return { maxAscentAndDescent.first, maxAscentAndDescent.second };
+    }
+
+    auto primaryFontAscentAndDescent = ascentAndDescent(metricsOfPrimaryFont);
+    auto halfLeading = (style.usedLineHeight() - (primaryFontAscentAndDescent.first + primaryFontAscentAndDescent.second)) / 2.f;
+    return { primaryFontAscentAndDescent.first + halfLeading, primaryFontAscentAndDescent.second + halfLeading };
+}
+
+static std::pair<float, float> excludedMarkerLayoutBounds(const RenderListOutsideMarker& marker, const String& markerText)
+{
+    CheckedPtr content = marker.contentContainer();
+    if (!content) {
+        ASSERT_NOT_REACHED();
+        return { };
+    }
+
+    if (CheckedPtr image = imageForMarker(marker))
+        return { image->logicalHeight().toFloat(), 0.f };
+
+    CheckedRef style = marker.style();
+    if (listMarkerHasContent(style, protect(marker.document()))) {
+        auto contentLogicalHeight = content->logicalHeight();
+        auto contentBaseline = content->firstLineBaseline().value_or(contentLogicalHeight);
+        return { contentBaseline.toFloat(), (contentLogicalHeight - contentBaseline).toFloat() };
+    }
+    return layoutBoundsForMarkerText(style, markerText);
+}
+
 void RenderListItem::layoutExcludedChildren(RelayoutChildren relayoutChildren)
 {
     CheckedPtr excludedMarker = this->excludedMarker();
@@ -620,11 +687,16 @@ void RenderListItem::layoutExcludedChildren(RelayoutChildren relayoutChildren)
     excludedMarker->setIsExcludedFromNormalLayout(true);
     if (relayoutChildren == RelayoutChildren::Yes)
         excludedMarker->setNeedsLayout(MarkingBehavior::OnlyThis);
-    auto oldLayoutBounds = excludedMarker->layoutBounds();
+    auto markerNeedsLayout = excludedMarker->needsLayout();
     excludedMarker->layoutIfNeeded();
 
-    if (m_excludedMarkerPosition && excludedMarker->layoutBounds() != oldLayoutBounds)
-        invalidateExcludedMarkerContainer();
+    if (markerNeedsLayout) {
+        auto layoutBounds = excludedMarkerLayoutBounds(*excludedMarker, markerText());
+        // The line the marker is aligned with made room for it, so it has to be laid out again when the marker needs a different amount.
+        if (m_excludedMarkerPosition && layoutBounds != m_markerLayoutBounds)
+            invalidateExcludedMarkerContainer();
+        m_markerLayoutBounds = layoutBounds;
+    }
 
     RenderBlockFlow::layoutExcludedChildren(relayoutChildren);
 }
@@ -672,6 +744,18 @@ RenderListOutsideMarker* RenderListItem::markerBox() const
     return dynamicDowncast<RenderListOutsideMarker>(m_marker.get());
 }
 
+RenderListItem* RenderListItem::listItemForMarker(const RenderObject& marker)
+{
+    // An outside marker is its list item's child and an inside marker an anonymous inline box in its content, so find
+    // the list item whose marker it is.
+    for (CheckedPtr ancestor = marker.parent(); ancestor; ancestor = ancestor->parent()) {
+        auto* listItem = dynamicDowncast<RenderListItem>(ancestor);
+        if (listItem && listItem->markerRenderer() == &marker)
+            return listItem;
+    }
+    return nullptr;
+}
+
 String RenderListItem::markerText(ListMarkerIncludeSuffix includeSuffix) const
 {
     CheckedPtr marker = m_marker.get();
@@ -694,6 +778,13 @@ String RenderListItem::markerText(ListMarkerIncludeSuffix includeSuffix) const
 
     auto textContent = listMarkerTextContent(marker->style(), const_cast<RenderListItem&>(*this));
     return includeSuffix == ListMarkerIncludeSuffix::Yes ? textContent.textWithSuffix : textContent.textWithoutSuffix().toString();
+}
+
+String RenderListItem::markerText(const RenderObject& marker, ListMarkerIncludeSuffix includeSuffix)
+{
+    CheckedPtr listItem = listItemForMarker(marker);
+    // A marker that is being detached from its item has no item to ask.
+    return listItem ? listItem->markerText(includeSuffix) : String();
 }
 
 void RenderListItem::usedCounterDirectivesChanged()
@@ -819,7 +910,7 @@ RenderListItem::FirstFormattedLineCandidate RenderListItem::firstFormattedLineRo
                     break;
                 }
                 // An inside marker takes a line ahead of the block, so only an outside marker follows the content in.
-                if (is<RenderListOutsideMarker>(marker)) {
+                if (marker.isOutsideListMarker()) {
                     if (CheckedPtr leadingBlock = dynamicDowncast<RenderBlock>(firstContentfulChild(inlineBox.get()))) {
                         if (auto firstFormattedLineRoot = firstFormattedLineRootIn(*leadingBlock))
                             return { firstFormattedLineRoot, { } };

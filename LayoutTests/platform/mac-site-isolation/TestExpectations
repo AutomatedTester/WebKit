@@ -41,7 +41,6 @@ imported/w3c/web-platform-tests/html/browsers/origin/inheritance/about-blank-pop
 http/tests/inspector/network/resource-sizes-network.html [ Pass Failure Timeout ]
 http/tests/inspector/network/fetch-response-body-304.html [ Failure ]
 webkit.org/b/318430 http/tests/inspector/network/clear-non-buffered-resource-data-on-navigate.html [ Failure ]
-http/tests/websocket/tests/hybi/inspector/handshake-error.html [ Failure ]
 http/tests/media/media-stream/speech-recognition-iframe-allow-attribute.html [ Failure ]
 webkit.org/b/311836 http/tests/site-isolation/inspector/page/set-emulated-media-cross-origin-iframe.html [ Failure ]
 http/tests/misc/will-send-request-returns-null-on-redirect.html [ Failure ]
@@ -75,9 +74,6 @@ webkit.org/b/316732 http/tests/inspector/dom/cross-domain-inspected-node-access.
 webkit.org/b/327622 http/tests/inspector/network/intercept-request-with-response.html [ Failure ]
 webkit.org/b/330198 inspector/timeline/timeline-event-RenderingFrame.html [ Failure ]
 webkit.org/b/330867 http/tests/inspector/network/set-extra-http-headers.html [ Failure ]
-webkit.org/b/330879 fast/history/redirect-via-iframe.html [ Failure ]
-webkit.org/b/330879 fast/history/same-document-iframes-changing-fragment.html [ Failure ]
-webkit.org/b/330879 fast/history/same-document-iframes-changing-pushstate.html [ Failure ]
 webkit.org/b/330882 http/tests/inspector/network/fetch-network-data.html [ Failure ]
 webkit.org/b/330882 http/tests/inspector/network/har/har-page.html [ Failure ]
 webkit.org/b/330882 http/tests/inspector/network/har/har-page-aggressive-gc.html [ Failure ]
@@ -99,11 +95,6 @@ webkit.org/b/327494 http/tests/inspector/network/local-resource-override-script-
 webkit.org/b/327494 http/tests/inspector/network/resource-response-inspector-override.html [ Failure ]
 webkit.org/b/327494 inspector/network/interceptContinue.html [ Failure ]
 webkit.org/b/327495 http/tests/websocket/tests/hybi/inspector/before-load.html [ Failure ]
-webkit.org/b/327495 http/tests/websocket/tests/hybi/inspector/binary.html [ Failure ]
-webkit.org/b/327495 http/tests/websocket/tests/hybi/inspector/client-close.html [ Failure ]
-webkit.org/b/327495 http/tests/websocket/tests/hybi/inspector/send-and-receive.html [ Failure ]
-webkit.org/b/327495 http/tests/websocket/tests/hybi/inspector/send-and-recieve-debugger.html [ Failure ]
-webkit.org/b/327495 http/tests/websocket/tests/hybi/inspector/server-close.html [ Failure ]
 webkit.org/b/327495 http/tests/websocket/tests/hybi/inspector/set-extra-http-headers.html [ Failure ]
 webkit.org/b/327495 webkit.org/b/327496 http/tests/websocket/tests/hybi/inspector/resolveWebSocket.html [ Failure ]
 webkit.org/b/330351 inspector/dom/focus.html [ Failure ]
@@ -129,6 +120,15 @@ inspector/unit-tests/target-manager.html [ Failure ]
 
 # rdar://178066625
 imported/w3c/web-platform-tests/html/user-activation/propagation-crossorigin.sub.html [ Failure ]
+
+# History traversals to an entry involving a cross-site redirect time out with Site Isolation.
+webkit.org/b/332348 imported/w3c/web-platform-tests/html/user-activation/traverse-after-crossorigin-redirect.https.html?no-store [ Failure ]
+webkit.org/b/332348 imported/w3c/web-platform-tests/html/user-activation/traverse-after-crossorigin-redirect.https.html?store [ Failure ]
+webkit.org/b/332348 imported/w3c/web-platform-tests/html/user-activation/traverse-refetch-through-crossorigin-redirect.https.html [ Failure ]
+
+# A popup shares its browsing context group with its opener, so its cross-site navigation keeps the group, and
+# with Site Isolation the outgoing document is not put in the back/forward cache (unless in-place caching is on).
+imported/w3c/web-platform-tests/html/user-activation/traverse-keeps-own-activation.https.html?store [ Failure ]
 
 # Document-Isolation-Policy requires site isolation.
 imported/w3c/web-platform-tests/html/document-isolation-policy [ Pass ]

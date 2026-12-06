@@ -280,6 +280,12 @@ void WebInspectorBackend::timelineRecordingChanged(bool active)
     protect(WebProcess::singleton().parentProcessConnection())->send(Messages::WebInspectorBackendProxy::TimelineRecordingChanged(active), m_page->identifier());
 }
 
+void WebInspectorBackend::takeTimelineScreenshot(const WebCore::IntRect& rect, double timestamp, CompletionHandler<void()>&& completionHandler)
+{
+    // The UI process takes the screenshot of every process's frames and sends the record to the frontend itself.
+    protect(WebProcess::singleton().parentProcessConnection())->sendWithAsyncReply(Messages::WebInspectorBackendProxy::TakeTimelineScreenshot(rect, timestamp), WTF::move(completionHandler), m_page->identifier());
+}
+
 void WebInspectorBackend::showPaintRectsChanged(bool show)
 {
     // Forward the main-frame process's paint-rects toggle to the UIProcess, which fans it out to the
@@ -396,7 +402,7 @@ void WebInspectorBackend::ensureNetworkInstrumentationForFrame(LocalFrame& frame
     };
 
     CheckedRef resourceDataStore = m_resourceDataStore.get();
-    auto proxy = makeUnique<FrameNetworkAgentProxy>(webContext, *page, resourceDataStore.get(), m_extraRequestHeaders);
+    auto proxy = makeUnique<FrameNetworkAgentProxy>(webContext, *page, frameID, resourceDataStore.get(), m_extraRequestHeaders);
     std::ignore = proxy->enable();
     m_frameNetworkAgentProxies.add(frameID, WTF::move(proxy));
 }
@@ -498,6 +504,26 @@ void WebInspectorBackend::getSerializedCertificate(ResourceLoaderIdentifier reso
     // See getResponseBody: a genuine failure must carry a non-empty message (empty is connection loss).
     ASSERT(result.has_value() || !result.error().isEmpty());
     completionHandler(WTF::move(result));
+}
+
+void WebInspectorBackend::resolveWebSocket(uint64_t channelID, const String& objectGroup, CompletionHandler<void(std::expected<String, String>&&)>&& completionHandler)
+{
+    RefPtr page = m_page;
+    RefPtr corePage = page ? page->corePage() : nullptr;
+    if (!corePage) {
+        completionHandler(makeUnexpected("Inspected page is gone"_s));
+        return;
+    }
+
+    auto result = Inspector::ResourceUtilities::resolveWebSocketInFrame(*corePage, channelID, objectGroup);
+    if (!result) {
+        ASSERT(!result.error().isEmpty());
+        completionHandler(makeUnexpected(result.error()));
+        return;
+    }
+
+    Ref remoteObject = WTF::move(result.value());
+    completionHandler(remoteObject->toJSONString());
 }
 
 void WebInspectorBackend::loadResource(WebCore::FrameIdentifier frameID, const String& url, CompletionHandler<void(std::expected<std::tuple<String, String, int>, String>&&)>&& completionHandler)

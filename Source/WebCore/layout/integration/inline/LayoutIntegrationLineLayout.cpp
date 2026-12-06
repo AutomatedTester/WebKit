@@ -28,6 +28,7 @@
 
 #include "BlockFormattingState.h"
 #include "BlockLayoutState.h"
+#include "BlockPainter.h"
 #include "EventRegion.h"
 #include "FloatingObjects.h"
 #include "FontCascadeInlines.h"
@@ -525,10 +526,8 @@ LineLayout::ExcludedMarkerList LineLayout::excludedMarkersForFirstFormattedLine(
 
     auto layoutBounds = Vector<Layout::InlineLayoutState::AscentAndDescent> { };
     layoutBounds.reserveInitialCapacity(listItems.size());
-    for (auto& listItem : listItems) {
-        CheckedPtr marker = listItem->markerBox();
-        layoutBounds.append(marker->layoutBounds());
-    }
+    for (auto& listItem : listItems)
+        layoutBounds.append(listItem->markerLayoutBounds());
     layoutState.setExcludedMarkerLayoutBounds(WTF::move(layoutBounds));
 
     return listItems;
@@ -590,13 +589,25 @@ void LineLayout::setExcludedMarkerPositions(const ExcludedMarkerList& excludedMa
         auto markerLogicalTop = [&]() -> float {
             if (firstContentfulLine->baselineType() == FontBaseline::Ideographic)
                 return lineBoxLogicalRect.y() + (lineBoxLogicalRect.height() - marker->logicalHeight().toFloat()) / 2;
-            auto markerAscent = marker->isImage() ? marker->logicalHeight().toFloat() : protect(marker->style())->metricsOfPrimaryFont().ascent(FontBaseline::Alphabetic);
+            auto markerAscent = [&] -> float {
+                if (marker->isImage())
+                    return marker->logicalHeight().toFloat();
+                // A marker with `content` is the box of its content, aligned by the content's first baseline.
+                if (CheckedPtr content = marker->contentContainer(); content && listMarkerHasContent(marker->style(), protect(marker->document())))
+                    return content->firstLineBaseline().value_or(content->logicalHeight()).toFloat();
+                return protect(marker->style())->metricsOfPrimaryFont().ascent(FontBaseline::Alphabetic);
+            }();
             return lineBoxLogicalRect.y() + firstContentfulLine->baseline() - markerAscent;
         }();
-        auto markerMarginStart = marker->marginStart(flow().writingMode()).toFloat();
-        auto markerLogicalLeft = isLeftToRight ? lineStartEdge + markerMarginStart : lineStartEdge - markerMarginStart - marker->logicalWidth().toFloat();
+        // The marker goes on the inline start side of its list item, in the list item's writing mode (css-lists-3
+        // marker-side: match-self), which is the line's end side when the line runs the other way.
+        auto listItemIsLeftToRight = listItem->writingMode().isLogicalLeftInlineStart();
+        auto isOnLineStart = listItemIsLeftToRight == isLeftToRight;
+        auto markerEdge = isOnLineStart ? lineStartEdge : listItemIsLeftToRight ? lineBoxLogicalRect.x() : lineBoxLogicalRect.maxX();
+        auto markerMarginStart = marker->marginStart(listItem->writingMode()).toFloat();
+        auto markerLogicalLeft = listItemIsLeftToRight ? markerEdge + markerMarginStart : markerEdge - markerMarginStart - marker->logicalWidth().toFloat();
         auto topLeft = FloatPoint { markerLogicalLeft, markerLogicalTop };
-        listItem->setExcludedMarkerPosition({ flow(), topLeft, isLineStartConstrainedByFloat });
+        listItem->setExcludedMarkerPosition({ flow(), topLeft, isOnLineStart && isLineStartConstrainedByFloat });
     }
 }
 
@@ -864,14 +875,16 @@ void LineLayout::updateRenderTreePositions(const Vector<LineAdjustment>& lineAdj
             ASSERT(renderer->layer());
             CheckedRef layer = *renderer->layer();
             auto borderBoxLogicalTopLeft = Layout::BoxGeometry::borderBoxTopLeft(logicalGeometry);
-            auto previousStaticPosition = LayoutPoint { layer->staticInlinePosition(), layer->staticBlockPosition() };
-            auto delta = borderBoxLogicalTopLeft - previousStaticPosition;
-            auto hasStaticInlinePositioning = layoutBox->style().hasStaticInlinePosition(renderer->isHorizontalWritingMode());
 
             if (layoutBox->style().originalDisplay().isInlineType()) {
+                auto previousStaticPosition = LayoutPoint { layer->staticInlinePosition(), layer->staticBlockPosition() };
+                auto delta = borderBoxLogicalTopLeft - previousStaticPosition;
+                auto isHorizontalWritingMode = blockFlow->writingMode().isHorizontal();
+                auto inlineDelta = layoutBox->style().hasStaticInlinePosition(isHorizontalWritingMode) ? delta.width() : 0_lu;
+                auto blockDelta = layoutBox->style().hasStaticBlockPosition(isHorizontalWritingMode) ? delta.height() : 0_lu;
+
                 blockFlow->setStaticInlinePositionForChild(renderer, borderBoxLogicalTopLeft.x());
-                if (hasStaticInlinePositioning)
-                    renderer->move(delta.width(), delta.height());
+                renderer->move(isHorizontalWritingMode ? inlineDelta : blockDelta, isHorizontalWritingMode ? blockDelta : inlineDelta);
             }
 
             layer->setStaticBlockPosition(borderBoxLogicalTopLeft.y());
@@ -1558,7 +1571,7 @@ void LineLayout::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset, con
             return;
         if (!layerRenderer) {
             // Shortcut block-only painting.
-            protect(flow())->paintBlockLevelContentInInline(paintInfo, paintOffset);
+            Paint::BlockPainter { protect(flow()), paintInfo, paintOffset }.paintBlockLevelContentInInline();
             return;
         }
     }

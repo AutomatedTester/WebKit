@@ -65,10 +65,12 @@ GridLanesResult GridLanesLayout::placeGridLanesItems(const GridTrackSizingAlgori
     for (CheckedRef gridItem : grid.orderIterator().gridItems()) {
         bool isAutoPlacedInGridAxis = !hasDefiniteGridAxisPosition(gridItem, gridAxisDirection());
         auto gridArea = isAutoPlacedInGridAxis ? gridAreaForIndefiniteGridAxisItem(gridItem, fitTolerance) : gridAreaForDefiniteGridAxisItem(gridItem);
-        auto placement = insertIntoGridAndLayoutItem(algorithm, gridItem, gridArea, layoutPhase);
+        layoutGridItem(algorithm, gridItem, gridArea, layoutPhase);
+        auto placement = updateRunningPositions(gridArea, stackingAxisMarginBoxForItem(gridItem));
 
         if (isAutoPlacedInGridAxis)
             m_autoFlowNextCursor = gridAxisSpanFromArea(gridArea).endLine() % gridAxisTracksCount();
+        grid.insert(gridItem, gridArea);
 
         stackingAxisOffsets.set(gridItem.get(), placement.marginBoxStart);
         gridContentSize = std::max(gridContentSize, placement.marginBoxEnd);
@@ -125,7 +127,7 @@ void GridLanesLayout::setItemContainingBlockToGridArea(const GridTrackSizingAlgo
     gridItem.setChildNeedsLayout(MarkingBehavior::OnlyThis);
 }
 
-GridLanesLayout::StackingAxisPlacement GridLanesLayout::insertIntoGridAndLayoutItem(const GridTrackSizingAlgorithm& algorithm, RenderBox& gridItem, const GridArea& area, Phase layoutPhase)
+void GridLanesLayout::layoutGridItem(const GridTrackSizingAlgorithm& algorithm, RenderBox& gridItem, const GridArea& area, Phase layoutPhase)
 {
     auto shouldOverrideLogicalWidth = [&](RenderBox& gridItem, Phase layoutPhase) {
         if (layoutPhase == Phase::Layout)
@@ -148,10 +150,10 @@ GridLanesLayout::StackingAxisPlacement GridLanesLayout::insertIntoGridAndLayoutI
     if (shouldOverrideLogicalWidth(gridItem, layoutPhase))
         gridItem.setOverridingBorderBoxLogicalWidth(calculateGridLanesIntrinsicLogicalWidth(gridItem, layoutPhase));
 
-    m_renderGrid->currentGrid().insert(gridItem, area);
+    // The item is inserted into the grid once its tracks are settled.
+    m_renderGrid->currentGrid().setGridItemArea(gridItem, area);
     setItemContainingBlockToGridArea(algorithm, gridItem);
     gridItem.layoutIfNeeded();
-    return updateRunningPositions(gridItem, area);
 }
 
 LayoutUnit GridLanesLayout::stackingAxisMarginBoxForItem(const RenderBox& gridItem)
@@ -172,26 +174,31 @@ LayoutUnit GridLanesLayout::stackingAxisMarginBoxForItem(const RenderBox& gridIt
     return marginBoxSize;
 }
 
-GridLanesLayout::StackingAxisPlacement GridLanesLayout::updateRunningPositions(const RenderBox& gridItem, const GridArea& area)
+GridLanesLayout::StackingAxisPlacement GridLanesLayout::updateRunningPositions(const GridArea& area, LayoutUnit marginBoxSize)
 {
     auto gridAxisSpan = gridAxisSpanFromArea(area);
     ASSERT(gridAxisSpan.startLine() < m_runningPositions.size() && gridAxisSpan.endLine() <= m_runningPositions.size());
     gridAxisSpan.clamp(m_runningPositions.size());
 
     LayoutUnit previousRunningPosition;
-    for (auto line : gridAxisSpan)
-        previousRunningPosition = std::max(previousRunningPosition, m_runningPositions[line]);
+    for (auto track : gridAxisSpan)
+        previousRunningPosition = std::max(previousRunningPosition, m_runningPositions[track]);
 
-    auto marginBoxSize = stackingAxisMarginBoxForItem(gridItem);
     auto marginBoxEnd = previousRunningPosition + marginBoxSize;
 
     // "Set the running position of the spanned grid axis tracks to max_pos + outer size + grid-gap.
     // For this purpose, the outer sizes of the box are floored at zero."
     auto runningPosition = previousRunningPosition + std::max(0_lu, marginBoxSize) + m_stackingAxisGridGap;
-    for (auto span : gridAxisSpan)
-        m_runningPositions[span] = runningPosition;
+    for (auto track : gridAxisSpan)
+        m_runningPositions[track] = runningPosition;
 
     return { previousRunningPosition, marginBoxEnd };
+}
+
+// "A collapsed grid track cannot accept placement of auto-placed items."
+bool GridLanesLayout::tracksAcceptAutoPlacedItem(unsigned startLine, unsigned trackCount) const
+{
+    return !m_renderGrid->currentGrid().containsEmptyAutoRepeatTrack(gridAxisDirection(), GridSpan::translatedDefiniteGridSpan(startLine, startLine + trackCount));
 }
 
 LayoutUnit GridLanesLayout::maxRunningPositionForSpan(unsigned startLine, unsigned spanLength) const
@@ -216,6 +223,11 @@ GridArea GridLanesLayout::gridAreaForIndefiniteGridAxisItem(const RenderBox& ite
         if (startingLine + itemSpanLength > gridAxisTracksCount())
             startingLine = 0;
 
+        for (unsigned attempt = 0; attempt < gridAxisTracksCount() && !tracksAcceptAutoPlacedItem(startingLine, itemSpanLength); ++attempt) {
+            if (++startingLine + itemSpanLength > gridAxisTracksCount())
+                startingLine = 0;
+        }
+
         auto gridAxisPosition = GridSpan::translatedDefiniteGridSpan(startingLine, startingLine + itemSpanLength);
         return gridAreaFromGridAxisSpan(gridAxisPosition);
     }
@@ -226,14 +238,18 @@ GridArea GridLanesLayout::gridAreaForIndefiniteGridAxisItem(const RenderBox& ite
     // Step 1: Find the absolute shortest position across all tracks
     auto maxStartingLine = gridAxisLines - itemSpanLength;
     LayoutUnit absoluteShortest = LayoutUnit::max();
-    for (unsigned i = 0; i < maxStartingLine; i++)
-        absoluteShortest = std::min(absoluteShortest, maxRunningPositionForSpan(i, itemSpanLength));
+    for (unsigned startingLine = 0; startingLine < maxStartingLine; ++startingLine) {
+        if (tracksAcceptAutoPlacedItem(startingLine, itemSpanLength))
+            absoluteShortest = std::min(absoluteShortest, maxRunningPositionForSpan(startingLine, itemSpanLength));
+    }
 
     // Step 2: Find first position within tolerance of shortest, starting from the cursor position.
     unsigned smallestMaxPosLine = 0;
     auto autoFlowNextCursorShift = (m_autoFlowNextCursor > maxStartingLine) ? 0 : m_autoFlowNextCursor;
-    for (unsigned i = 0; i < maxStartingLine; i++) {
-        auto startingLine = (autoFlowNextCursorShift + i) % maxStartingLine;
+    for (unsigned offsetFromCursor = 0; offsetFromCursor < maxStartingLine; ++offsetFromCursor) {
+        auto startingLine = (autoFlowNextCursorShift + offsetFromCursor) % maxStartingLine;
+        if (!tracksAcceptAutoPlacedItem(startingLine, itemSpanLength))
+            continue;
 
         auto maxPosForCurrentStartingLine = maxRunningPositionForSpan(startingLine, itemSpanLength);
 

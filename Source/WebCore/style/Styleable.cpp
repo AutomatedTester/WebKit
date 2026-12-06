@@ -81,23 +81,19 @@ const std::optional<const Styleable> Styleable::fromRenderer(const RenderElement
     switch (*pseudoElementType) {
     case PseudoElementType::Backdrop:
         for (auto& topLayerElement : renderer.document().topLayerElements()) {
-            if (topLayerElement->renderer() && topLayerElement->renderer()->pseudoElementRenderer(PseudoElementType::Backdrop) == &renderer)
+            if (CheckedPtr topLayerRenderer = topLayerElement->renderer(); topLayerRenderer && topLayerRenderer->pseudoElementRenderer(PseudoElementType::Backdrop) == &renderer)
                 return Styleable(topLayerElement.get(), Style::PseudoElementIdentifier { PseudoElementType::Backdrop });
         }
         break;
     case PseudoElementType::Marker: {
-        auto* ancestor = renderer.parent();
-        while (ancestor) {
-            auto* renderListItem = dynamicDowncast<RenderListItem>(ancestor);
-            if (renderListItem && ancestor->element() && renderListItem->markerRenderer() == &renderer)
-                return Styleable(*ancestor->element(), Style::PseudoElementIdentifier { PseudoElementType::Marker });
-            ancestor = ancestor->parent();
-        }
+        auto* renderListItem = RenderListItem::listItemForMarker(renderer);
+        if (renderListItem && renderListItem->element())
+            return Styleable(*renderListItem->element(), Style::PseudoElementIdentifier { PseudoElementType::Marker });
         break;
     }
     case PseudoElementType::Checkmark:
     case PseudoElementType::PickerIcon: {
-        auto* ancestor = renderer.parent();
+        CheckedPtr ancestor = renderer.parent();
         while (ancestor) {
             if (ancestor->element() && ancestor->pseudoElementRenderer(*pseudoElementType) == &renderer)
                 return Styleable(*ancestor->element(), Style::PseudoElementIdentifier { *pseudoElementType });
@@ -151,7 +147,7 @@ RenderElement* Styleable::renderer() const
     case PseudoElementType::Backdrop:
     case PseudoElementType::Checkmark:
     case PseudoElementType::PickerIcon:
-        if (auto* hostRenderer = element->renderer())
+        if (CheckedPtr hostRenderer = element->renderer())
             return hostRenderer->pseudoElementRenderer(pseudoElementIdentifier->type).get();
         break;
     case PseudoElementType::Before:
@@ -694,9 +690,8 @@ static void updateCSSTransitionsForStyleableAndProperty(const Styleable& styleab
         ASSERT(matchingTransition);
         auto delay = Seconds(matchingTransition->delay().value);
         auto duration = Seconds(matchingTransition->duration().value);
-        auto& reversingAdjustedStartStyle = beforeChangeStyle;
         auto reversingShorteningFactor = 1;
-        createCSSTransition(beforeChangeStyle, delay, duration, reversingAdjustedStartStyle, reversingShorteningFactor);
+        createCSSTransition(beforeChangeStyle, delay, duration, beforeChangeStyle, reversingShorteningFactor);
         ASSERT(styleable.hasRunningTransitionForProperty(property));
         hasRunningTransition = true;
     } else if (styleable.hasCompletedTransitionForProperty(property) && !propertyInStyleMatchesValueForTransitionInMap(property, afterChangeStyle, styleable.ensureCompletedTransitionsByProperty(), document)) {
