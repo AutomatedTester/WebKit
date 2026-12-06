@@ -172,9 +172,7 @@ Ref<WebFrame> WebFrame::createSubframe(WebPage& page, WebFrame& parent, const At
     auto effectiveSandboxFlags = ownerElement.sandboxFlags();
     if (RefPtr parentLocalFrame = parent.coreLocalFrame())
         effectiveSandboxFlags.add(parentLocalFrame->effectiveSandboxFlags());
-    auto effectiveReferrerPolicy = ownerElement.referrerPolicy();
-    if (RefPtr localTopDocument = page.localTopDocument())
-        effectiveReferrerPolicy = resolveEmptyReferrerPolicy(effectiveReferrerPolicy, localTopDocument->referrerPolicy());
+    auto effectiveReferrerPolicy = resolveEmptyReferrerPolicy(ownerElement.referrerPolicy(), protect(ownerElement.document())->referrerPolicy());
 
     auto frameID = WebCore::generateFrameIdentifier();
     auto frame = create(page, frameID);
@@ -488,6 +486,9 @@ DidCacheOutgoingDocument WebFrame::loadDidCommitInAnotherProcess(WebCore::Proces
     newFrame->setHostingProcessIdentifier(hostingProcessID);
     m_coreFrame = newFrame.get();
 
+    if (corePage->focusController().focusedFrame() == localFrame.get())
+        corePage->focusController().setFocusedFrame(newFrame.ptr(), WebCore::BroadcastFocusedFrame::No);
+
     if (parent)
         parent->tree().replaceChild(*localFrame, newFrame);
     else {
@@ -507,9 +508,6 @@ DidCacheOutgoingDocument WebFrame::loadDidCommitInAnotherProcess(WebCore::Proces
     newFrame->tree().setSpecifiedName(localFrame->tree().specifiedName());
     if (ownerRenderer)
         ownerRenderer->setWidget(newFrame->view());
-
-    if (corePage->focusController().focusedFrame() == localFrame.get())
-        corePage->focusController().setFocusedFrame(newFrame.ptr(), WebCore::BroadcastFocusedFrame::No);
 
     if (ownerElement)
         ownerElement->scheduleInvalidateStyleAndLayerComposition();

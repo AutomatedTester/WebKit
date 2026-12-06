@@ -43,6 +43,7 @@
 #import <WebCore/DocumentEventLoop.h>
 #import <WebCore/FloatPoint3D.h>
 #import <WebCore/GPU.h>
+#import <WebCore/GraphicsContext.h>
 #import <WebCore/GraphicsLayer.h>
 #import <WebCore/GraphicsLayerContentsDisplayDelegate.h>
 #import <WebCore/HTMLModelElement.h>
@@ -50,6 +51,7 @@
 #import <WebCore/ModelPlayerAnimationState.h>
 #import <WebCore/ModelPlayerGraphicsLayerConfiguration.h>
 #import <WebCore/ModelPlayerTransformState.h>
+#import <WebCore/NativeImage.h>
 #import <WebCore/Navigator.h>
 #import <WebCore/Page.h>
 #import <WebCore/PlatformCALayer.h>
@@ -164,7 +166,7 @@ WebModelPlayer::WebModelPlayer(WebCore::Page& page, WebCore::ModelPlayerClient& 
 #if HAVE(SUPPORT_HDR_DISPLAY) && ENABLE(PIXEL_FORMAT_RGBA16F)
     updateScreenHeadroomFromPage();
 
-    if (RefPtr document = page.localTopDocument()) {
+    if (RefPtr document = clientDocument()) {
         lazyInitialize(m_screenPropertiesChangedObserver, ScreenPropertiesChangedObserver::create([weakThis = ThreadSafeWeakPtr { *this }](WebCore::PlatformDisplayID displayID) {
             RefPtr protectedThis { weakThis };
             if (!protectedThis)
@@ -207,6 +209,12 @@ const WebModelPlayer::HostedModel* WebModelPlayer::hostedModel(WebCore::NodeIden
     return it == m_hostedModels.end() ? nullptr : it->value.ptr();
 }
 
+RefPtr<WebCore::Document> WebModelPlayer::clientDocument() const
+{
+    RefPtr client { m_client };
+    return client ? client->modelPlayerDocument() : nullptr;
+}
+
 double WebModelPlayer::duration(WebCore::NodeIdentifier nodeID) const
 {
     CheckedPtr hosted = hostedModel(nodeID);
@@ -241,14 +249,13 @@ bool WebModelPlayer::ensureModelBacking(WebCore::LayoutSize size)
     if (m_currentModel)
         return true;
 
-    RefPtr corePage { m_page };
-    if (!corePage)
+    if (!m_page)
         return false;
     m_renderTextureIndex = 0;
     m_displayTextureIndex = 0;
     m_hasRenderedFrame = false;
     m_isUpdateLoopRunning = false;
-    RefPtr document = corePage->localTopDocument();
+    RefPtr document = clientDocument();
     if (!document)
         return false;
 
@@ -538,13 +545,10 @@ void WebModelPlayer::sizeDidChange(WebCore::LayoutSize size)
 #endif
 
     RefPtr currentModel = m_currentModel;
-    if (!currentModel)
+    if (!currentModel || !m_page)
         return;
 
-    RefPtr corePage { m_page };
-    if (!corePage)
-        return;
-    RefPtr document = corePage->localTopDocument();
+    RefPtr document = clientDocument();
     if (!document)
         return;
 
@@ -742,8 +746,14 @@ RefPtr<WebCore::ImageBuffer> WebModelPlayer::snapshotCurrentFrame(const WebCore:
     if (!imageBuffer)
         return nullptr;
 
-    imageBuffer->flushDrawingContext();
-    currentModel->paintCurrentFrameToImageBuffer(imageBuffer->renderingResourceIdentifier(), m_displayTextureIndex);
+    RefPtr image = currentModel->copyNativeImage(m_displayTextureIndex);
+    if (!image)
+        return nullptr;
+
+    auto& context = imageBuffer->context();
+    WebCore::GraphicsContextStateSaver stateSaver(context);
+    context.setImageInterpolationQuality(WebCore::InterpolationQuality::DoNotInterpolate);
+    context.drawNativeImage(*image, WebCore::FloatRect { { }, imageBuffer->logicalSize() }, WebCore::FloatRect { { }, image->size() }, { WebCore::CompositeOperator::Copy });
     return imageBuffer;
 }
 
@@ -806,14 +816,10 @@ void WebModelPlayer::startUpdateLoopIfNeeded()
 
 void WebModelPlayer::scheduleUpdateIfNeeded()
 {
-    if (!m_isUpdateLoopRunning || m_isUpdateScheduled)
+    if (!m_isUpdateLoopRunning || m_isUpdateScheduled || !m_page)
         return;
 
-    RefPtr corePage { m_page };
-    if (!corePage)
-        return;
-
-    RefPtr document = corePage->localTopDocument();
+    RefPtr document = clientDocument();
     if (!document)
         return;
 

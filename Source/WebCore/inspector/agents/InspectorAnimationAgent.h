@@ -35,6 +35,7 @@
 #include <wtf/CheckedPtr.h>
 #include <wtf/Forward.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/UniqueRef.h>
 #include <wtf/WeakHashMap.h>
 
 namespace WebCore {
@@ -75,6 +76,8 @@ public:
 
     // InspectorInstrumentation
     void willApplyKeyframeEffect(const Styleable&, KeyframeEffect&, const ComputedEffectTiming&);
+    void didChangeStyleOriginatedAnimationPhase(StyleOriginatedAnimation&, AnimationEffectPhase previousPhase, AnimationEffectPhase);
+    void willDestroyStyleOriginatedAnimation(StyleOriginatedAnimation&);
     void didChangeWebAnimationName(WebAnimation&);
     void didSetWebAnimationEffect(WebAnimation&);
     void didChangeWebAnimationEffectTiming(WebAnimation&);
@@ -100,6 +103,7 @@ private:
     void reset();
 
     void stopTrackingStyleOriginatedAnimation(StyleOriginatedAnimation&);
+    void setTrackingUpdateDetails(Inspector::Protocol::Animation::TrackingUpdate&, const Styleable&, StyleOriginatedAnimation&);
 
     const UniqueRef<Inspector::AnimationFrontendDispatcher> m_frontendDispatcher;
     const Ref<Inspector::AnimationBackendDispatcher> m_backendDispatcher;
@@ -121,7 +125,7 @@ private:
         Inspector::Protocol::Animation::AnimationId trackingAnimationId;
         ComputedEffectTiming lastComputedTiming;
     };
-    HashMap<StyleOriginatedAnimation*, UniqueRef<TrackedStyleOriginatedAnimationData>> m_trackedStyleOriginatedAnimationData;
+    WeakHashMap<StyleOriginatedAnimation, UniqueRef<TrackedStyleOriginatedAnimationData>, WeakPtrImplWithEventTargetData> m_trackedStyleOriginatedAnimationData;
 
     WeakHashSet<WebAnimation, WeakPtrImplWithEventTargetData> m_animationsIgnoringEffectChanges;
     WeakHashSet<WebAnimation, WeakPtrImplWithEventTargetData> m_animationsIgnoringTargetChanges;

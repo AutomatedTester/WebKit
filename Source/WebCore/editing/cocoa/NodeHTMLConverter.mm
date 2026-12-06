@@ -881,7 +881,7 @@ RetainPtr<PlatformColor> HTMLConverter::_colorForElement(Element& element, CSSPr
     if (!result.isValid())
         return nil;
     auto platformResult = cocoaColor(result);
-    if ([[PlatformColorClass clearColor] isEqual:platformResult.get()] || ([platformResult alphaComponent] == 0.0))
+    if ([[PlatformColorClass clearColor] isEqual:platformResult.get()] || !result.isVisible())
         return nil;
     return platformResult;
 }
@@ -891,7 +891,7 @@ static PlatformFont *_font(Element& element)
     CheckedPtr renderer = element.renderer();
     if (!renderer)
         return nil;
-    Ref primaryFont = protect(renderer->style().fontCascade())->primaryFont();
+    Ref primaryFont = renderer->style().fontCascade().primaryFont();
     if (primaryFont->attributes().origin == FontOrigin::Remote)
         return [PlatformFontClass systemFontOfSize:defaultFontSize];
     return (__bridge PlatformFont *)primaryFont->ctFont();

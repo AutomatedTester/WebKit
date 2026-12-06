@@ -88,6 +88,7 @@ class HitTestingTransformState;
 class Region;
 namespace Paint {
 class ClipPathScope;
+class ReplicaPainter;
 }
 class RegionContext;
 class RenderFragmentedFlow;
@@ -181,7 +182,7 @@ class RenderLayer final : public UniquelyOwned<RenderLayer> {
 #endif
 public:
     friend class WTF::RefCountedWithInlineWeakPtr<RenderLayer>;
-    friend class RenderReplica;
+    friend class Paint::ReplicaPainter;
     friend class RenderLayerFilters;
     friend class RenderLayerBacking;
     friend class RenderLayerCompositor;
@@ -345,6 +346,7 @@ private:
     }
 
     NODELETE void setAncestorsHaveCompositingDirtyFlag(Compositing);
+    NODELETE void propagateCompositingDirtyFlagsToAncestors();
 
 public:
     bool hasDescendantNeedingCompositingRequirementsTraversal() const { return m_compositingDirtyBits.contains(Compositing::HasDescendantNeedingRequirementsTraversal); }
@@ -1299,7 +1301,7 @@ private:
     void paintTransformedLayerIntoFragments(GraphicsContext&, const LayerPaintingInfo&, OptionSet<PaintLayerFlag>);
     void collectEventRegionForFragments(const LayerFragments&, GraphicsContext&, const LayerPaintingInfo&, OptionSet<PaintBehavior>);
     void collectAccessibilityRegionsForFragments(const LayerFragments&, GraphicsContext&, const LayerPaintingInfo&, OptionSet<PaintBehavior>);
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     void collectAXCustomColorBackdropsForFragments(PaintPhase, const LayerFragments&, GraphicsContext&, const LayerPaintingInfo&, OptionSet<PaintBehavior>);
 #endif
 

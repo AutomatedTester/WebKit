@@ -89,7 +89,7 @@ Vector<MarkedText> MarkedText::subdivide(const Vector<MarkedText>& markedTexts, 
                 }
                 if (frontmost) {
                     auto& frontmostMarkedText = markedTexts[offsets[*frontmost].markedTextIndex];
-                    result.append({ offsetSoFar, offsets[i].value, frontmostMarkedText.type, frontmostMarkedText.marker, frontmostMarkedText.highlightName });
+                    result.append({ offsetSoFar, offsets[i].value, frontmostMarkedText.type, frontmostMarkedText.marker.get(), frontmostMarkedText.highlightName });
                 }
             } else {
                 // The appended marked texts may not be in paint order. We will fix this up at the end of this function.
@@ -97,7 +97,7 @@ Vector<MarkedText> MarkedText::subdivide(const Vector<MarkedText>& markedTexts, 
                     auto index = offsets[j].markedTextIndex;
                     if (!processedMarkedTexts[index]) {
                         auto& markedText = markedTexts[index];
-                        result.append({ offsetSoFar, offsets[i].value, markedText.type, markedText.marker, markedText.highlightName, markedText.priority });
+                        result.append({ offsetSoFar, offsets[i].value, markedText.type, markedText.marker.get(), markedText.highlightName, markedText.priority });
                     }
                 }
             }
@@ -152,12 +152,10 @@ Vector<MarkedText> MarkedText::collectForHighlights(const RenderText& renderer, 
                     else {
                         // Gets the first place such that it > currentPriority.
                         auto it = std::upper_bound(markedTexts.begin(), markedTexts.end(), currentPriority, [](const auto targetMarkedTextPriority, const auto& markedText) {
-                            return targetMarkedTextPriority > markedText.priority;
+                            return targetMarkedTextPriority < markedText.priority;
                         });
 
-                        unsigned insertIndex = (it == markedTexts.end() ? 0 : std::distance(markedTexts.begin(), it) - 1);
-
-                        markedTexts.insert(insertIndex, { highlightStart, highlightEnd, MarkedText::Type::Highlight, nullptr, highlightName, currentPriority });
+                        markedTexts.insert(std::distance(markedTexts.begin(), it), { highlightStart, highlightEnd, MarkedText::Type::Highlight, nullptr, highlightName, currentPriority });
                     }
                 }
             }

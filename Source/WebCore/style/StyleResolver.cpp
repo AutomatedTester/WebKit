@@ -227,7 +227,7 @@ void Resolver::appendAuthorStyleSheets(std::span<const Ref<CSSStyleSheet>> style
     m_ruleSets.appendAuthorStyleSheets(styleSheets, &m_mediaQueryEvaluator, m_inspectorCSSOMWrappers);
 
     if (CheckedPtr renderView = document().renderView())
-        protect(renderView->style().fontCascade())->update(&protect(document())->fontSelector());
+        renderView->style().fontCascade().update(&protect(document())->fontSelector());
 }
 
 KeyframesRuleMap& Resolver::userAgentKeyframes()
@@ -321,12 +321,13 @@ UnadjustedStyle Resolver::unadjustedStyleForElement(Element& element, const Reso
 
     auto elementStyleRelations = commitRelationsToRenderStyle(style, element, collector.styleRelations());
 
-    applyMatchedProperties(state, collector.matchResult(), PropertyCascade::normalProperties());
+    Ref matchResult = collector.releaseMatchResult();
+    applyMatchedProperties(state, matchResult);
 
     return {
         .style = state.takeStyle(),
         .relations = WTF::move(elementStyleRelations),
-        .matchResult = collector.releaseMatchResult()
+        .matchResult = WTF::move(matchResult)
     };
 }
 
@@ -359,12 +360,14 @@ UnadjustedStyle Resolver::unadjustedStyleForCachedMatchResult(Element& element, 
     bool applyPartially = !cachedResult.changedProperties.ids.isEmpty();
 
     auto state = initializeStateAndStyle(element, context, applyPartially ? WTF::move(unadjustedStyle.style) : nullptr);
-    if (!applyPartially) {
+    if (applyPartially)
+        applyMatchedPropertiesPartially(state, protect(*unadjustedStyle.matchResult), WTF::move(cachedResult.changedProperties.ids));
+    else {
+        ASSERT(cachedResult.changedProperties.types == PropertyCascade::normalPropertyTypes());
         state.style()->copyPseudoElementBitsFrom(*unadjustedStyle.style);
         copyRelations(*state.style(), *unadjustedStyle.style);
+        applyMatchedProperties(state, protect(*unadjustedStyle.matchResult));
     }
-
-    applyMatchedProperties(state, protect(*unadjustedStyle.matchResult), WTF::move(cachedResult.changedProperties));
 
     return {
         .style = state.takeStyle(),
@@ -455,7 +458,7 @@ std::unique_ptr<Style::ComputedStyle> Resolver::styleForKeyframe(Element& elemen
         element.document().setHasStyleWithViewportUnits();
 
     CheckedRef parentStyle = *state.parentStyle();
-    Adjuster adjuster(protect(document()), parentStyle, nullptr, !pseudoElementIdentifier ? &element : nullptr);
+    Adjuster adjuster(document(), parentStyle, nullptr, !pseudoElementIdentifier ? &element : nullptr);
     adjuster.adjust(style);
 
     blendingKeyframe.setHasPropertiesWithRevertRuleOrLayer(builder.state().hasRevertRuleOrLayerInKeyframeStyle());
@@ -673,10 +676,10 @@ std::optional<ResolvedStyle> Resolver::styleForPseudoElement(Element& element, c
 
     style->setPseudoElementIdentifier(pseudoElementRequest.identifier());
 
-    applyMatchedProperties(state, protect(collector.matchResult()), PropertyCascade::normalProperties());
+    applyMatchedProperties(state, protect(collector.matchResult()));
 
     CheckedPtr parentBoxStyle = context.parentBoxStyle;
-    Adjuster adjuster(protect(document()), parentStyle, parentBoxStyle.get(), nullptr);
+    Adjuster adjuster(document(), parentStyle, parentBoxStyle.get(), nullptr);
     adjuster.adjust(style);
 
     Adjuster::adjustVisibilityForPseudoElement(style, element);
@@ -774,11 +777,13 @@ void Resolver::clearCachedDeclarationsAffectedByViewportUnits()
     protect(m_matchedDeclarationsCache)->clearEntriesAffectedByViewportUnits();
 }
 
-void Resolver::applyMatchedProperties(State& state, const MatchResult& matchResult, PropertyCascade::IncludedProperties&& includedProperties)
+void Resolver::applyMatchedProperties(State& state, const MatchResult& matchResult)
 {
     auto& style = *state.style();
     auto& parentStyle = *state.parentStyle();
     Ref element = *state.element();
+
+    auto includedProperties = PropertyCascade::normalProperties();
 
     unsigned cacheHash = MatchedDeclarationsCache::computeHash(matchResult, parentStyle.inheritedCustomProperties());
 
@@ -832,8 +837,8 @@ void Resolver::applyMatchedProperties(State& state, const MatchResult& matchResu
 
     if (hasUsableEntry && !cacheResult->entry.isUsableAfterHighPriorityProperties(style)) {
         // High-priority properties may affect resolution of other properties. Kick out the existing cache entry and try again.
-        m_matchedDeclarationsCache.remove(cacheHash);
-        applyMatchedProperties(state, matchResult, PropertyCascade::normalProperties());
+        protect(m_matchedDeclarationsCache)->remove(cacheHash);
+        applyMatchedProperties(state, matchResult);
         return;
     }
 
@@ -844,6 +849,23 @@ void Resolver::applyMatchedProperties(State& state, const MatchResult& matchResu
 
     if (((cacheHash && !cacheResult) || (cacheResult && !cacheResult->inheritedEqual)) && MatchedDeclarationsCache::isCacheable(element, style, parentStyle))
         m_matchedDeclarationsCache.add(style, parentStyle, cacheHash, matchResult);
+}
+
+void Resolver::applyMatchedPropertiesPartially(State& state, const MatchResult& matchResult, Vector<CSSPropertyID, 4>&& properties)
+{
+    ASSERT(!properties.isEmpty());
+    ASSERT(std::ranges::all_of(properties, MatchResultCache::canApplyPartially));
+
+    // The style is a copy of the element's previous style, so there is nothing to copy from the matched declarations cache,
+    // and the result is not added to it since it was not built from scratch.
+    Builder builder(*state.style(), builderContext(state), matchResult, PropertyCascade::IncludedProperties { .types = { }, .ids = WTF::move(properties) });
+    ASSERT(!builder.state().isBuildingHighlightStyle());
+
+    // Partially applied properties are always low-priority.
+    builder.applyNonHighPriorityProperties();
+    builder.adjustAfterApplying();
+
+    setGlobalStateAfterApplyingProperties(builder.state());
 }
 
 void Resolver::setGlobalStateAfterApplyingProperties(const BuilderState& builderState)

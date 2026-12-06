@@ -317,6 +317,7 @@
 #include <JavaScriptCore/JSONObject.h>
 #include <JavaScriptCore/MarkedSpaceInlines.h>
 #include <JavaScriptCore/SourceTaintedness.h>
+#include <wtf/Borrow.h>
 #include <wtf/FileHandle.h>
 #include <wtf/FileSystem.h>
 #include <wtf/HexNumber.h>
@@ -422,7 +423,7 @@
 #include "PaymentCoordinator.h"
 #endif
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 #include <WebKitAdditions/AXCustomColorModeController.h>
 #endif
 
@@ -509,13 +510,22 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(Internals);
 using namespace Inspector;
 using namespace HTMLNames;
 
-class InspectorStubFrontend final : public InspectorFrontendClientLocal, public FrontendChannel {
+class InspectorStubFrontend final : public InspectorFrontendClientLocal, public FrontendChannel, public RefCounted<InspectorStubFrontend> {
     WTF_MAKE_TZONE_ALLOCATED_INLINE(InspectorStubFrontend);
 public:
-    InspectorStubFrontend(Page& inspectedPage, LocalFrame& mainFrame, RefPtr<LocalDOMWindow>&& frontendWindow);
+    static Ref<InspectorStubFrontend> create(Page& inspectedPage, LocalFrame& mainFrame, RefPtr<LocalDOMWindow>&& frontendWindow)
+    {
+        return adoptRef(*new InspectorStubFrontend(inspectedPage, mainFrame, WTF::move(frontendWindow)));
+    }
+
     virtual ~InspectorStubFrontend();
 
+    void ref() const final { RefCounted::ref(); }
+    void deref() const final { RefCounted::deref(); }
+
 private:
+    InspectorStubFrontend(Page& inspectedPage, LocalFrame& mainFrame, RefPtr<LocalDOMWindow>&& frontendWindow);
+
     bool supportsDockSide(DockSide) final { return false; }
     void attachWindow(DockSide) final { }
     void detachWindow() final { }
@@ -687,6 +697,9 @@ void Internals::resetToConsistentState(Page& page)
     page.setSystemImageAnimationEnabled(true);
     if (!page.imageAnimationEnabled())
         page.setImageAnimationEnabled(true);
+#if ENABLE(MODEL_ELEMENT)
+    page.setModelLoadDelaysDisabledForTesting(false);
+#endif
 
     RefPtr localMainFrame = page.localMainFrame();
     if (!localMainFrame)
@@ -1005,8 +1018,8 @@ static String styleValidityToToString(Style::Validity validity)
         return "NoStyleChange"_s;
     case Style::Validity::AnimationInvalid:
         return "AnimationInvalid"_s;
-    case Style::Validity::InlineStyleInvalid:
-        return "InlineStyleInvalid"_s;
+    case Style::Validity::InlineOrPresentationalHintStyleInvalid:
+        return "InlineOrPresentationalHintStyleInvalid"_s;
     case Style::Validity::ElementInvalid:
         return "InlineStyleChange"_s;
     case Style::Validity::SubtreeInvalid:
@@ -1752,7 +1765,7 @@ float Internals::usedOutlineOffset(Element& element)
     CheckedPtr style = element.computedStyle();
     if (!style)
         return 0;
-    return Style::evaluate<float>(Style::effectiveOutlineOffset(*style), style->usedZoomForLength(), style->deviceScaleFactor());
+    return Style::evaluate<float>(Style::effectiveOutlineOffset(*style), style->usedZoomForLength(), element.document().deviceScaleFactor());
 }
 
 String Internals::computedAppleColorFilter(Element& element)
@@ -1760,7 +1773,7 @@ String Internals::computedAppleColorFilter(Element& element)
     return Style::Extractor::appleColorFilterSerializationForTesting(element);
 }
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 void Internals::setAXCustomColorModeElementQuirksForTesting(const String& forceFilterSelector, const String& preserveAuthoredColorsSelector)
 {
     RefPtr document = contextDocument();
@@ -2244,7 +2257,7 @@ bool Internals::isSupportingAV1HardwareDecoder() const
 void Internals::isVP9HardwareDecoderUsed(RTCPeerConnection& connection, DOMPromiseDeferred<IDLBoolean>&& promise)
 {
     connection.gatherDecoderImplementationName([promise = WTF::move(promise)](auto&& name) mutable {
-        promise.resolve(!name.contains("fallback from:"_s) && !name.contains("libvpx"_s));
+        promise.resolve(!name.contains("(software)"_s));
     });
 }
 
@@ -2407,7 +2420,7 @@ ExceptionOr<unsigned> Internals::markerCountForNode(Node& node, const String& ma
     return protect(document->markers())->markersFor(node, markerTypes).size();
 }
 
-ExceptionOr<RenderedDocumentMarker*> Internals::markerAt(Node& node, const String& markerType, unsigned index)
+ExceptionOr<CheckedPtr<RenderedDocumentMarker>> Internals::markerAt(Node& node, const String& markerType, unsigned index)
 {
     Ref document = node.document();
     document->updateLayout(LayoutOptions::IgnorePendingStylesheets);
@@ -2420,8 +2433,8 @@ ExceptionOr<RenderedDocumentMarker*> Internals::markerAt(Node& node, const Strin
 
     auto markers = protect(document->markers())->markersFor(node, markerTypes);
     if (markers.size() <= index)
-        return nullptr;
-    return markers[index].get();
+        return CheckedPtr<RenderedDocumentMarker> { };
+    return CheckedPtr { markers[index].get() };
 }
 
 ExceptionOr<RefPtr<Range>> Internals::markerRangeForNode(Node& node, const String& markerType, unsigned index)
@@ -2460,7 +2473,7 @@ ExceptionOr<String> Internals::dumpMarkerRects(const String& markerTypeString)
     // FIXME: Using fixed precision here for width because of test results that contain numbers with specific precision. Would be nice to update the test results and move to default formatting.
     StringBuilder rectString;
     rectString.append("marker rects: "_s);
-    for (const auto& rect : rects)
+    for (const auto& rect : borrow(rects))
         rectString.append('(', rect.x(), ", "_s, rect.y(), ", "_s, FormattedNumber::fixedPrecision(rect.width()), ", "_s, rect.height(), ") "_s);
     return String { rectString.toString() };
 }
@@ -3018,7 +3031,7 @@ String Internals::rangeAsText(const Range& liveRange)
 static String join(Vector<String>&& strings)
 {
     StringBuilder result;
-    for (auto& string : strings)
+    for (auto& string : borrow(strings))
         result.append(WTF::move(string));
     return result.toString();
 }
@@ -3425,6 +3438,15 @@ bool Internals::hasWritingToolsTextSuggestionMarker(int from, int length)
 {
     return hasMarkerFor(DocumentMarkerType::WritingToolsTextSuggestion, from, length);
 }
+
+bool Internals::writingToolsAvailable() const
+{
+    RefPtr document = contextDocument();
+    if (!document || !document->page())
+        return false;
+
+    return document->page()->chrome().client().writingToolsAvailable();
+}
 #endif
 
 bool Internals::hasTransparentContentMarker(int from, int length)
@@ -3597,7 +3619,7 @@ static ExceptionOr<FindOptions> parseFindOptions(const Vector<String>& optionLis
         { "DoNotTraverseFlatTree"_s, FindOption::DoNotTraverseFlatTree },
     });
     FindOptions result;
-    for (auto& option : optionList) {
+    for (auto& option : borrow(optionList)) {
         bool found = false;
         for (auto& flag : flagList) {
             if (flag.name == option) {
@@ -3825,7 +3847,7 @@ RefPtr<WindowProxy> Internals::openDummyInspectorFrontend(const String& url)
 #endif
 
     auto frontendWindowProxy = window->open(*window, *window, url, emptyAtom(), emptyString()).releaseReturnValue();
-    m_inspectorFrontend = makeUnique<InspectorStubFrontend>(*inspectedPage, *localMainFrame, downcast<LocalDOMWindow>(frontendWindowProxy->window()));
+    m_inspectorFrontend = InspectorStubFrontend::create(*inspectedPage, *localMainFrame, downcast<LocalDOMWindow>(frontendWindowProxy->window()));
     return frontendWindowProxy;
 }
 
@@ -5325,7 +5347,7 @@ Vector<String> Internals::mediaResponseSources(HTMLMediaElement& media)
         return { };
     Vector<String> result;
     auto responses = resourceLoader->responsesForTesting();
-    for (auto& response : responses)
+    for (auto& response : borrow(responses))
         result.append(responseSourceToString(response));
     return result;
 }
@@ -5337,7 +5359,7 @@ Vector<String> Internals::mediaResponseContentRanges(HTMLMediaElement& media)
         return { };
     Vector<String> result;
     auto responses = resourceLoader->responsesForTesting();
-    for (auto& response : responses)
+    for (auto& response : borrow(responses))
         result.append(response.httpHeaderField(HTTPHeaderName::ContentRange));
     return result;
 }
@@ -5650,7 +5672,7 @@ String Internals::captionDisplayMode() const
 }
 
 #if ENABLE(VIDEO)
-RefPtr<TextTrackCueGeneric> Internals::createGenericCue(double startTime, double endTime, String text)
+RefPtr<TextTrackCueGeneric> Internals::createGenericCue(double startTime, double endTime, const String& text)
 {
     RefPtr document = contextDocument();
     if (!document || !document->page())
@@ -6810,7 +6832,7 @@ static void serializeOffset(StringBuilder& builder, const SnapOffset<LayoutUnit>
 
 static void serializeOffsets(StringBuilder& builder, const Vector<SnapOffset<LayoutUnit>>& snapOffsets)
 {
-    builder.append("{ "_s, interleave(snapOffsets, serializeOffset, ", "_s), " }"_s);
+    builder.append("{ "_s, interleave(borrow(snapOffsets), serializeOffset, ", "_s), " }"_s);
 }
 
 void Internals::setPlatformMomentumScrollingPredictionEnabled(bool enabled)
@@ -7858,7 +7880,7 @@ void Internals::storeRegistrationsOnDisk(DOMPromiseDeferred<void>&& promise)
     });
 }
 
-void Internals::sendH2Ping(String url, DOMPromiseDeferred<IDLDouble>&& promise)
+void Internals::sendH2Ping(const String& url, DOMPromiseDeferred<IDLDouble>&& promise)
 {
     RefPtr document = contextDocument();
     if (!document) {
@@ -9530,9 +9552,9 @@ ExceptionOr<void> Internals::setQuirkTableForTesting(JSDOMGlobalObject& globalOb
     auto result = parseQuirkTable(json);
     if (!result.errors.isEmpty()) {
         StringBuilder message;
-        for (auto& error : result.errors)
+        for (auto& error : borrow(result.errors))
             message.append(error.description(), '\n');
-        return Exception { ExceptionCode::SyntaxError, message.toString() };
+        return Exception { ExceptionCode::SyntaxError, WTF::move(message).toString() };
     }
 
     QuirkTableOverride::install(WTF::move(result.table));
@@ -9684,7 +9706,7 @@ void Internals::disableModelLoadDelaysForTesting()
     if (!document || !document->page())
         return;
 
-    document->page()->disableModelLoadDelaysForTesting();
+    document->page()->setModelLoadDelaysDisabledForTesting(true);
 }
 
 String Internals::modelElementState(HTMLModelElement& element)
@@ -9807,7 +9829,7 @@ String Internals::volumetricScenePresentationMode(Element& element)
 }
 #endif
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 bool Internals::isAXCustomColorModeActive(const Document& document)
 {
     return document.isAXCustomColorModeActive();

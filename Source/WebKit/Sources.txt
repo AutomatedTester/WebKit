@@ -229,6 +229,7 @@ Shared/ContextMenuContextData.cpp
 Shared/DebuggableInfoData.cpp
 Shared/EditingRange.cpp
 Shared/EditorState.cpp
+Shared/FindOverlayPainter.cpp
 Shared/FrameInfoData.cpp
 Shared/InspectorExtensionTypes.cpp
 Shared/IPCConnectionTester.cpp
@@ -534,6 +535,7 @@ UIProcess/Automation/BidiBrowsingContextAgent.cpp @no-unify-when(bundle<=8)
 UIProcess/Automation/BidiDigitalCredentialsAgent.cpp @no-unify-when(bundle<=8)
 UIProcess/Automation/BidiEmulationAgent.cpp @no-unify-when(bundle<=8)
 UIProcess/Automation/BidiInputAgent.cpp @no-unify-when(bundle<=8)
+UIProcess/Automation/BidiNetworkAgent.cpp @no-unify-when(bundle<=8)
 UIProcess/Automation/BidiPermissionsAgent.cpp @no-unify-when(bundle<=8)
 UIProcess/Automation/BidiScriptAgent.cpp @no-unify-when(bundle<=8)
 UIProcess/Automation/BidiSessionAgent.cpp @no-unify-when(bundle<=8)

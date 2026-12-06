@@ -1067,20 +1067,23 @@ void InspectorInstrumentation::didReceiveScriptResponseImpl(InstrumentingAgents&
 
 void InspectorInstrumentation::domContentLoadedEventFiredImpl(InstrumentingAgents& instrumentingAgents, LocalFrame& frame)
 {
-    if (!frame.isMainFrame())
-        return;
-
-    if (CheckedPtr pageAgent = instrumentingAgents.enabledPageAgent())
-        pageAgent->domContentEventFired();
+    // Only one provider may report the event, as for didCommitLoad. The proxy supersedes the
+    // in-process agent because it also covers frames hosted in other processes.
+    if (CheckedPtr pageProxy = instrumentingAgents.enabledPageProxy())
+        pageProxy->domContentEventFired(frame);
+    else if (CheckedPtr pageAgent = instrumentingAgents.enabledPageAgent())
+        pageAgent->domContentEventFired(frame);
 }
 
 void InspectorInstrumentation::loadEventFiredImpl(InstrumentingAgents& instrumentingAgents, LocalFrame* frame)
 {
-    if (!frame || !frame->isMainFrame())
+    if (!frame)
         return;
 
-    if (CheckedPtr pageAgent = instrumentingAgents.enabledPageAgent())
-        pageAgent->loadEventFired();
+    if (CheckedPtr pageProxy = instrumentingAgents.enabledPageProxy())
+        pageProxy->loadEventFired(*frame);
+    else if (CheckedPtr pageAgent = instrumentingAgents.enabledPageAgent())
+        pageAgent->loadEventFired(*frame);
 }
 
 void InspectorInstrumentation::frameDetachedFromParentImpl(InstrumentingAgents& instrumentingAgents, LocalFrame& frame)
@@ -1432,6 +1435,12 @@ void InspectorInstrumentation::performanceMarkImpl(InstrumentingAgents& instrume
         timelineAgent->didPerformanceMark(label, timestamp);
 }
 
+void InspectorInstrumentation::performanceMeasureImpl(InstrumentingAgents& instrumentingAgents, PerformanceMeasure& entry, MonotonicTime startTime, MonotonicTime endTime, JSC::JSGlobalObject& globalObject)
+{
+    if (CheckedPtr timelineAgent = instrumentingAgents.trackingTimelineAgent())
+        timelineAgent->performanceMeasure(entry, startTime, endTime, globalObject);
+}
+
 void InspectorInstrumentation::didEnqueueFirstContentfulPaintImpl(InstrumentingAgents& instrumentingAgents)
 {
     withTrackingPageOrFrameTimelineAgent(instrumentingAgents, [](auto& timelineAgent) {
@@ -1493,6 +1502,17 @@ void InspectorInstrumentation::didDispatchDOMStorageEventImpl(InstrumentingAgent
 
     if (CheckedPtr domStorageAgent = instrumentingAgents.enabledDOMStorageAgent())
         domStorageAgent->didDispatchDOMStorageEvent(key, oldValue, newValue, storageType, securityOrigin);
+}
+
+String InspectorInstrumentation::bootstrapScriptImpl(InstrumentingAgents& instrumentingAgents)
+{
+    if (CheckedPtr pageAgent = instrumentingAgents.enabledPageAgent())
+        return pageAgent->bootstrapScript();
+    if (CheckedPtr pageProxy = instrumentingAgents.enabledPageProxy())
+        return pageProxy->bootstrapScriptToEvaluate(mainThreadNormalWorldSingleton());
+    if (CheckedPtr workerAgent = instrumentingAgents.persistentWorkerAgent())
+        return workerAgent->bootstrapScript();
+    return { };
 }
 
 bool InspectorInstrumentation::shouldWaitForDebuggerOnStartImpl(InstrumentingAgents& instrumentingAgents)
@@ -1764,6 +1784,18 @@ void InspectorInstrumentation::willApplyKeyframeEffectImpl(InstrumentingAgents& 
         animationAgent->willApplyKeyframeEffect(target, effect, computedTiming);
 }
 
+void InspectorInstrumentation::didChangeStyleOriginatedAnimationPhaseImpl(InstrumentingAgents& instrumentingAgents, StyleOriginatedAnimation& animation, AnimationEffectPhase previousPhase, AnimationEffectPhase phase)
+{
+    if (CheckedPtr animationAgent = instrumentingAgents.trackingAnimationAgent())
+        animationAgent->didChangeStyleOriginatedAnimationPhase(animation, previousPhase, phase);
+}
+
+void InspectorInstrumentation::willDestroyStyleOriginatedAnimationImpl(InstrumentingAgents& instrumentingAgents, StyleOriginatedAnimation& animation)
+{
+    if (CheckedPtr animationAgent = instrumentingAgents.trackingAnimationAgent())
+        animationAgent->willDestroyStyleOriginatedAnimation(animation);
+}
+
 void InspectorInstrumentation::didChangeWebAnimationNameImpl(InstrumentingAgents& instrumentingAgents, WebAnimation& animation)
 {
     if (CheckedPtr animationAgent = instrumentingAgents.enabledAnimationAgent())
@@ -1807,10 +1839,20 @@ void InspectorInstrumentation::willDestroyWebAnimationImpl(InstrumentingAgents& 
 }
 
 #if ENABLE(RESOURCE_USAGE)
-void InspectorInstrumentation::didHandleMemoryPressureImpl(InstrumentingAgents& instrumentingAgents, Critical critical)
+void InspectorInstrumentation::didHandleMemoryPressureImpl(InstrumentingAgents& instrumentingAgents, Page& page, Critical critical)
 {
     if (CheckedPtr memoryAgent = instrumentingAgents.enabledMemoryAgent())
         memoryAgent->didHandleMemoryPressure(critical);
+
+    // Under Site Isolation, frames have their own Memory agents, also in processes without the page target. A
+    // frame's slot does not fall back to the page's agent, so each enabled agent reports once.
+    if (!page.settings().siteIsolationEnabled())
+        return;
+
+    page.forEachLocalFrame([&](LocalFrame& frame) {
+        if (CheckedPtr memoryAgent = frame.inspectorController().instrumentingAgents().enabledMemoryAgent())
+            memoryAgent->didHandleMemoryPressure(critical);
+    });
 }
 #endif
 

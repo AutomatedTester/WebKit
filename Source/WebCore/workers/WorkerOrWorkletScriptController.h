@@ -94,7 +94,7 @@ public:
     NODELETE WEBCORE_EXPORT void forbidExecution();
     NODELETE bool isExecutionForbidden() const;
 
-    JSC::VM& vm() { return *m_vm; }
+    JSC::VM& vm() LIFETIME_BOUND { return *m_vm; }
 
     void setException(JSC::Exception*);
 
@@ -103,9 +103,11 @@ public:
     void setTrustedTypesEnforcement(JSC::TrustedTypesEnforcement);
 
     enum class ParseResult : bool { Failed, Succeeded };
+    enum class ExceptionVisibility : bool { CheckOrigin, InspectorOnly };
 
     void evaluate(const ScriptSourceCode&, String* returnedExceptionMessage = nullptr);
-    ParseResult evaluate(const ScriptSourceCode&, NakedPtr<JSC::Exception>& returnedException, String* returnedExceptionMessage = nullptr);
+    ParseResult evaluate(const ScriptSourceCode&, NakedPtr<JSC::Exception>& returnedException, String* returnedExceptionMessage = nullptr, ExceptionVisibility = ExceptionVisibility::CheckOrigin);
+    void evaluateInspectorBootstrapScript(const String&);
 
     JSC::JSValue evaluateModule(const URL&, JSC::AbstractModuleRecord&, JSC::JSValue awaitedValue, JSC::JSValue resumeMode);
 

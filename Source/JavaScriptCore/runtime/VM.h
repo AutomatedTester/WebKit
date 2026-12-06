@@ -42,6 +42,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <JavaScriptCore/JSDateMath.h>
 #include <JavaScriptCore/KeyAtomStringCache.h>
 #include <JavaScriptCore/NativeFunction.h>
+#include <JavaScriptCore/NonLatin1SingleCharacterStringCache.h>
 #include <JavaScriptCore/NumericStrings.h>
 #include <JavaScriptCore/SmallStrings.h>
 #include <JavaScriptCore/StringReplaceCache.h>
@@ -294,6 +295,10 @@ public:
 
     VMIdentifier identifier() const { return m_identifier; }
     bool isEntered() const { return !!entryScope; }
+
+    // Changes whenever the VM is entered while not already entered. If the VM was not entered at two moments and this
+    // count is the same at both, no JavaScript ran between them.
+    uint64_t outermostEntryCount() const { return m_outermostEntryCount; }
 
     inline CallFrame* topJSCallFrame() const;
 
@@ -634,6 +639,7 @@ public:
     Ref<StringImpl> lastAtomizedIdentifierStringImpl { *StringImpl::empty() };
     Ref<AtomStringImpl> lastAtomizedIdentifierAtomStringImpl { *static_cast<AtomStringImpl*>(StringImpl::empty()) };
     KeyAtomStringCache keyAtomStringCache;
+    NonLatin1SingleCharacterStringCache nonLatin1SingleCharacterStringCache;
     Vector<unsigned> stringSplitIndice;
     StringReplaceCache stringReplaceCache;
     HashMap<JSCellButterfly*, JSString*> immutableButterflyToStringCache;
@@ -1313,6 +1319,8 @@ private:
 
     Vector<Function<void()>> m_didPopListeners;
 
+    uint64_t m_outermostEntryCount { 0 };
+
 #if ENABLE(DFG_DOES_GC_VALIDATION)
     DoesGCCheck m_doesGC;
 #endif
@@ -1327,6 +1335,7 @@ private:
     friend class LLIntOffsetsExtractor;
     friend class SuspendExceptionScope;
     friend class VMTraps;
+    friend class VMEntryScope;
 };
 
 static_assert(OBJECT_OFFSETOF(VM, topEntryFrame) == OBJECT_OFFSETOF(VM, topCallFrame) + sizeof(void*), "We load/store these using a pair instruction");

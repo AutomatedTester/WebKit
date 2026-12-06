@@ -308,8 +308,11 @@ void HTMLCanvasElement::setSizeForControllingContext(IntSize newSize)
     didUpdateSizeProperties();
 }
 
-ExceptionOr<std::optional<RenderingContext>> HTMLCanvasElement::getContext(JSC::JSGlobalObject& state, const String& contextId, FixedVector<JSC::Strong<JSC::Unknown>>&& arguments)
+ExceptionOr<std::optional<RenderingContext>> HTMLCanvasElement::getContext(JSC::JSGlobalObject& state, const String& contextId, JSC::JSValue options)
 {
+    if (!options.isObject())
+        options = JSC::jsNull();
+
     auto getExistingContext = [&]() -> ExceptionOr<std::optional<RenderingContext>> {
         ASSERT(m_context);
         if (m_context->isPlaceholder())
@@ -350,19 +353,15 @@ ExceptionOr<std::optional<RenderingContext>> HTMLCanvasElement::getContext(JSC::
         return std::optional<RenderingContext> { std::nullopt };
     };
 
-    if (m_context)
-        return getExistingContext();
-
     if (is2dType(contextId)) {
         Ref vm = state.vm();
         auto scope = DECLARE_THROW_SCOPE(vm);
 
-        auto settings = convert<IDLDictionary<CanvasRenderingContext2DSettings>>(state, arguments.isEmpty() ? JSC::jsUndefined() : (arguments[0].isObject() ? arguments[0].get() : JSC::jsNull()));
+        auto settings = convert<IDLDictionary<CanvasRenderingContext2DSettings>>(state, options);
         if (settings.hasException(scope)) [[unlikely]]
             return Exception { ExceptionCode::ExistingExceptionError };
 
-        // Dictionary conversion may run script, which may have set m_context via a re-entrant getContext().
-        if (m_context) [[unlikely]]
+        if (m_context)
             return getExistingContext();
 
         RefPtr context = createContext2d(contextId, settings.releaseReturnValue());
@@ -375,12 +374,11 @@ ExceptionOr<std::optional<RenderingContext>> HTMLCanvasElement::getContext(JSC::
         Ref vm = state.vm();
         auto scope = DECLARE_THROW_SCOPE(vm);
 
-        auto settings = convert<IDLDictionary<ImageBitmapRenderingContextSettings>>(state, arguments.isEmpty() ? JSC::jsUndefined() : (arguments[0].isObject() ? arguments[0].get() : JSC::jsNull()));
+        auto settings = convert<IDLDictionary<ImageBitmapRenderingContextSettings>>(state, options);
         if (settings.hasException(scope)) [[unlikely]]
             return Exception { ExceptionCode::ExistingExceptionError };
 
-        // Dictionary conversion may run script, which may have set m_context via a re-entrant getContext().
-        if (m_context) [[unlikely]]
+        if (m_context)
             return getExistingContext();
 
         RefPtr context = createContextBitmapRenderer(contextId, settings.releaseReturnValue());
@@ -394,12 +392,11 @@ ExceptionOr<std::optional<RenderingContext>> HTMLCanvasElement::getContext(JSC::
         Ref vm = state.vm();
         auto scope = DECLARE_THROW_SCOPE(vm);
 
-        auto attributes = convert<IDLDictionary<WebGLContextAttributes>>(state, arguments.isEmpty() ? JSC::jsUndefined() : (arguments[0].isObject() ? arguments[0].get() : JSC::jsNull()));
+        auto attributes = convert<IDLDictionary<WebGLContextAttributes>>(state, options);
         if (attributes.hasException(scope)) [[unlikely]]
             return Exception { ExceptionCode::ExistingExceptionError };
 
-        // Dictionary conversion may run script, which may have set m_context via a re-entrant getContext().
-        if (m_context) [[unlikely]]
+        if (m_context)
             return getExistingContext();
 
         RefPtr context = createContextWebGL(toWebGLVersion(contextId), attributes.releaseReturnValue());
@@ -414,6 +411,9 @@ ExceptionOr<std::optional<RenderingContext>> HTMLCanvasElement::getContext(JSC::
 #endif
 
     if (isWebGPUType(contextId)) {
+        if (m_context)
+            return getExistingContext();
+
         RefPtr<GPU> gpu;
         if (RefPtr window = document().window()) {
             // FIXME: Should we be instead getting this through dynamicDowncast<JSDOMWindow>(state)->wrapped().navigator().gpu()?
@@ -424,6 +424,9 @@ ExceptionOr<std::optional<RenderingContext>> HTMLCanvasElement::getContext(JSC::
             return { std::nullopt };
         return { context.releaseNonNull() };
     }
+
+    if (m_context)
+        return getExistingContext();
 
     return std::optional<RenderingContext> { std::nullopt };
 }
@@ -875,16 +878,20 @@ RefPtr<VideoFrame> HTMLCanvasElement::toVideoFrame()
 {
 #if PLATFORM(COCOA) || USE(GSTREAMER)
     Ref document = this->document();
-#if ENABLE(WEBGL)
-    if (RefPtr context = dynamicDowncast<WebGLRenderingContextBase>(m_context)) {
-        if (document->settings().webAPIStatisticsEnabled())
-            ResourceLoadObserver::singleton().logCanvasRead(document.get());
-        return context->surfaceBufferToVideoFrame(CanvasRenderingContext::SurfaceBuffer::DrawingBuffer);
-    }
-#endif
 
     if (document->settings().webAPIStatisticsEnabled())
         ResourceLoadObserver::singleton().logCanvasRead(document.get());
+    if (!shouldInjectNoiseBeforeReadback()) {
+#if ENABLE(WEBGL)
+        if (RefPtr context = dynamicDowncast<WebGLRenderingContextBase>(m_context))
+            return context->surfaceBufferToVideoFrame(CanvasRenderingContext::SurfaceBuffer::DrawingBuffer);
+#endif
+
+        if (RefPtr context = dynamicDowncast<GPUCanvasContext>(m_context)) {
+            if (RefPtr videoFrame = context->surfaceBufferToVideoFrame(CanvasRenderingContext::SurfaceBuffer::DrawingBuffer))
+                return videoFrame;
+        }
+    }
 
     RefPtr imageBuffer = makeRenderingResultsAvailable();
     if (!imageBuffer)

@@ -39,14 +39,15 @@
 #include "WebDriverBidiProtocolObjects.h"
 #include "WebFrameProxy.h"
 #include "WebPageProxy.h"
-#include "WebProcessPool.h"
 #include <JavaScriptCore/MathCommon.h>
+#include <algorithm>
 #include <limits>
 #include <wtf/Borrow.h>
 #include <wtf/JSONValues.h>
 #include <wtf/Ref.h>
 #include <wtf/URL.h>
 #include <wtf/Vector.h>
+#include <wtf/text/StringToIntegerConversion.h>
 #include <wtf/text/WTFString.h>
 
 namespace WebKit {
@@ -170,8 +171,8 @@ void BidiBrowsingContextAgent::captureScreenshot(const BrowsingContext& browsing
     ASYNC_FAIL_IF_UNEXPECTED_RESULT(handles);
     auto [pageHandle, frameHandle] = handles.value();
 
-    // FIXME: implement the `document` origin; captures are always relative to the viewport. <https://webkit.org/b/323419>
     ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!optionalOrigin.isNull() && optionalOrigin != "viewport"_s && optionalOrigin != "document"_s, InvalidParameter);
+    bool documentOrigin = optionalOrigin == "document"_s;
 
     if (optionalFormat) {
         // https://w3c.github.io/webdriver-bidi/#cddl-type-browsingcontextimageformat
@@ -188,23 +189,25 @@ void BidiBrowsingContextAgent::captureScreenshot(const BrowsingContext& browsing
         // FIXME: honor the requested image format and quality; captures are always encoded as PNG. <https://webkit.org/b/323422>
     }
 
+    std::optional<double> maxWidth;
+    std::optional<double> maxHeight;
     if (optionalImageSize) {
         // https://w3c.github.io/webdriver-bidi/#cddl-type-browsingcontextimagesize
-        for (auto key : { "maxWidth"_s, "maxHeight"_s }) {
+        for (auto [key, maxDimension] : { std::pair { "maxWidth"_s, &maxWidth }, std::pair { "maxHeight"_s, &maxHeight } }) {
             if (RefPtr value = optionalImageSize->getValue(key)) {
-                // maxWidth and maxHeight are js-uint (0..2^53-1) constrained to be greater than 1.
+                // maxWidth and maxHeight are js-uint (0..2^53-1) constrained to be at least 1.
                 // asInteger() truncates a JSON double, so validate integrality and both bounds
                 // against the raw double, matching the js-uint handling in getTree above.
                 auto doubleValue = value->asDouble();
                 ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!doubleValue, InvalidParameter);
                 ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(std::floor(*doubleValue) != *doubleValue, InvalidParameter);
-                ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(*doubleValue <= 1 || *doubleValue > JSC::maxSafeInteger(), InvalidParameter);
+                ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(*doubleValue < 1 || *doubleValue > JSC::maxSafeInteger(), InvalidParameter);
+                *maxDimension = *doubleValue;
             }
         }
-
-        // FIXME: honor the requested image size; the captured image is never downscaled. <https://webkit.org/b/323419>
     }
 
+    std::optional<WebCore::FloatRect> clip;
     if (optionalClip) {
         // https://w3c.github.io/webdriver-bidi/#cddl-type-browsingcontextcliprectangle
         RefPtr clipTypeValue = optionalClip->getValue("type"_s);
@@ -246,15 +249,25 @@ void BidiBrowsingContextAgent::captureScreenshot(const BrowsingContext& browsing
             auto height = *optionalClip->getDouble("height"_s);
             ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!width || !height, ScreenshotError);
 
-            // FIXME: apply the clip rectangle to the captured image. <https://webkit.org/b/323419>
+            // Normalize here, in double, and clamp the edges rather than the sizes. A huge clip then still covers what
+            // it should, and the WebContent process gets finite values that stay finite when it applies the zoom.
+            // LayoutUnit limits documents and viewports to about 3.3e7 pixels, so the clamp never cuts into them.
+            auto clampedEdge = [](double edge) {
+                constexpr float maxEdge = 1e9;
+                return clampTo<float>(edge, -maxEdge, maxEdge);
+            };
+            auto x = *optionalClip->getDouble("x"_s);
+            auto y = *optionalClip->getDouble("y"_s);
+            auto left = clampedEdge(std::min(x, x + width));
+            auto right = clampedEdge(std::max(x, x + width));
+            auto top = clampedEdge(std::min(y, y + height));
+            auto bottom = clampedEdge(std::max(y, y + height));
+            clip = WebCore::FloatRect(left, top, right - left, bottom - top);
         } else
             ASYNC_FAIL_WITH_PREDEFINED_ERROR(InvalidParameter);
     }
 
-    // FIXME: this always captures the full page viewport: the empty node handle, and the
-    // absent scrollIntoViewIfNeeded and clipToViewport arguments, are placeholders until the
-    // origin, clip, and image-size options above are applied. <https://webkit.org/b/323419>
-    session->takeScreenshot(pageHandle, frameHandle, emptyString(), std::nullopt, std::nullopt, WTF::move(callback));
+    session->captureBidiScreenshot(pageHandle, frameHandle, documentOrigin, WTF::move(clip), WTF::move(maxWidth), WTF::move(maxHeight), WTF::move(callback));
 }
 
 void BidiBrowsingContextAgent::close(const BrowsingContext& browsingContext, std::optional<bool>&& optionalPromptUnload, CommandCallback<void>&& callback)
@@ -303,17 +316,28 @@ void BidiBrowsingContextAgent::create(Inspector::Protocol::BidiBrowsingContext::
     }
 
     // FIXME: implement `referenceContext` option.
-    // FIXME: implement `background` option.
     // FIXME: implement `userContext` option (use validated context to create in specific user context).
+    // FIXME: implement `background` for windows, which embedders always bring to the front <https://webkit.org/b/328000>.
 
-    session->createBrowsingContext(browsingContextPresentationFromCreateType(createType), [callback = WTF::move(callback)](CommandResultOf<BrowsingContext, Inspector::Protocol::Automation::BrowsingContextPresentation>&& result) {
+    bool background = optionalBackground.value_or(false);
+    session->createBrowsingContext(browsingContextPresentationFromCreateType(createType), [weakThis = WeakPtr { *this }, background, callback = WTF::move(callback)](CommandResultOf<BrowsingContext, Inspector::Protocol::Automation::BrowsingContextPresentation>&& result) mutable {
         if (!result) {
             callback(makeUnexpected(result.error()));
             return;
         }
 
         auto [resultContext, resultPresentation] = WTF::move(result.value());
-        callback(WTF::move(resultContext));
+        RefPtr protectedThis = weakThis;
+        if (background || !protectedThis) {
+            callback(WTF::move(resultContext));
+            return;
+        }
+
+        // Embedders open new tabs unselected, as WebDriver classic's New Window expects. The context exists even if
+        // activating it fails, so return it either way.
+        protectedThis->activate(resultContext, [context = resultContext, callback = WTF::move(callback)](CommandResult<void>&&) mutable {
+            callback(WTF::move(context));
+        });
     });
 }
 
@@ -331,7 +355,7 @@ Inspector::Protocol::BidiBrowsingContext::BrowsingContext BidiBrowsingContextAge
     return session->handleForWebFrameID(frameID);
 }
 
-Ref<Inspector::Protocol::BidiBrowsingContext::Info> BidiBrowsingContextAgent::getNavigableInfo(const WebKit::FrameTreeNodeData& tree, std::optional<uint64_t> maxDepth, IncludeParentID includeParentID)
+Ref<Inspector::Protocol::BidiBrowsingContext::Info> BidiBrowsingContextAgent::getNavigableInfo(const WebKit::FrameTreeNodeData& tree, const String& clientWindow, std::optional<uint64_t> maxDepth, IncludeParentID includeParentID)
 {
     // https://w3c.github.io/webdriver-bidi/#get-the-navigable-info
 
@@ -340,7 +364,7 @@ Ref<Inspector::Protocol::BidiBrowsingContext::Info> BidiBrowsingContextAgent::ge
     auto info = Inspector::Protocol::BidiBrowsingContext::Info::create()
         .setContext(getBrowsingContextID(tree.info.frameID))
         .setUrl(tree.info.request.url().string())
-        .setClientWindow("placeholder_window"_s)
+        .setClientWindow(clientWindow)
         .setUserContext("default"_s)
         .setChildrenIsNull()
         .setOriginalOpenerIsNull()
@@ -365,7 +389,7 @@ Ref<Inspector::Protocol::BidiBrowsingContext::Info> BidiBrowsingContextAgent::ge
     auto childrenInfo = JSON::ArrayOf<Inspector::Protocol::BidiBrowsingContext::Info>::create();
     auto newDepth = maxDepth ? std::optional<uint64_t>(*maxDepth - 1) : std::nullopt;
     for (auto& child : borrow(tree.children))
-        childrenInfo->addItem(getNavigableInfo(child, newDepth, IncludeParentID::No));
+        childrenInfo->addItem(getNavigableInfo(child, clientWindow, newDepth, IncludeParentID::No));
 
     info->setChildren(WTF::move(childrenInfo));
     return info;
@@ -392,12 +416,16 @@ void BidiBrowsingContextAgent::getNextTree(Vector<Ref<WebPageProxy>>&& pagesToPr
     }
 
     Ref webPageProxy = pagesToProcess.takeLast();
-    webPageProxy->getAllFrames([weakThis = WeakPtr { *this }, pagesToProcess = WTF::move(pagesToProcess), resultsObject = WTF::move(resultsObject), callback = WTF::move(callback), maxDepth, protectedPage = Ref { webPageProxy }](std::optional<WebKit::FrameTreeNodeData>&& tree) mutable {
+    // Every navigable of a page is in the client window of the page's top-level browsing context, whichever
+    // process hosts it.
+    RefPtr session = m_session;
+    String clientWindow = session ? session->clientWindowHandleForPage(webPageProxy) : String();
+    webPageProxy->getAllFrames([weakThis = WeakPtr { *this }, pagesToProcess = WTF::move(pagesToProcess), resultsObject = WTF::move(resultsObject), callback = WTF::move(callback), maxDepth, protectedPage = Ref { webPageProxy }, clientWindow = WTF::move(clientWindow)](std::optional<WebKit::FrameTreeNodeData>&& tree) mutable {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return;
         if (tree)
-            resultsObject->addItem(protectedThis->getNavigableInfo(*tree, maxDepth, IncludeParentID::Yes));
+            resultsObject->addItem(protectedThis->getNavigableInfo(*tree, clientWindow, maxDepth, IncludeParentID::Yes));
         protectedThis->getNextTree(WTF::move(pagesToProcess), WTF::move(resultsObject), maxDepth, WTF::move(callback));
     });
 }
@@ -427,7 +455,9 @@ void BidiBrowsingContextAgent::getTree(const BrowsingContext& optionalRoot, std:
         auto frameID = session->webFrameIDForHandle(frameHandle, frameNotFound);
         ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!page || frameNotFound || !frameID, FrameNotFound);
 
-        page->getAllFrames([weakThis = WeakPtr { *this }, frameID = *frameID, maxDepth, callback = WTF::move(callback)](std::optional<FrameTreeNodeData>&& tree) mutable {
+        // Every navigable of a page is in the client window of the page's top-level browsing context, whichever
+        // process hosts it.
+        page->getAllFrames([weakThis = WeakPtr { *this }, frameID = *frameID, clientWindow = session->clientWindowHandleForPage(*page), maxDepth, callback = WTF::move(callback)](std::optional<FrameTreeNodeData>&& tree) mutable {
             RefPtr protectedThis = weakThis;
             if (!protectedThis)
                 return;
@@ -435,31 +465,26 @@ void BidiBrowsingContextAgent::getTree(const BrowsingContext& optionalRoot, std:
             ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!node, FrameNotFound);
 
             auto resultsObject = JSON::ArrayOf<Inspector::Protocol::BidiBrowsingContext::Info>::create();
-            resultsObject->addItem(protectedThis->getNavigableInfo(*node, maxDepth, IncludeParentID::Yes));
+            resultsObject->addItem(protectedThis->getNavigableInfo(*node, clientWindow, maxDepth, IncludeParentID::Yes));
             callback(WTF::move(resultsObject));
         });
         return;
     }
 
-    Vector<Ref<WebPageProxy>> pagesToProcess;
-
-    RefPtr processPool = session->processPool();
-    for (Ref process : borrow(processPool->processes()).get()) {
-        for (Ref page : process->mainPages()) {
-            if (!page->isControlledByAutomation())
-                continue;
-
-            if (!optionalRoot.isEmpty()) {
-                if (session->handleForWebPageProxy(page) == optionalRoot) {
-                    pagesToProcess.append(page);
-                    break;
-                }
-            } else
-                pagesToProcess.append(page);
-        }
+    auto pagesToProcess = session->pagesControlledByAutomation();
+    if (optionalRoot.isEmpty()) {
+        // List them in the order of HTML's top-level traversable set, which is creation order. The process walk
+        // isn't: a page moves to a newer process when it navigates cross-site, and a process lists its pages in
+        // hash order. Page identifiers are generated in creation order and stay with the page.
+        std::ranges::sort(pagesToProcess, { }, [](auto& page) {
+            return page->identifier();
+        });
+    } else {
+        pagesToProcess.removeAllMatching([&](auto& page) {
+            return session->handleForWebPageProxy(page) != optionalRoot;
+        });
+        ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(pagesToProcess.isEmpty(), FrameNotFound);
     }
-
-    ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!optionalRoot.isEmpty() && pagesToProcess.isEmpty(), FrameNotFound);
 
     if (pagesToProcess.isEmpty()) {
         callback({ { JSON::ArrayOf<Inspector::Protocol::BidiBrowsingContext::Info>::create() } });
@@ -724,6 +749,118 @@ void BidiBrowsingContextAgent::navigate(const BrowsingContext& browsingContext, 
     auto readinessState = waitCondition.value_or(defaultReadinessState);
     auto pageLoadStrategy = pageLoadStrategyFromReadinessState(readinessState);
     session->navigateBrowsingContextForBidi(pageHandle, frameHandle, urlRecord.string(), pageLoadStrategy, defaultPageLoadTimeout, WTF::move(callback));
+}
+
+// https://w3c.github.io/webdriver/#dfn-parse-a-page-range
+// Ranges are returned as inclusive [lower, upper] pairs, with an upper bound of the maximum value
+// standing for the last page; that bound is only known once the document has been paginated.
+static std::optional<Vector<std::pair<uint64_t, uint64_t>>> parsePrintPageRanges(const JSON::Array& pageRanges)
+{
+    auto parseDecimalInteger = [](StringView string) -> std::optional<uint64_t> {
+        if (string.isEmpty() || string.length() > 16)
+            return std::nullopt;
+        for (auto character : string.codeUnits()) {
+            if (!isASCIIDigit(character))
+                return std::nullopt;
+        }
+        return parseInteger<uint64_t>(string);
+    };
+
+    Vector<std::pair<uint64_t, uint64_t>> ranges;
+    for (const auto& range : pageRanges) {
+        if (auto number = range->asDouble()) {
+            if (!JSC::isInteger(*number) || *number < 0 || *number > JSC::maxSafeInteger())
+                return std::nullopt;
+            auto page = static_cast<uint64_t>(*number);
+            ranges.append({ page, page });
+            continue;
+        }
+
+        auto string = range->asString();
+        if (string.isNull())
+            return std::nullopt;
+
+        const auto rangeParts = string.splitAllowingEmptyEntries('-');
+        if (rangeParts.size() < 1 || rangeParts.size() > 2)
+            return std::nullopt;
+
+        if (rangeParts.size() == 1) {
+            auto page = parseDecimalInteger(rangeParts[0]);
+            if (!page)
+                return std::nullopt;
+            ranges.append({ *page, *page });
+            continue;
+        }
+
+        auto lowerBound = rangeParts[0].isEmpty() ? std::optional<uint64_t> { 1 } : parseDecimalInteger(rangeParts[0]);
+        auto upperBound = rangeParts[1].isEmpty() ? std::optional<uint64_t> { std::numeric_limits<uint64_t>::max() } : parseDecimalInteger(rangeParts[1]);
+        if (!lowerBound || !upperBound || *lowerBound > *upperBound)
+            return std::nullopt;
+        ranges.append({ *lowerBound, *upperBound });
+    }
+    return ranges;
+}
+
+void BidiBrowsingContextAgent::print(const BrowsingContext& browsingContext, std::optional<bool>&& optionalBackground, RefPtr<JSON::Object>&& optionalMargin, const String& optionalOrientation, RefPtr<JSON::Object>&& optionalPage, RefPtr<JSON::Array>&& optionalPageRanges, std::optional<double>&& optionalScale, std::optional<bool>&& optionalShrinkToFit, CommandCallback<String>&& callback)
+{
+    // https://w3c.github.io/webdriver-bidi/#command-browsingContext-print
+    RefPtr session = m_session;
+    ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!session, InternalError);
+
+    // The "get a navigable" algorithm uses `no such frame` for both top-level and child contexts.
+    // https://w3c.github.io/webdriver-bidi/#get-a-navigable
+    ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(browsingContext.isEmpty(), FrameNotFound);
+
+    // https://w3c.github.io/webdriver-bidi/#cddl-type-browsingcontextprintmarginparameters
+    WebCore::FloatBoxExtent marginInCentimeters { 1.f, 1.f, 1.f, 1.f };
+    if (optionalMargin) {
+        for (auto [key, side] : { std::pair { "top"_s, WebCore::BoxSide::Top }, std::pair { "right"_s, WebCore::BoxSide::Right }, std::pair { "bottom"_s, WebCore::BoxSide::Bottom }, std::pair { "left"_s, WebCore::BoxSide::Left } }) {
+            if (RefPtr value = optionalMargin->getValue(key)) {
+                auto margin = value->asDouble();
+                ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!margin, InvalidParameter);
+                ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(*margin < 0, InvalidParameter);
+                marginInCentimeters.at(side) = clampTo<float>(*margin);
+            }
+        }
+    }
+
+    // https://w3c.github.io/webdriver-bidi/#cddl-type-browsingcontextprintpageparameters
+    // The minimum page size is 1pt, (2.54 / 72) cm.
+    static constexpr double minimumPageSideInCentimeters = 0.0352;
+    double pageWidthInCentimeters = 21.59;
+    double pageHeightInCentimeters = 27.94;
+    if (optionalPage) {
+        for (auto [key, side] : { std::pair { "width"_s, &pageWidthInCentimeters }, std::pair { "height"_s, &pageHeightInCentimeters } }) {
+            if (RefPtr value = optionalPage->getValue(key)) {
+                auto length = value->asDouble();
+                ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!length, InvalidParameter);
+                ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(*length < minimumPageSideInCentimeters, InvalidParameter);
+                *side = *length;
+            }
+        }
+    }
+
+    // `orientation` is modeled as an optional string so we can reject invalid provided values.
+    ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!optionalOrientation.isNull() && optionalOrientation != "portrait"_s && optionalOrientation != "landscape"_s, InvalidParameter);
+    if (optionalOrientation == "landscape"_s)
+        std::swap(pageWidthInCentimeters, pageHeightInCentimeters);
+
+    auto scale = optionalScale.value_or(1);
+    ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(scale < 0.1 || scale > 2, InvalidParameter);
+
+    Vector<std::pair<uint64_t, uint64_t>> pageRanges;
+    if (optionalPageRanges) {
+        auto parsedPageRanges = parsePrintPageRanges(*optionalPageRanges);
+        ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!parsedPageRanges, InvalidParameter);
+        pageRanges = WTF::move(*parsedPageRanges);
+    }
+
+    auto handles = session->extractBrowsingContextHandles(browsingContext);
+    ASYNC_FAIL_IF_UNEXPECTED_RESULT(handles);
+    auto [pageHandle, frameHandle] = handles.value();
+
+    WebCore::FloatSize pageSizeInCentimeters { clampTo<float>(pageWidthInCentimeters), clampTo<float>(pageHeightInCentimeters) };
+    session->printBidiPage(pageHandle, frameHandle, optionalBackground.value_or(false), pageSizeInCentimeters, marginInCentimeters, scale, optionalShrinkToFit.value_or(true), WTF::move(pageRanges), WTF::move(callback));
 }
 
 void BidiBrowsingContextAgent::reload(const BrowsingContext& browsingContext, std::optional<bool>&& optionalIgnoreCache, const String& optionalWait, CommandCallbackOf<String, Inspector::Protocol::BidiBrowsingContext::NavigationID>&& callback)

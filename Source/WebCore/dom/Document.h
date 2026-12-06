@@ -110,7 +110,7 @@ class TextEncoding;
 namespace WebCore {
 
 class AXObjectCache;
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 class AXCustomColorModeController;
 #endif
 class AppHighlightStorage;
@@ -161,6 +161,7 @@ class EventLoopTaskGroup;
 class ExtensionStyleSheets;
 class FloatQuad;
 class FloatRect;
+class FloatSize;
 class FontFaceSet;
 class FontLoadRequest;
 class FormController;
@@ -234,6 +235,7 @@ class Quirks;
 class RTCNetworkManager;
 class Range;
 class RealtimeMediaSource;
+template<typename> class RectEdges;
 class Region;
 class RenderBlockFlow;
 class RenderTreeBuilder;
@@ -319,7 +321,6 @@ struct FocusOptions;
 struct ImportNodeOptions;
 struct IntersectionObserverData;
 struct OwnerPermissionsPolicyData;
-struct QuerySelectorResults;
 struct SecurityPolicyViolationEventInit;
 struct StartViewTransitionOptions;
 struct ViewTransitionParams;
@@ -410,6 +411,23 @@ struct CachedSetInnerHTML {
     ElementName contextElementName;
 };
 
+struct QuerySelectorResults {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(QuerySelectorResults);
+public:
+    static constexpr unsigned maxSize = 8;
+
+    struct Entry {
+        String selector;
+        Variant<Ref<NodeList>, RefPtr<Element>> result;
+        AtomString classNameToMatch;
+    };
+
+    Entry* find(const String& selector);
+    void add(Entry&&);
+
+    Vector<Entry, maxSize> entries;
+};
+
 enum class DimensionsCheck : uint8_t {
     Left = 1 << 0,
     Top = 1 << 1,
@@ -479,8 +497,8 @@ public:
     virtual ~Document();
 
     // FrameDestructionObserver.
-    void ref() const final { ContainerNode::ref(); }
-    void deref() const final { ContainerNode::deref(); }
+    SWIFT_UNSAFE void ref() const final { ContainerNode::ref(); }
+    SWIFT_UNSAFE void deref() const final { ContainerNode::deref(); }
 
     // Nodes belonging to this document increase referencingNodeCount -
     // these are enough to keep the document from being destroyed, but
@@ -580,7 +598,7 @@ public:
 
     WEBCORE_EXPORT DOMImplementation& implementation();
     
-    Element* documentElement() const { return m_documentElement.get(); }
+    Element* documentElement() const LIFETIME_BOUND { return m_documentElement.get(); }
     AsyncNodeDeletionQueue& asyncNodeDeletionQueue() LIFETIME_BOUND { return m_asyncNodeDeletionQueue; };
     static constexpr ptrdiff_t documentElementMemoryOffset() { return OBJECT_OFFSETOF(Document, m_documentElement); }
 
@@ -589,7 +607,10 @@ public:
     void whenVisible(Function<void()>&&);
 
     WEBCORE_EXPORT ExceptionOr<Ref<Element>> createElementForBindings(const AtomString& tagName);
+    // FIXME: Remove the #if once WebKit no longer builds Swift with Swift 6.3.
+#if !defined(__swift__) || __swift__ >= 60400
     ExceptionOr<Ref<Element>> createElementForBindings(const AtomString& tagName, Variant<String, ElementCreationOptions>&&);
+#endif
     WEBCORE_EXPORT Ref<DocumentFragment> createDocumentFragment();
     WEBCORE_EXPORT Ref<Text> createTextNode(String&& data);
     WEBCORE_EXPORT Ref<Comment> createComment(String&& data);
@@ -599,7 +620,10 @@ public:
     WEBCORE_EXPORT ExceptionOr<Ref<Attr>> createAttributeNS(const AtomString& namespaceURI, const AtomString& qualifiedName, bool shouldIgnoreNamespaceChecks = false);
     WEBCORE_EXPORT ExceptionOr<Ref<Node>> importNode(Node& nodeToImport, Variant<bool, ImportNodeOptions>&&);
     WEBCORE_EXPORT ExceptionOr<Ref<Element>> createElementNS(const AtomString& namespaceURI, const AtomString& qualifiedName);
+    // FIXME: Remove the #if once WebKit no longer builds Swift with Swift 6.3.
+#if !defined(__swift__) || __swift__ >= 60400
     ExceptionOr<Ref<Element>> createElementNS(const AtomString& namespaceURI, const AtomString& qualifiedName, Variant<String, ElementCreationOptions>&&);
+#endif
 
     WEBCORE_EXPORT Ref<Element> createElement(const QualifiedName&, bool createdByParser, CustomElementRegistry* = nullptr);
 
@@ -654,7 +678,7 @@ public:
     bool shouldPreventEnteringBackForwardCacheForTesting() const { return m_shouldPreventEnteringBackForwardCacheForTesting; }
     void preventEnteringBackForwardCacheForTesting() { m_shouldPreventEnteringBackForwardCacheForTesting = true; }
 
-    SecurityOrigin* loadSourceOriginOverrideForTesting() const { return m_loadSourceOriginOverrideForTesting.get(); }
+    SecurityOrigin* loadSourceOriginOverrideForTesting() const LIFETIME_BOUND { return m_loadSourceOriginOverrideForTesting.get(); }
     WEBCORE_EXPORT void setLoadSourceOriginOverrideForTesting(RefPtr<SecurityOrigin>&&);
 
     void setXMLEncoding(const String& encoding) { m_xmlEncoding = encoding; } // read-only property, only to be set from XMLDocumentParser
@@ -732,8 +756,8 @@ public:
     bool isDirAttributeDirty() const { return m_isDirAttributeDirty; }
     void setIsDirAttributeDirty() { m_isDirAttributeDirty = true; }
 
-    CSSFontSelector* fontSelectorIfExists() { return m_fontSelector.get(); }
-    const CSSFontSelector* fontSelectorIfExists() const { return m_fontSelector.get(); }
+    CSSFontSelector* fontSelectorIfExists() LIFETIME_BOUND { return m_fontSelector.get(); }
+    const CSSFontSelector* fontSelectorIfExists() const LIFETIME_BOUND { return m_fontSelector.get(); }
     inline CSSFontSelector& fontSelector() const; // Defined in DocumentInlines.h.
 
     NODELETE WEBCORE_EXPORT bool haveStylesheetsLoaded() const;
@@ -741,10 +765,10 @@ public:
 
     WEBCORE_EXPORT StyleSheetList& styleSheets();
 
-    Style::DocumentScope& styleScope() { return m_styleScope; }
-    const Style::DocumentScope& styleScope() const { return m_styleScope; }
+    Style::DocumentScope& styleScope() LIFETIME_BOUND { return m_styleScope; }
+    const Style::DocumentScope& styleScope() const LIFETIME_BOUND { return m_styleScope; }
 
-    ExtensionStyleSheets* extensionStyleSheetsIfExists() { return m_extensionStyleSheets.get(); }
+    ExtensionStyleSheets* extensionStyleSheetsIfExists() LIFETIME_BOUND { return m_extensionStyleSheets.get(); }
     inline ExtensionStyleSheets& extensionStyleSheets(); // Defined in DocumentInlines.h.
 
     NODELETE const Style::CustomPropertyRegistry& customPropertyRegistry() const;
@@ -771,14 +795,16 @@ public:
     NODELETE inline Page* page() const; // Defined in DocumentPage.h.
     NODELETE WEBCORE_EXPORT RefPtr<LocalFrame> localMainFrame() const;
     NODELETE WEBCORE_EXPORT RefPtr<LocalFrame> rootFrame() const;
-    const Settings& settings() const { return m_settings.get(); }
+    const Settings& settings() const LIFETIME_BOUND { return m_settings.get(); }
     NODELETE EditingBehavior editingBehavior() const;
 
     NODELETE inline Quirks& quirks(); // Defined in DocumentQuirks.h
     NODELETE inline const Quirks& quirks() const; // Defined in DocumentQuirks.h
     void urlsAffectingQuirksDidChange();
 
-    NODELETE WEBCORE_EXPORT float deviceScaleFactor() const;
+    // The page's device scale factor, or 1 without a page.
+    NODELETE float deviceScaleFactor() const { return m_deviceScaleFactor; }
+    void updateDeviceScaleFactor();
     NODELETE float pixelSnappingScaleFactor() const;
 
     NODELETE WEBCORE_EXPORT bool useElevatedUserInterfaceLevel() const;
@@ -837,6 +863,8 @@ public:
     // marginLeft must be initialized to the default values that are used if
     // auto is specified.
     WEBCORE_EXPORT void pageSizeAndMarginsInPixels(int pageIndex, IntSize& pageSize, int& marginTop, int& marginRight, int& marginBottom, int& marginLeft);
+    // Auto sides are std::nullopt.
+    RectEdges<std::optional<float>> pageMarginInPixels(int pageIndex, FloatSize pageBoxSizeInPixels);
 
     inline CachedResourceLoader& cachedResourceLoader(); // Defined in DocumentResourceLoader.h
 
@@ -866,7 +894,7 @@ public:
 
     void suspendFontLoading();
 
-    RenderView* renderView() const { return m_renderView.get(); }
+    RenderView* renderView() const LIFETIME_BOUND { return m_renderView.get(); }
     const Style::ComputedStyle* initialContainingBlockStyle() const LIFETIME_BOUND { return m_initialContainingBlockStyle.get(); } // This may end up differing from renderView()->style() due to adjustments.
 
     const Style::ComputedStyle& initialStyle() const LIFETIME_BOUND;
@@ -974,7 +1002,7 @@ public:
     RefPtr<RTCDataChannelRemoteHandlerConnection> createRTCDataChannelRemoteHandlerConnection() final;
 
 #if ENABLE(WEB_RTC)
-    RTCNetworkManager* rtcNetworkManager() { return m_rtcNetworkManager.get(); }
+    RTCNetworkManager* rtcNetworkManager() LIFETIME_BOUND { return m_rtcNetworkManager.get(); }
     WEBCORE_EXPORT void setRTCNetworkManager(Ref<RTCNetworkManager>&&);
     void startGatheringRTCLogs(Function<void(String&& logType, String&& logMessage, String&& logLevel, RefPtr<RTCPeerConnection>&&)>&&);
     void stopGatheringRTCLogs();
@@ -986,7 +1014,7 @@ public:
     NODELETE void setHasElementUsingStyleBasedEditability();
     
     virtual Ref<DocumentParser> createParser();
-    DocumentParser* parser() const { return m_parser.get(); }
+    DocumentParser* parser() const LIFETIME_BOUND { return m_parser.get(); }
     ScriptableDocumentParser* scriptableDocumentParser() const;
     HTMLDocumentParser* htmlDocumentParser() const;
 
@@ -1020,9 +1048,6 @@ public:
 
     const Color& themeColor();
 
-    void setTextColor(const Color& color) { m_textColor = color; }
-    const Color& textColor() const LIFETIME_BOUND { return m_textColor; }
-
     Color linkColor(const Style::ComputedStyle&, StyleColorOptionsPurpose) const;
     Color visitedLinkColor(const Style::ComputedStyle&, StyleColorOptionsPurpose) const;
     Color activeLinkColor(const Style::ComputedStyle&, StyleColorOptionsPurpose) const;
@@ -1032,14 +1057,14 @@ public:
     void resetLinkColor();
     void resetVisitedLinkColor();
     void resetActiveLinkColor();
-    VisitedLinkState* visitedLinkStateIfExists() const { return m_visitedLinkState.get(); }
+    VisitedLinkState* visitedLinkStateIfExists() const LIFETIME_BOUND { return m_visitedLinkState.get(); }
     inline VisitedLinkState& visitedLinkState() const;
 
     MouseEventWithHitTestResults prepareMouseEvent(const HitTestRequest&, const DoublePoint&, const PlatformMouseEvent&, HoverFollowsMouseCapture = HoverFollowsMouseCapture::No);
     // Returns whether focus was blocked. A true value does not necessarily mean the element was focused.
     // The element could have already been focused or may not be focusable (e.g. <input disabled>).
     WEBCORE_EXPORT bool setFocusedElement(Element*, const FocusOptions& = { });
-    Element* focusedElement() const { return m_focusedElement.get(); }
+    Element* focusedElement() const LIFETIME_BOUND { return m_focusedElement.get(); }
     inline bool wasLastFocusByClick() const;
     void setLatestFocusTrigger(FocusTrigger trigger) { m_latestFocusTrigger = trigger; }
     UserActionElementSet& userActionElements() LIFETIME_BOUND  { return m_userActionElements; }
@@ -1065,8 +1090,8 @@ public:
     void hoveredElementDidDetach(Element&);
     void elementInActiveChainDidDetach(Element&);
 
-    Element* hoveredElement() const { return m_hoveredElement.get(); }
-    Element* activatedElement() const { return m_activeElement.get(); }
+    Element* hoveredElement() const LIFETIME_BOUND { return m_hoveredElement.get(); }
+    Element* activatedElement() const LIFETIME_BOUND { return m_activeElement.get(); }
 
     enum class CaptureChange : bool { No, Yes };
     void updateHoverActiveState(const HitTestRequest&, Element*, CaptureChange = CaptureChange::No);
@@ -1121,7 +1146,7 @@ public:
     void createDOMWindow();
     void takeDOMWindowFrom(Document&);
 
-    LocalDOMWindow* window() const { return m_domWindow.get(); }
+    LocalDOMWindow* window() const LIFETIME_BOUND { return m_domWindow.get(); }
 
     // In DOM Level 2, the Document's LocalDOMWindow is called the defaultView.
     NODELETE WEBCORE_EXPORT WindowProxy* windowProxy() const;
@@ -1204,10 +1229,10 @@ public:
 #endif
 
 #if ENABLE(CONTENT_CHANGE_OBSERVER)
-    ContentChangeObserver* contentChangeObserverIfExists() { return m_contentChangeObserver.get(); }
+    ContentChangeObserver* contentChangeObserverIfExists() LIFETIME_BOUND { return m_contentChangeObserver.get(); }
     WEBCORE_EXPORT ContentChangeObserver& contentChangeObserver();
 
-    DOMTimerHoldingTank* domTimerHoldingTankIfExists() { return m_domTimerHoldingTank.get(); }
+    DOMTimerHoldingTank* domTimerHoldingTankIfExists() LIFETIME_BOUND { return m_domTimerHoldingTank.get(); }
     DOMTimerHoldingTank& domTimerHoldingTank();
 #endif
     void processViewport(const String& features, ViewportArguments::Type origin);
@@ -1323,8 +1348,8 @@ public:
 
     NODELETE WEBCORE_EXPORT HTMLHeadElement* head();
 
-    inline const DocumentMarkerController* markersIfExists() const { return m_markers.get(); }
-    inline DocumentMarkerController* markersIfExists() { return m_markers.get(); }
+    inline const DocumentMarkerController* markersIfExists() const LIFETIME_BOUND { return m_markers.get(); }
+    inline DocumentMarkerController* markersIfExists() LIFETIME_BOUND { return m_markers.get(); }
     inline DocumentMarkerController& markers(); // Defined in DocumentMarkers.h.
     inline const DocumentMarkerController& markers() const; // Defined in DocumentMarkers.h.
 
@@ -1350,7 +1375,7 @@ public:
 
     RefPtr<Document> sameOriginTopLevelTraversable() const;
 
-    ScriptRunner* scriptRunnerIfExists() { return m_scriptRunner.get(); }
+    ScriptRunner* scriptRunnerIfExists() LIFETIME_BOUND { return m_scriptRunner.get(); }
     inline ScriptRunner& scriptRunner();
     inline ScriptModuleLoader& moduleLoader();
 
@@ -1403,7 +1428,7 @@ public:
     WEBCORE_EXPORT EventLoopTaskGroup& eventLoop() final;
     WindowEventLoop& windowEventLoop();
 
-    ScriptedAnimationController* scriptedAnimationController() { return m_scriptedAnimationController.get(); }
+    ScriptedAnimationController* scriptedAnimationController() LIFETIME_BOUND { return m_scriptedAnimationController.get(); }
     void suspendScriptedAnimationControllerCallbacks();
     void resumeScriptedAnimationControllerCallbacks();
 
@@ -1461,7 +1486,7 @@ public:
     bool shouldCreateRenderers() const { return m_createRenderers; }
 
     void setDecoder(RefPtr<TextResourceDecoder>&&);
-    TextResourceDecoder* decoder() const { return m_decoder.get(); }
+    TextResourceDecoder* decoder() const LIFETIME_BOUND { return m_decoder.get(); }
 
     WEBCORE_EXPORT String displayStringModifiedByEncoding(const String&) const;
 
@@ -1470,7 +1495,7 @@ public:
 
     void updateAccessibilityObjectRegions();
     void updateEventRegions();
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     void updateAXCustomColorModeTextBackdrops();
 #endif
 
@@ -1485,7 +1510,7 @@ public:
 
     void removeAllEventListeners() final;
 
-    SVGDocumentExtensions* svgExtensionsIfExists() { return m_svgExtensions.get(); }
+    SVGDocumentExtensions* svgExtensionsIfExists() LIFETIME_BOUND { return m_svgExtensions.get(); }
     WEBCORE_EXPORT SVGDocumentExtensions& svgExtensions();
 
     void initSecurityContext(RefPtr<SecurityOriginPolicy>&& = nullptr);
@@ -1542,15 +1567,15 @@ public:
 #endif
 
 #if ENABLE(FULLSCREEN_API)
-    DocumentFullscreen* fullscreenIfExists() { return m_fullscreen.get(); }
-    const DocumentFullscreen* fullscreenIfExists() const { return m_fullscreen.get(); }
+    DocumentFullscreen* fullscreenIfExists() LIFETIME_BOUND { return m_fullscreen.get(); }
+    const DocumentFullscreen* fullscreenIfExists() const LIFETIME_BOUND { return m_fullscreen.get(); }
     WEBCORE_EXPORT DocumentFullscreen& fullscreen();
     WEBCORE_EXPORT const DocumentFullscreen& fullscreen() const;
 #endif
 
 #if ENABLE(MODEL_ELEMENT_IMMERSIVE)
-    DocumentImmersive* immersiveIfExists() { return m_immersive.get(); }
-    const DocumentImmersive* immersiveIfExists() const { return m_immersive.get(); }
+    DocumentImmersive* immersiveIfExists() LIFETIME_BOUND { return m_immersive.get(); }
+    const DocumentImmersive* immersiveIfExists() const LIFETIME_BOUND { return m_immersive.get(); }
     NODELETE WEBCORE_EXPORT DocumentImmersive& immersive();
     NODELETE WEBCORE_EXPORT const DocumentImmersive& immersive() const;
 #endif
@@ -1601,7 +1626,7 @@ public:
     unsigned requestIdleCallback(Ref<IdleRequestCallback>&&, Seconds timeout);
     void cancelIdleCallback(unsigned id);
     NODELETE bool hasPendingIdleCallback() const;
-    IdleCallbackController* idleCallbackController() const { return m_idleCallbackController.get(); }
+    IdleCallbackController* idleCallbackController() const LIFETIME_BOUND { return m_idleCallbackController.get(); }
 
     NODELETE EventTarget* errorEventTarget() final;
     void logExceptionToConsole(const String& errorMessage, const String& sourceURL, int lineNumber, int columnNumber, RefPtr<Inspector::ScriptCallStack>&&) final;
@@ -1731,9 +1756,9 @@ public:
 
     void didAssociateFormControl(Element&);
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
-    AXCustomColorModeController* axCustomColorModeControllerIfExists() { return m_axCustomColorModeController.get(); }
-    const AXCustomColorModeController* axCustomColorModeControllerIfExists() const { return m_axCustomColorModeController.get(); }
+#if ENABLE(ADAPTIVE_DARK_MODE)
+    AXCustomColorModeController* axCustomColorModeControllerIfExists() LIFETIME_BOUND { return m_axCustomColorModeController.get(); }
+    const AXCustomColorModeController* axCustomColorModeControllerIfExists() const LIFETIME_BOUND { return m_axCustomColorModeController.get(); }
     AXCustomColorModeController& axCustomColorModeController();
 
     WEBCORE_EXPORT bool isAXCustomColorModeActive() const;
@@ -1818,6 +1843,7 @@ public:
     void setActiveSpeechRecognition(SpeechRecognition*);
     MediaProducerMediaStateFlags mediaState() const { return m_mediaState; }
     void noteUserInteractionWithMediaElement();
+    void noteUserDidEnableMediaElementAudio(const Document&);
     NODELETE bool isCapturing() const;
     WEBCORE_EXPORT void updateIsPlayingMedia();
 
@@ -1892,13 +1918,16 @@ public:
     void unobserveForContainIntrinsicSize(Element&);
     void resetObservationSizeForContainIntrinsicSize(Element&);
 
+    // FIXME: Remove the #if once WebKit no longer builds Swift with Swift 6.3.
+#if !defined(__swift__) || __swift__ >= 60400
     using StartViewTransitionCallbackOptions = Variant<RefPtr<JSViewTransitionUpdateCallback>, StartViewTransitionOptions>;
     RefPtr<ViewTransition> startViewTransition(StartViewTransitionCallbackOptions&&);
+#endif
     NODELETE WEBCORE_EXPORT ViewTransition* activeViewTransition() const;
     bool activeViewTransitionCapturedDocumentElement() const;
     void setActiveViewTransition(RefPtr<ViewTransition>&&);
 
-    Vector<Ref<ViewTransition>>& viewTransitionUpdateCallbackQueue() { return m_viewTransitionUpdateCallbackQueue; }
+    Vector<Ref<ViewTransition>>& viewTransitionUpdateCallbackQueue() LIFETIME_BOUND { return m_viewTransitionUpdateCallbackQueue; }
 
     bool hasViewTransitionPseudoElementTree() const { return m_hasViewTransitionPseudoElementTree; }
     NODELETE void setHasViewTransitionPseudoElementTree(bool);
@@ -1977,13 +2006,13 @@ public:
     void runPostRenderingUpdateAnimationTasks();
 #endif
     WEBCORE_EXPORT DocumentTimeline& timeline();
-    DocumentTimeline* existingTimeline() const { return m_timeline.get(); }
+    DocumentTimeline* existingTimeline() const LIFETIME_BOUND { return m_timeline.get(); }
     Vector<Ref<WebAnimation>> getAnimations();
     Vector<Ref<WebAnimation>> matchingAnimations(NOESCAPE const Function<bool(Element&)>&);
-    AnimationTimelinesController* timelinesController() const { return m_timelinesController.get(); }
+    AnimationTimelinesController* timelinesController() const LIFETIME_BOUND { return m_timelinesController.get(); }
     WEBCORE_EXPORT AnimationTimelinesController& ensureTimelinesController();
     WEBCORE_EXPORT bool hasProgressBasedScrollDrivenAnimation() const;
-    StyleOriginatedTimelinesController* styleOriginatedTimelinesController() { return m_styleOriginatedTimelinesController.get(); }
+    StyleOriginatedTimelinesController* styleOriginatedTimelinesController() LIFETIME_BOUND { return m_styleOriginatedTimelinesController.get(); }
     StyleOriginatedTimelinesController& ensureStyleOriginatedTimelinesController();
     void keyframesRuleDidChange(const String& name);
 
@@ -1995,7 +2024,7 @@ public:
     const OrderedHashSet<Ref<HTMLElement>>& autoPopoverList() const LIFETIME_BOUND { return m_autoPopoverList; }
     const OrderedHashSet<Ref<HTMLElement>>& hintPopoverList() const LIFETIME_BOUND { return m_hintPopoverList; }
 
-    OrderedHashSet<Ref<HTMLDialogElement>>& openDialogsList() { return m_openDialogsList; }
+    OrderedHashSet<Ref<HTMLDialogElement>>& openDialogsList() LIFETIME_BOUND { return m_openDialogsList; }
 
     NODELETE HTMLDialogElement* activeModalDialog() const;
     NODELETE HTMLElement* topmostAutoPopover() const;
@@ -2086,21 +2115,21 @@ public:
 #endif
 
     WEBCORE_EXPORT TextManipulationController& textManipulationController();
-    TextManipulationController* textManipulationControllerIfExists() { return m_textManipulationController.get(); }
+    TextManipulationController* textManipulationControllerIfExists() LIFETIME_BOUND { return m_textManipulationController.get(); }
 
     NODELETE bool hasHighlight() const;
-    HighlightRegistry* highlightRegistryIfExists() const { return m_highlightRegistry.get(); }
+    HighlightRegistry* highlightRegistryIfExists() const LIFETIME_BOUND { return m_highlightRegistry.get(); }
     HighlightRegistry& highlightRegistry();
     void updateHighlightPositions();
 
-    HighlightRegistry* fragmentHighlightRegistryIfExists() const { return m_fragmentHighlightRegistry.get(); }
+    HighlightRegistry* fragmentHighlightRegistryIfExists() const LIFETIME_BOUND { return m_fragmentHighlightRegistry.get(); }
     HighlightRegistry& fragmentHighlightRegistry();
 
-    HighlightRegistry* textExtractionHighlightRegistryIfExists() const { return m_textExtractionHighlightRegistry.get(); }
+    HighlightRegistry* textExtractionHighlightRegistryIfExists() const LIFETIME_BOUND { return m_textExtractionHighlightRegistry.get(); }
     HighlightRegistry& textExtractionHighlightRegistry();
 
 #if ENABLE(APP_HIGHLIGHTS)
-    HighlightRegistry* appHighlightRegistryIfExists() { return m_appHighlightRegistry.get(); }
+    HighlightRegistry* appHighlightRegistryIfExists() LIFETIME_BOUND { return m_appHighlightRegistry.get(); }
     WEBCORE_EXPORT HighlightRegistry& appHighlightRegistry();
 
     WEBCORE_EXPORT AppHighlightStorage& appHighlightStorage();
@@ -2124,9 +2153,9 @@ public:
 
     WEBCORE_EXPORT Editor& editor();
     WEBCORE_EXPORT const Editor& editor() const;
-    Editor* editorIfExists() { return m_editor.get(); }
-    FrameSelection& selection() { return m_selection; }
-    const FrameSelection& selection() const { return m_selection; }
+    Editor* editorIfExists() LIFETIME_BOUND { return m_editor.get(); }
+    FrameSelection& selection() LIFETIME_BOUND { return m_selection; }
+    const FrameSelection& selection() const LIFETIME_BOUND { return m_selection; }
 
     void setFragmentDirective(const String& fragmentDirective) { m_fragmentDirective = fragmentDirective; }
     const String& fragmentDirective() const LIFETIME_BOUND { return m_fragmentDirective; }
@@ -2162,10 +2191,10 @@ public:
 
     std::optional<PAL::SessionID> sessionID() const final;
 
-    DeferredFetchRegistry* deferredFetchRegistryIfExists() const { return m_deferredFetchRegistry.get(); }
+    DeferredFetchRegistry* deferredFetchRegistryIfExists() const LIFETIME_BOUND { return m_deferredFetchRegistry.get(); }
     DeferredFetchRegistry& ensureDeferredFetchRegistry();
 
-    ReportingScope* reportingScopeIfExists() const { return m_reportingScope.get(); }
+    ReportingScope* reportingScopeIfExists() const LIFETIME_BOUND { return m_reportingScope.get(); }
     inline ReportingScope& reportingScope() const;
     WEBCORE_EXPORT String endpointURIForToken(const String&) const final;
 
@@ -2256,6 +2285,8 @@ private:
     void flushPendingCompressionDictionaryLoads();
 
     bool shouldUseTextScaleFactor() const;
+
+    bool canDispatchFocusOrBlurEvents() const;
 
     void updateTitleElement(Element& changingTitleElement);
     void willDetachPage() final;
@@ -2504,7 +2535,6 @@ private:
     Color m_applicationManifestThemeColor;
     Color m_applicationManifestThemeColorDark;
 
-    Color m_textColor { Color::black };
     Color m_linkColor;
     Color m_visitedLinkColor;
     Color m_activeLinkColor;
@@ -2589,6 +2619,7 @@ private:
     std::optional<HashMap<String, WeakPtr<Element, WeakPtrImplWithEventTargetData>, ASCIICaseInsensitiveHash>> m_accessKeyCache;
 
     RenderPtr<RenderView> m_renderView;
+    float m_deviceScaleFactor { 1 };
     std::unique_ptr<Style::ComputedStyle> m_initialContainingBlockStyle;
 
     // The `initial style` is used to resolve CSS values used outside of element contexts
@@ -2732,7 +2763,7 @@ private:
     Markable<WallTime> m_overrideLastModified;
 
     WeakHashSet<Element, WeakPtrImplWithEventTargetData> m_associatedFormControls;
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     std::unique_ptr<AXCustomColorModeController> m_axCustomColorModeController;
 #endif
 

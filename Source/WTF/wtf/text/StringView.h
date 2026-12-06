@@ -142,8 +142,6 @@ public:
     WTF_EXPORT_PRIVATE SWIFT_UNSAFE RetainPtr<NSString> createNSStringWithoutCopying() const;
 #endif
 
-    WTF_EXPORT_PRIVATE ASCIICString ascii() const;
-
     template<size_t N>
     class UpconvertedCharactersWithSize;
     using UpconvertedCharacters = UpconvertedCharactersWithSize<32>;
@@ -315,6 +313,8 @@ NODELETE inline bool codePointCompareLessThan(StringView a, StringView b)
 }
 
 WTF_EXPORT_PRIVATE size_t utf8Length(StringView);
+// Needs a buffer of exactly utf8Length(). Unpaired surrogates become replacement characters.
+WTF_EXPORT_PRIVATE void convertToUTF8(StringView, std::span<char8_t>);
 
 WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> tryMakeUTF8CString(StringView, ConversionMode = ConversionMode::Lenient);
 WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> tryMakeUTF8CString(std::span<const Latin1Character>);
@@ -323,13 +323,15 @@ WTF_EXPORT_PRIVATE UTF8CString makeUTF8CString(StringView, ConversionMode = Conv
 WTF_EXPORT_PRIVATE UTF8CString makeUTF8CString(std::span<const Latin1Character>);
 WTF_EXPORT_PRIVATE UTF8CString makeUTF8CString(std::span<const char16_t>, ConversionMode = ConversionMode::Lenient);
 
+WTF_EXPORT_PRIVATE ASCIICString makeLossyASCIICString(StringView);
+
 template<typename Func>
 std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, StringView, ConversionMode = ConversionMode::Lenient);
 template<typename Func>
 std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, std::span<const Latin1Character>);
 template<typename Func>
 std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, std::span<const char16_t>, ConversionMode = ConversionMode::Lenient);
-WTF_EXPORT_PRIVATE std::expected<void, UTF8ConversionError> convertToUTF8(std::span<const char16_t>, Vector<char8_t, 1024>&, ConversionMode);
+WTF_EXPORT_PRIVATE std::expected<void, UTF8ConversionError> tryConvertToUTF8(std::span<const char16_t>, Vector<char8_t, 1024>&, ConversionMode);
 
 } // namespace WTF
 
@@ -343,8 +345,8 @@ struct StringViewWithUnderlyingString {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(StringViewWithUnderlyingString);
     StringViewWithUnderlyingString() = default;
 
-    StringViewWithUnderlyingString(StringView passedView, String passedUnderlyingString)
-        : underlyingString(WTF::move(passedUnderlyingString))
+    StringViewWithUnderlyingString(StringView passedView, const String& passedUnderlyingString)
+        : underlyingString(passedUnderlyingString)
         , view(WTF::move(passedView))
     { }
 
@@ -458,7 +460,7 @@ inline StringView::StringView(std::span<const char16_t> characters LIFETIME_BOUN
     initialize(characters);
 }
 
-inline StringView::StringView(const char* characters)
+inline StringView::StringView(const char* characters LIFETIME_BOUND)
     : StringView { unsafeSpan(characters) }
 {
 }
@@ -894,7 +896,7 @@ inline bool equalIgnoringASCIICase(StringView a, ASCIILiteral b)
     return equalIgnoringASCIICaseCommon(a, b.characters());
 }
 
-class StringView::SplitResult {
+class WTF_VIEW_TYPE StringView::SplitResult {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(SplitResult);
 public:
     SplitResult(StringView view LIFETIME_BOUND, char16_t separator, bool allowEmptyEntries);
@@ -909,7 +911,7 @@ private:
     bool m_allowEmptyEntries;
 };
 
-class StringView::GraphemeClusters {
+class WTF_VIEW_TYPE StringView::GraphemeClusters {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(GraphemeClusters);
 public:
     explicit GraphemeClusters(StringView view LIFETIME_BOUND);
@@ -922,7 +924,7 @@ private:
     StringView m_stringView;
 };
 
-class StringView::CodePoints {
+class WTF_VIEW_TYPE StringView::CodePoints {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(CodePoints);
 public:
     explicit CodePoints(StringView view LIFETIME_BOUND);
@@ -936,7 +938,7 @@ private:
     StringView m_stringView;
 };
 
-class StringView::CodeUnits {
+class WTF_VIEW_TYPE StringView::CodeUnits {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(CodeUnits);
 public:
     explicit CodeUnits(StringView view LIFETIME_BOUND);
@@ -949,7 +951,7 @@ private:
     StringView m_stringView;
 };
 
-class StringView::SplitResult::Iterator {
+class WTF_VIEW_TYPE StringView::SplitResult::Iterator {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(Iterator);
 public:
     using iterator_category = std::forward_iterator_tag;
@@ -979,7 +981,7 @@ private:
     bool m_isDone;
 };
 
-class StringView::GraphemeClusters::Iterator {
+class WTF_VIEW_TYPE StringView::GraphemeClusters::Iterator {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(Iterator);
 public:
     Iterator() = delete;
@@ -1002,7 +1004,7 @@ private:
     std::unique_ptr<Impl> m_impl;
 };
 
-class StringView::CodePoints::Iterator {
+class WTF_VIEW_TYPE StringView::CodePoints::Iterator {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(Iterator);
 public:
     using iterator_category = std::bidirectional_iterator_tag;
@@ -1029,7 +1031,7 @@ private:
 #endif
 };
 
-class StringView::CodeUnits::Iterator {
+class WTF_VIEW_TYPE StringView::CodeUnits::Iterator {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(Iterator);
 public:
     Iterator(StringView view LIFETIME_BOUND, unsigned index);
@@ -1332,14 +1334,7 @@ inline bool equalIgnoringNullity(StringView a, StringView b)
 
 inline bool hasUnpairedSurrogate(StringView string)
 {
-    // Fast path for 8-bit strings; they can't have any surrogates.
-    if (string.is8Bit())
-        return false;
-    for (auto codePoint : string.codePoints()) {
-        if (U_IS_SURROGATE(codePoint))
-            return true;
-    }
-    return false;
+    return !string.is8Bit() && !isWellFormedUTF16(string.span16());
 }
 
 inline size_t findCommon(StringView haystack, StringView needle, unsigned start)
@@ -1649,7 +1644,7 @@ inline std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8C
         return function(nonNullEmptyUTF8Span());
 
     Vector<char8_t, 1024> bufferVector;
-    if (auto result = convertToUTF8(characters, bufferVector, mode); !result)
+    if (auto result = tryConvertToUTF8(characters, bufferVector, mode); !result)
         return makeUnexpected(result.error());
     return function(bufferVector.span());
 }
@@ -1689,9 +1684,11 @@ using WTF::StringView;
 using WTF::StringViewWithUnderlyingString;
 using WTF::hasUnpairedSurrogate;
 using WTF::utf8Length;
+using WTF::convertToUTF8;
 using WTF::tryGetUTF8;
 using WTF::makeUTF8CString;
 using WTF::tryMakeUTF8CString;
+using WTF::makeLossyASCIICString;
 using WTF::nullStringView;
 using WTF::emptyStringView;
 using WTF::codePointCompare;

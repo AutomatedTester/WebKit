@@ -271,6 +271,11 @@ WI.Target = class Target extends WI.Object
     destroy()
     {
         this._isDestroyed = true;
+        this._connection.close();
+
+        this._mainResource?.releaseDisplayName();
+        for (let resource of this._resourceCollection)
+            resource.releaseDisplayName();
     }
 
     hasDomain(domainName)

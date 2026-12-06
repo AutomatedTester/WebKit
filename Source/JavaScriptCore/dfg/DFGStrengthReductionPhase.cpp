@@ -48,7 +48,7 @@
 #include <cstdlib>
 #include <wtf/text/StringBuilder.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class StrengthReductionPhase : public Phase {
     static constexpr bool verbose = false;
@@ -1945,11 +1945,6 @@ private:
             if (m_graph.m_plan.isUnlinked())
                 break;
 
-            if (m_graph.m_plan.isFTL()) {
-                if (Options::useHandlerICInFTL())
-                    break;
-            }
-
 #if ENABLE(WEBASSEMBLY)
             // FIXME: Support wasm IC.
             // DirectCall to wasm function has suboptimal implementation. We avoid using DirectCall if we know that function is a wasm function.
@@ -2261,6 +2256,6 @@ bool performStrengthReduction(Graph& graph)
     return runPhase<StrengthReductionPhase>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

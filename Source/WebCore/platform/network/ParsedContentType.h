@@ -44,26 +44,23 @@ public:
     ParsedContentType(ParsedContentType&&) = default;
 
     String mimeType() const { return m_mimeType; }
-    String contentType() const { return m_contentType; }
     String charset() const;
     void setCharset(String&&);
 
-    // Note that in the case of multiple values for the same name, the last value is returned.
     WEBCORE_EXPORT String parameterValueForName(const String&) const;
     NODELETE size_t parameterCount() const;
 
     WEBCORE_EXPORT String serialize() const;
 
 private:
-    ParsedContentType(const String&);
+    ParsedContentType() = default;
     ParsedContentType(const ParsedContentType&) = delete;
     ParsedContentType& operator=(const ParsedContentType&) = delete;
-    bool parseContentType();
-    void setContentType(String&&);
+    bool parseContentType(StringView);
+    void setContentType(StringView);
     void setContentTypeParameter(const String&, const String&);
 
     typedef HashMap<String, String> KeyValuePairs;
-    String m_contentType;
     KeyValuePairs m_parameterValues;
     Vector<String> m_parameterNames;
     String m_mimeType;

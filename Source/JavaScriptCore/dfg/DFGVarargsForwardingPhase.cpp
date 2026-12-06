@@ -36,9 +36,10 @@
 #include "DFGGraph.h"
 #include "DFGMayExit.h"
 #include "DFGPhase.h"
+#include <wtf/Borrow.h>
 #include <wtf/ListDump.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 namespace {
 
@@ -232,7 +233,7 @@ private:
             forAllKilledOperands(
                 m_graph, node, block->tryAt(nodeIndex + 1),
                 [&] (Operand operand) {
-                    dataLogLnIf(verbose, "    Killing ", operand, " while we are interested in ", listDump(relevantLocals));
+                    dataLogLnIf(verbose, "    Killing ", operand, " while we are interested in ", listDump(borrow(relevantLocals)));
                     for (unsigned i = 0; i < relevantLocals.size(); ++i) {
                         if (operand == relevantLocals[i]) {
                             relevantLocals[i--] = relevantLocals.last();
@@ -459,7 +460,7 @@ bool performVarargsForwarding(Graph& graph)
     return runPhase<VarargsForwardingPhase>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

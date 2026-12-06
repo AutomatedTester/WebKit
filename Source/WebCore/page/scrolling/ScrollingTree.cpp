@@ -43,6 +43,7 @@
 #include "ScrollingTreeOverflowScrollingNode.h"
 #include "ScrollingTreePositionedNode.h"
 #include "ScrollingTreeScrollingNode.h"
+#include <wtf/Borrow.h>
 #include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -388,12 +389,13 @@ void ScrollingTree::mainFrameViewportChangedViaDelegatedScrolling(const FloatPoi
         assertIsHeld(rootNode->scrollingTree()->treeLock());
 
         // wasScrolledByDelegatedScrolling() bails out when the position is unchanged, but the scrolled contents
-        // layer's position is scaled by this, so a scale change on its own still needs a reposition.
+        // layer's position, the inset clip, and the content root's offset all depend on this, so a scale change on
+        // its own still needs a reposition.
         bool scaleChanged = rootNode->delegatedPageScaleFactor() != static_cast<float>(scale);
         rootNode->setDelegatedPageScaleFactor(scale);
         rootNode->wasScrolledByDelegatedScrolling(scrollPosition, layoutViewport);
         if (scaleChanged)
-            rootNode->repositionScrollingLayersForDelegatedScaleChange();
+            rootNode->repositionLayersForDelegatedScaleChange();
         if (wasDeferring && !m_deferMainFrameViewportConstrainedLayerRepositioning)
             notifyRelatedNodesAfterScrollPositionChange(*rootNode);
     }
@@ -561,10 +563,10 @@ bool ScrollingTree::commitTreeStateInternal(std::unique_ptr<ScrollingStateTree>&
 
     // Recursively commit subtrees that can now be attatched
     auto subtrees = WTF::move(commitState.pendingSubtreesNeedingCommit);
-    for (auto& pair : subtrees) {
+    for (auto& pair : borrow(subtrees)) {
         auto hostingID = pair.first;
         LOG_WITH_STREAM(Scrolling, stream << "ScrollingTree::commitTreeState - committing unparented subtrees for hosting context ID: " << hostingID);
-        for (auto& subtree : pair.second)
+        for (auto& subtree : borrow(pair.second))
             succeeded &= commitTreeStateInternal(WTF::move(subtree), hostingID);
     }
 
@@ -889,7 +891,7 @@ void ScrollingTree::setMainFrameDelegatedPageScaleFactor(float scale)
     assertIsHeld(rootNode->scrollingTree()->treeLock());
 
     rootNode->setDelegatedPageScaleFactor(scale);
-    rootNode->repositionScrollingLayersForDelegatedScaleChange();
+    rootNode->repositionLayersForDelegatedScaleChange();
 }
 
 FloatSize ScrollingTree::totalContentsSize() const
@@ -1150,7 +1152,7 @@ RubberBandingBehavior ScrollingTree::clientAllowsMainFrameRubberBandingOnSide(Bo
 void ScrollingTree::addPendingScrollUpdateInternal(ScrollUpdate&& update)
 {
     Locker locker { m_pendingScrollUpdatesLock };
-    for (auto& existingUpdate : m_pendingScrollUpdates) {
+    for (auto& existingUpdate : borrow(m_pendingScrollUpdates)) {
         if (existingUpdate.canMerge(update)) {
             existingUpdate.merge(WTF::move(update));
             return;

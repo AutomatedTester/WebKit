@@ -147,6 +147,7 @@
 #include "VisualViewport.h"
 #include "WheelEventTestMonitor.h"
 #include <span>
+#include <wtf/Borrow.h>
 #include <wtf/HexNumber.h>
 #include <wtf/MemoryPressureHandler.h>
 #include <wtf/Ref.h>
@@ -160,7 +161,7 @@
 #include "LegacyTileCache.h"
 #endif
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 #include <WebKitAdditions/AXCustomColorBackdropContext.h>
 #endif
 
@@ -2799,7 +2800,7 @@ std::pair<FixedContainerEdges, WeakElementEdges> LocalFrameView::fixedContainerE
         if (!border->isVisible())
             return samplingRect;
 
-        auto borderWidth = Style::evaluate<float>(border->width, style->usedZoomForLength(), style->deviceScaleFactor());
+        auto borderWidth = Style::evaluate<float>(border->width, style->usedZoomForLength(), page->deviceScaleFactor());
         if (borderWidth > thinBorderWidth)
             return samplingRect;
 
@@ -2871,7 +2872,7 @@ std::pair<FixedContainerEdges, WeakElementEdges> LocalFrameView::fixedContainerE
     return { WTF::move(edges), WTF::move(containers) };
 }
 
-FloatRect LocalFrameView::insetClipLayerRect(const FloatPoint& scrollPosition, const FloatSize& totalContentsSize, const FloatBoxExtent& obscuredContentInset, const FloatSize& sizeForVisibleContent)
+FloatRect LocalFrameView::insetClipLayerRect(const FloatPoint& scrollPosition, const FloatSize& totalContentsSize, const FloatBoxExtent& obscuredContentInset, const FloatSize& sizeForVisibleContent, float delegatedPageScaleFactor, float headerAndFooterHeight)
 {
     auto computeOffset = [](float scrollAmount, float insetAmount) {
         if (!insetAmount)
@@ -2885,17 +2886,23 @@ FloatRect LocalFrameView::insetClipLayerRect(const FloatPoint& scrollPosition, c
         return insetAmount - clampedScrollPosition;
     };
 
-    FloatPoint position { computeOffset(scrollPosition.x(), obscuredContentInset.left()), computeOffset(scrollPosition.y(), obscuredContentInset.top()) };
+    // Header and footer banners do not zoom; they are not part of the web content.
+    auto scaledScrollPosition = scrollPosition.scaled(delegatedPageScaleFactor);
+    FloatSize scaledTotalContentsSize {
+        totalContentsSize.width() * delegatedPageScaleFactor,
+        (totalContentsSize.height() - headerAndFooterHeight) * delegatedPageScaleFactor + headerAndFooterHeight
+    };
+
+    FloatPoint position { computeOffset(scaledScrollPosition.x(), obscuredContentInset.left()), computeOffset(scaledScrollPosition.y(), obscuredContentInset.top()) };
 
     auto adjustedSize = sizeForVisibleContent;
     if (obscuredContentInset.top())
         adjustedSize.setHeight(std::max(0.f, adjustedSize.height() - position.y()));
 
     if (obscuredContentInset.bottom()) {
-        float visibleContentTop = std::max(0.f, scrollPosition.y());
-        float visibleContentBottom = visibleContentTop + sizeForVisibleContent.height();
+        auto visibleContentBottom = scaledScrollPosition.y() + sizeForVisibleContent.height();
         // How much of the visible content rect eats into the bottom obscured content inset area.
-        float obscuredInsetOverlap = std::max(0.f, visibleContentBottom - (obscuredContentInset.top() + totalContentsSize.height()));
+        auto obscuredInsetOverlap = std::max(0.f, visibleContentBottom - (obscuredContentInset.top() + scaledTotalContentsSize.height()));
 
         adjustedSize.setHeight(std::max(0.f, adjustedSize.height() - obscuredInsetOverlap));
     }
@@ -2904,15 +2911,21 @@ FloatRect LocalFrameView::insetClipLayerRect(const FloatPoint& scrollPosition, c
         adjustedSize.setWidth(std::max(0.f, adjustedSize.width() - position.x()));
 
     if (obscuredContentInset.right()) {
-        float visibleContentLeft = std::max(0.f, scrollPosition.x());
-        float visibleContentRight = visibleContentLeft + sizeForVisibleContent.width();
+        auto visibleContentRight = scaledScrollPosition.x() + sizeForVisibleContent.width();
         // How much of the visible content rect eats into the right obscured content inset area.
-        float obscureInsetOverlap = std::max(0.f, visibleContentRight - (obscuredContentInset.left() + totalContentsSize.width()));
+        auto obscureInsetOverlap = std::max(0.f, visibleContentRight - (obscuredContentInset.left() + scaledTotalContentsSize.width()));
 
         adjustedSize.setWidth(std::max(0.f, adjustedSize.width() - obscureInsetOverlap));
     }
 
     return { position, adjustedSize };
+}
+
+FloatRect LocalFrameView::insetClipLayerRectForScrollPosition(const FloatPoint& scrollPosition) const
+{
+    auto rect = insetClipLayerRect(scrollPosition, totalContentsSize(), obscuredContentInsets(), sizeForVisibleContent(), std::max(1.f, visibleContentScaleFactor()), headerHeight() + footerHeight());
+    rect.move(insetForLeftScrollbarSpace(), 0);
+    return rect;
 }
 
 float LocalFrameView::yPositionForHeaderLayer(const FloatPoint& scrollPosition, float topInset)
@@ -2933,8 +2946,12 @@ float LocalFrameView::yPositionForFooterLayer(const FloatPoint& scrollPosition, 
     return yPositionForHeaderLayer(scrollPosition, topInset) + totalContentsHeight - footerHeight;
 }
 
-FloatPoint LocalFrameView::positionForRootContentLayer(const FloatPoint& scrollPosition, const FloatPoint& scrollOrigin, const FloatBoxExtent& obscuredContentInsets, float headerHeight)
+FloatPoint LocalFrameView::positionForRootContentLayer(const FloatPoint& unscaledScrollPosition, const FloatPoint& scrollOrigin, const FloatBoxExtent& obscuredContentInsets, float headerHeight, float delegatedPageScaleFactor)
 {
+    // The insets are in view coordinates, and so is this offset since it isn't zoomed with the page (see
+    // scrolledContentsLayerPositionForDelegatedPageScale()). Scale the scroll position to match before comparing.
+    // insetClipLayerRect() has to do the same, since its position and this offset split each inset between them.
+    auto scrollPosition = unscaledScrollPosition.scaled(delegatedPageScaleFactor);
     return {
         (scrollPosition.x() >= obscuredContentInsets.left() ? obscuredContentInsets.left() : std::max<float>(0, scrollPosition.x())) - scrollOrigin.x(),
         yPositionForHeaderLayer(scrollPosition, obscuredContentInsets.top()) + headerHeight - scrollOrigin.y()
@@ -2943,7 +2960,7 @@ FloatPoint LocalFrameView::positionForRootContentLayer(const FloatPoint& scrollP
 
 FloatPoint LocalFrameView::positionForRootContentLayer() const
 {
-    return positionForRootContentLayer(scrollPosition(), scrollOrigin(), obscuredContentInsets(), headerHeight());
+    return positionForRootContentLayer(scrollPosition(), scrollOrigin(), obscuredContentInsets(), headerHeight(), std::max(1.f, visibleContentScaleFactor()));
 }
 
 FloatPoint LocalFrameView::scrolledContentsLayerPositionForDelegatedPageScale(const FloatPoint& scrollPosition, float delegatedPageScaleFactor, const FloatPoint& rootContentsLayerPosition)
@@ -3619,6 +3636,8 @@ void LocalFrameView::scheduleScrollToFocusedElement(SelectionRevealMode selectio
 void LocalFrameView::cancelScheduledScrolls()
 {
     cancelScheduledScrollToFocusedElement();
+    if (RefPtr document = m_frame->document())
+        protect(document->selection())->cancelPendingSelectionReveal();
     cancelScheduledTextFragmentIndicatorTimer();
 }
 
@@ -5109,7 +5128,7 @@ void LocalFrameView::performPostLayoutTasks()
     if (!layoutContext().isLayoutNested() && m_frame->document()->documentElement())
         fireLayoutRelatedMilestonesIfNeeded();
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     if (CheckedPtr renderView = this->renderView())
         renderView->adjustAXCustomColorModeAfterLayout();
 #endif
@@ -6113,7 +6132,7 @@ void LocalFrameView::willPaintContents(GraphicsContext& context, const IntRect&,
     if (is<AccessibilityRegionContext>(regionContext))
         m_paintBehavior.add(PaintBehavior::FlattenCompositingLayers);
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     if (is<AXCustomColorBackdropContext>(regionContext))
         m_paintBehavior.add(PaintBehavior::FlattenCompositingLayers);
 #endif
@@ -6493,7 +6512,7 @@ void LocalFrameView::checkAndDispatchDidReachVisuallyNonEmptyState()
 
     m_contentQualifiesAsVisuallyNonEmpty = true;
     if (m_frame->isRootFrame()) {
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
         if (RefPtr page = m_frame->page())
             page->didReachVisuallyNonEmptyState();
 #endif
@@ -6573,7 +6592,7 @@ void LocalFrameView::forceLayoutForPagination(const FloatSize& pageSize, const F
     Ref<LocalFrameView> protectedThis(*this);
     CheckedRef renderView = *this->renderView();
 
-    // Dumping externalRepresentation(m_frame->renderer()).ascii() is a good trick to see
+    // Dumping makeLossyASCIICString(externalRepresentation(m_frame->renderer())) is a good trick to see
     // the state of things before and after the layout
     // FIXME: This is the writing mode from before print styles apply, so print styles that change writing-mode swap the page's logical width and height.
     bool isHorizontalWritingMode = renderView->writingMode().isHorizontal();
@@ -6763,7 +6782,7 @@ String LocalFrameView::trackedRepaintRectsAsText() const
     TextStream ts;
     if (!m_trackedRepaintRects.isEmpty()) {
         ts << "(repaint rects\n"_s;
-        for (auto& rect : m_trackedRepaintRects)
+        for (auto& rect : borrow(m_trackedRepaintRects))
             ts << "  (rect "_s << LayoutUnit(rect.x()) << ' ' << LayoutUnit(rect.y()) << ' ' << LayoutUnit(rect.width()) << ' ' << LayoutUnit(rect.height()) << ")\n"_s;
         ts << ")\n"_s;
     }
@@ -7613,6 +7632,17 @@ bool LocalFrameView::isVisibleToHitTesting() const
     return isVisibleToHitTest;
 }
 
+void LocalFrameView::frameOwnerVisibleToHitTestingDidChange()
+{
+    updateScrollableAreaSet();
+
+    // The compositor caches whether this frame needs to be composited for scrolling, and only recomputes it
+    // when this frame's style or layout is updated. When the owner becomes visible to hit testing and the
+    // frame is scrollable, schedule a layout to get a compositing update.
+    if (isVisibleToHitTesting() && isScrollable())
+        setNeedsLayoutAfterViewConfigurationChange();
+}
+
 LayoutRect LocalFrameView::getPossiblyFixedRectToExpose(const LayoutRect& visibleRect, const LayoutRect& exposeRect, EnumSet<BoxAxis> isFixed, const ScrollAlignment& alignX, const ScrollAlignment& alignY) const
 {
     if (!isFixed.containsAny({ BoxAxis::Horizontal, BoxAxis::Vertical }))
@@ -7708,7 +7738,7 @@ void LocalFrameView::scrollbarStyleDidChange()
                 scrollableArea->scrollbarsController().updateScrollbarStyle();
         }
     }
-    for (auto& weakScrollableArea : unregisteredScrollableAreas) {
+    for (auto& weakScrollableArea : borrow(unregisteredScrollableAreas)) {
         if (CheckedPtr scrollableArea = weakScrollableArea.get())
             scrollableArea->scrollbarStyleChanged(scrollableArea->scrollbarStyle(), true);
     }

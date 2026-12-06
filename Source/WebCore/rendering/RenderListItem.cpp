@@ -211,7 +211,7 @@ UniqueRef<Style::ComputedStyle> RenderListItem::computeMarkerStyle() const
         auto fontDescription = FontCascadeDescription { markerStyle->fontDescription() };
         fontDescription.setFamilies({ { "system-ui"_s, FontFamilyKind::Generic } });
         markerStyle->setFontDescription(WTF::move(fontDescription));
-        protect(markerStyle->fontCascade())->update(&protect(document())->fontSelector());
+        markerStyle->fontCascade().update(&protect(document())->fontSelector());
     }
 
     // The marker box is a text-decoration boundary: the originating element's text-decoration must
@@ -604,7 +604,7 @@ void RenderListItem::layoutBlock(RelayoutChildren relayoutChildren, LayoutUnit p
         return RenderBlockFlow::layoutBlock(relayoutChildren, pageLogicalHeight);
     }
 
-    auto markerScope = ListItemOutsideMarkerScope { view().frameView().layoutContext(), *this };
+    auto markerScope = ListItemOutsideMarkerScope { protect(view().frameView().layoutContext()), *this };
     RenderBlockFlow::layoutBlock(relayoutChildren, pageLogicalHeight);
     placeOutsideMarker(*outsideMarker);
     addOverflowFromContainedBox(*outsideMarker);

@@ -89,8 +89,6 @@ public:
 
     void layout() override;
 
-    void paint(PaintInfo&, const LayoutPoint&) override;
-
     bool isHiddenEmptyCell() const;
 
     LayoutUnit cellBaselinePosition() const;
@@ -129,7 +127,6 @@ public:
     inline const BorderValue& borderAdjoiningCellBefore(const RenderTableCell&) LIFETIME_BOUND;
     inline const BorderValue& borderAdjoiningCellAfter(const RenderTableCell&) LIFETIME_BOUND;
 
-    using RenderBlockFlow::nodeAtPoint;
 #if ASSERT_ENABLED
     bool isFirstOrLastCellInRow() const { return !table()->cellAfter(this) || !table()->cellBefore(this); }
 #endif

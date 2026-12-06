@@ -75,7 +75,7 @@
 #include <wtf/StackStats.h>
 #include <wtf/TZoneMallocInlines.h>
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 #include <WebKitAdditions/RenderViewAdditions.cpp>
 #endif
 
@@ -339,24 +339,6 @@ void RenderView::computeColumnCountAndWidth()
             columnWidth = pageLength;
     }
     setComputedColumnCountAndWidth(1, columnWidth);
-}
-
-void RenderView::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-{
-    // If we ever require layout but receive a paint anyway, something has gone horribly wrong.
-    ASSERT(!needsLayout());
-    // RenderViews should never be called to paint with an offset not on device pixels. Where the page scale joins
-    // the layer rather than the layout, the backing store grid is the device scale times the page scale, so
-    // snapping an integral position to it can land a fraction of a CSS pixel.
-    ASSERT(LayoutPoint(IntPoint(paintOffset.x(), paintOffset.y())) == paintOffset
-        || (document().pixelSnappingScaleFactor() != document().deviceScaleFactor() && paintOffset.x().abs() < 1 && paintOffset.y().abs() < 1));
-
-    // This avoids painting garbage between columns if there is a column gap.
-    Ref frameView = this->frameView();
-    if (frameView->pagination().mode != Pagination::Mode::Unpaginated && paintInfo.shouldPaintWithinRoot(*this))
-        paintInfo.context().fillRect(paintInfo.rect, frameView->baseBackgroundColor());
-
-    paintObject(paintInfo, paintOffset);
 }
 
 RenderElement* RenderView::rendererForRootBackground() const

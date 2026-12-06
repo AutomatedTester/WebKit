@@ -195,18 +195,22 @@ static bool isSingleOwnerLoginDomainPair(ASCIILiteral topFrameDomain, ASCIILiter
     return WebCore::Quirks::isSingleOwnerLoginDomainPair(WebCore::RegistrableDomain::uncheckedCreateFromRegistrableDomainString(topFrameDomain), WebCore::RegistrableDomain::uncheckedCreateFromRegistrableDomainString(subResourceDomain));
 }
 
-TEST_F(QuirksTest, SingleOwnerLoginDomainPairIsOnlyNestUnderGoogle)
+TEST_F(QuirksTest, SingleOwnerLoginDomainPairsAreOnlyNestAndYouTubeUnderGoogle)
 {
     EXPECT_TRUE(isSingleOwnerLoginDomainPair("nest.com"_s, "google.com"_s));
+    EXPECT_TRUE(isSingleOwnerLoginDomainPair("youtube.com"_s, "google.com"_s));
 
     // The pair is directional: Google pages get nothing extra from nest.com.
     EXPECT_FALSE(isSingleOwnerLoginDomainPair("google.com"_s, "nest.com"_s));
+    EXPECT_FALSE(isSingleOwnerLoginDomainPair("google.com"_s, "youtube.com"_s));
+    EXPECT_FALSE(isSingleOwnerLoginDomainPair("youtube.com"_s, "doubleclick.net"_s));
     EXPECT_FALSE(isSingleOwnerLoginDomainPair("nest.com"_s, "tracker.example"_s));
     EXPECT_FALSE(isSingleOwnerLoginDomainPair("example.com"_s, "google.com"_s));
     EXPECT_FALSE(isSingleOwnerLoginDomainPair("nest.com"_s, "evilgoogle.com"_s));
     EXPECT_FALSE(isSingleOwnerLoginDomainPair("nest.com"_s, "google.de"_s));
 
     EXPECT_TRUE(resolveQuirksForTopURL("https://home.nest.com/"_s).isBehaviorEnabled(WebCore::QuirkBehaviorID::NeedsStorageAccessOnLoginButtonClickQuirk));
+    EXPECT_TRUE(resolveQuirksForTopURL("https://www.youtube.com/"_s).isBehaviorEnabled(WebCore::QuirkBehaviorID::NeedsStorageAccessOnLoginButtonClickQuirk));
     EXPECT_FALSE(resolveQuirksForTopURL("https://www.google.com/"_s).isBehaviorEnabled(WebCore::QuirkBehaviorID::NeedsStorageAccessOnLoginButtonClickQuirk));
 }
 #endif
@@ -295,20 +299,20 @@ TEST_F(QuirksTest, RowsWithStructuralErrorsAreRejected)
     using enum WebCore::QuirkTableParseErrorKind;
 
     expectRowRejected(R"("not an object")"_s, InvalidRow);
-    expectRowRejected(R"({ "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, MissingMatches);
+    expectRowRejected(R"({ "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, MissingMatches);
     expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [] })"_s, InvalidBehaviors, "behaviors"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "matchez": [], "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, UnknownField, "matchez"_s);
-    expectRowRejected(R"({ "matches": [], "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, InvalidStringArray, "matches"_s);
-    expectRowRejected(R"({ "matches": ["example.com"], "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, InvalidMatchPattern, "matches"_s, "example.com"_s);
-    expectRowRejected(R"({ "comment": 5, "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, InvalidString, "comment"_s);
-    expectRowRejected(R"({ "comment": ["two", "lines"], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, InvalidString, "comment"_s);
-    expectRowRejected(R"({ "bugs": [], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, InvalidBugs);
-    expectRowRejected(R"({ "bugs": ["rdar://problem/123"], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, InvalidBugs);
-    expectRowRejected(R"({ "bugs": ["https://bugs.webkit.org/show_bug.cgi?id=123"], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, InvalidBugs);
-    expectRowRejected(R"({ "bugs": ["rdar://"], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, InvalidBugs);
-    expectRowRejected(R"({ "bugs": ["rdar://123", "rdar://123"], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, DuplicateBug, "bugs"_s, "rdar://123"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "queryContains": "", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, InvalidString, "queryContains"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "environment": "Toaster", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, InvalidEnvironment, "environment"_s, "Toaster"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "matchez": [], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, UnknownField, "matchez"_s);
+    expectRowRejected(R"({ "matches": [], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidStringArray, "matches"_s);
+    expectRowRejected(R"({ "matches": ["example.com"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidMatchPattern, "matches"_s, "example.com"_s);
+    expectRowRejected(R"({ "comment": 5, "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidString, "comment"_s);
+    expectRowRejected(R"({ "comment": ["two", "lines"], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidString, "comment"_s);
+    expectRowRejected(R"({ "bugs": [], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidBugs);
+    expectRowRejected(R"({ "bugs": ["rdar://problem/123"], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidBugs);
+    expectRowRejected(R"({ "bugs": ["https://bugs.webkit.org/show_bug.cgi?id=123"], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidBugs);
+    expectRowRejected(R"({ "bugs": ["rdar://"], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidBugs);
+    expectRowRejected(R"({ "bugs": ["rdar://123", "rdar://123"], "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, DuplicateBug, "bugs"_s, "rdar://123"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "queryContains": "", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidString, "queryContains"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "environment": "Toaster", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidEnvironment, "environment"_s, "Toaster"_s);
 }
 
 TEST_F(QuirksTest, RowsWithBehaviorErrorsAreRejected)
@@ -319,18 +323,105 @@ TEST_F(QuirksTest, RowsWithBehaviorErrorsAreRejected)
     expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "comment": "No id." }] })"_s, MissingField, "id"_s);
     expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": 5 }] })"_s, InvalidString, "id"_s);
     expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "" }] })"_s, InvalidString, "id"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }, { "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, DuplicateBehavior, "behaviors"_s, "NeedsBodyScrollbarWidthNoneDisabledQuirk"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }, { "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, DuplicateBehavior, "behaviors"_s, "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor"_s);
     expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsUserAgentStringOverrideQuirk", "userAgent": "A" }, { "id": "NeedsUserAgentStringOverrideQuirk", "userAgent": "B" }] })"_s, DuplicateBehavior, "behaviors"_s, "NeedsUserAgentStringOverrideQuirk"_s);
 
     expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsGoogleTranslateScrollingQuirk" }, { "id": "NeedsGoogleTranslateScrollingQuirk" }] })"_s, DuplicateBehavior, "behaviors"_s, "NeedsGoogleTranslateScrollingQuirk"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk", "colour": "red" }] })"_s, UnknownField, "colour"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk", "bugs": ["nope"] }] })"_s, InvalidBugs);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor", "colour": "red" }] })"_s, UnknownField, "colour"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor", "bugs": ["nope"] }] })"_s, InvalidBugs);
     expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsUserAgentStringOverrideQuirk" }] })"_s, MissingField, "userAgent"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk", "script": "x" }] })"_s, DisallowedField, "script"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk", "elementSelector": ".x" }] })"_s, DisallowedField, "elementSelector"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor", "script": "x" }] })"_s, DisallowedField, "script"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor", "elementSelector": ".x" }] })"_s, DisallowedField, "elementSelector"_s);
     expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsMediaRewriteRangeRequestQuirk" }] })"_s, MissingField, "secondaryURL"_s);
     expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsUserAgentStringOverrideQuirk", "userAgent": "" }] })"_s, InvalidString, "userAgent"_s);
     expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsScriptToEvaluateBeforeRunningScriptFromURLQuirk", "script": "x", "secondaryURL": ["nope"] }] })"_s, InvalidMatchPattern, "secondaryURL"_s, "nope"_s);
+}
+
+TEST_F(QuirksTest, StyleDeclarationsAreValidated)
+{
+    using enum WebCore::QuirkTableParseErrorKind;
+
+    const auto table = [](ASCIILiteral fields) {
+        return makeString(R"({ "quirks": [{ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsComputedStyleOverrideQuirk", "elementSelector": ".x", )"_s, fields, " }] }] }"_s);
+    };
+
+    const auto isKept = [&](ASCIILiteral fields) {
+        auto result = WebCore::parseQuirkTable(table(fields));
+        EXPECT_TRUE(result.errors.isEmpty()) << describeErrors(result.errors);
+        return !result.table.quirks.isEmpty();
+    };
+
+    const auto expectRejected = [&](ASCIILiteral fields, ASCIILiteral value = { }) {
+        auto result = WebCore::parseQuirkTable(table(fields));
+        EXPECT_TRUE(result.table.quirks.isEmpty()) << fields.characters();
+        EXPECT_TRUE(std::ranges::any_of(result.errors, [&](auto& error) {
+            return error.kind == InvalidStyleDeclarations && (value.isNull() || error.value == value);
+        })) << describeErrors(result.errors);
+    };
+
+    EXPECT_TRUE(isKept(R"json("computedStyle": { "background-color": "rgb(255, 255, 255)" }, "styleOverride": { "background-color": "transparent" })json"_s));
+    EXPECT_TRUE(isKept(R"("computedStyle": { "visibility": "hidden", "overflow-y": "hidden" }, "styleOverride": { "visibility": "visible" })"_s));
+
+    expectRejected(R"("computedStyle": { }, "styleOverride": { "visibility": "visible" })"_s);
+    expectRejected(R"("computedStyle": "hidden", "styleOverride": { "visibility": "visible" })"_s);
+    expectRejected(R"("computedStyle": { "visibility": 5 }, "styleOverride": { "visibility": "visible" })"_s, "visibility"_s);
+    expectRejected(R"("computedStyle": { "no-such-property": "x" }, "styleOverride": { "visibility": "visible" })"_s, "no-such-property"_s);
+    expectRejected(R"("computedStyle": { "margin": "0px" }, "styleOverride": { "visibility": "visible" })"_s, "margin"_s);
+    expectRejected(R"("computedStyle": { "--custom": "x" }, "styleOverride": { "visibility": "visible" })"_s, "--custom"_s);
+    expectRejected(R"("computedStyle": { "visibility": "hidden" }, "styleOverride": { "visibility": "not-a-visibility" })"_s, "visibility"_s);
+    expectRejected(R"("computedStyle": { "visibility": "hidden" }, "styleOverride": { "margin": "0px" })"_s, "margin"_s);
+
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsComputedStyleOverrideQuirk", "elementSelector": ".x", "styleOverride": { "visibility": "visible" } }] })"_s, MissingField, "computedStyle"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsComputedStyleOverrideQuirk", "elementSelector": ".x", "computedStyle": { "visibility": "hidden" } }] })"_s, MissingField, "styleOverride"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor", "computedStyle": { "visibility": "hidden" } }] })"_s, DisallowedField, "computedStyle"_s);
+}
+
+TEST_F(QuirksTest, StyleOverrideRowsAreCheckedAtParseTime)
+{
+    using enum WebCore::QuirkTableParseErrorKind;
+
+    const auto row = [](ASCIILiteral behaviorFields) {
+        return makeString(R"json({ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsComputedStyleOverrideQuirk", )json"_s, behaviorFields, " }] }"_s);
+    };
+
+    const auto rejected = [&](ASCIILiteral behaviorFields, WebCore::QuirkTableParseErrorKind kind, ASCIILiteral field, ASCIILiteral value = { }) {
+        auto result = WebCore::parseQuirkTable(makeString(R"json({ "quirks": [)json"_s, row(behaviorFields), "] }"_s));
+        EXPECT_TRUE(result.table.quirks.isEmpty()) << behaviorFields.characters();
+        EXPECT_TRUE(std::ranges::any_of(result.errors, [&](auto& error) {
+            return error.kind == kind && error.field == field && (value.isNull() || error.value == value);
+        })) << behaviorFields.characters() << ": " << describeErrors(result.errors);
+    };
+
+    const auto kept = [&](ASCIILiteral behaviorFields) {
+        auto result = WebCore::parseQuirkTable(makeString(R"json({ "quirks": [)json"_s, row(behaviorFields), "] }"_s));
+        EXPECT_TRUE(result.errors.isEmpty()) << behaviorFields.characters() << ": " << describeErrors(result.errors);
+        return !result.table.quirks.isEmpty();
+    };
+
+    rejected(R"json("elementSelector": "[role=navigation]", "styleOverride": { "overflow-y": "auto" })json"_s, MissingField, "computedStyle"_s);
+    rejected(R"json("elementSelector": "#guide-inner-content", "computedStyle": { "overflow-y": "hidden" })json"_s, MissingField, "styleOverride"_s);
+    rejected(R"json("computedStyle": { "overflow-y": "hidden" }, "styleOverride": { "overflow-y": "auto" })json"_s, MissingField, "elementSelector"_s);
+
+    EXPECT_TRUE(kept(R"json("elementSelector": "nothing", "computedStyle": { "scrollbar-width": "none" }, "styleOverride": { "scrollbar-width": "auto" })json"_s));
+    EXPECT_TRUE(kept(R"json("elementSelector": "[role=navigation]", "computedStyle": { "overflow-y": "hidden" }, "styleOverride": { "overflow-y": "auto" })json"_s));
+
+    rejected(R"json("elementSelector": "[role=navigation]", "computedStyle": { "overflow-y": "foobar" }, "styleOverride": { "overflow-y": "auto" })json"_s, InvalidStyleDeclarations, "computedStyle"_s, "overflow-y"_s);
+    rejected(R"json("elementSelector": "[role=navigation]", "computedStyle": { "overflow-y": "hidden" }, "styleOverride": { "overflow-y": "foobar" })json"_s, InvalidStyleDeclarations, "styleOverride"_s, "overflow-y"_s);
+
+    rejected(R"json("elementSelector": "[role=navigation]", "computedStyle": { "foobar": "hidden" }, "styleOverride": { "overflow-y": "auto" })json"_s, InvalidStyleDeclarations, "computedStyle"_s, "foobar"_s);
+    rejected(R"json("elementSelector": "[role=navigation]", "computedStyle": { "overflow-y": "hidden" }, "styleOverride": { "foobar": "auto" })json"_s, InvalidStyleDeclarations, "styleOverride"_s, "foobar"_s);
+}
+
+TEST_F(QuirksTest, ATableWithASyntaxErrorIsRejectedWhole)
+{
+    for (auto json : {
+        R"json({ "quirks": [{ "matches": ["*://*.a.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] }, { "matches": ["*://*.b.com/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor", }] }] })json"_s,
+        R"json({ "quirks": [{ "matches": ["*://*.a.com/*"] "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] }] })json"_s }) {
+        auto result = WebCore::parseQuirkTable(json);
+        EXPECT_TRUE(result.table.quirks.isEmpty());
+        ASSERT_EQ(result.errors.size(), 1u);
+        EXPECT_EQ(result.errors[0].kind, WebCore::QuirkTableParseErrorKind::InvalidDocument);
+    }
 }
 
 TEST_F(QuirksTest, ParseErrorsDescribeWhereTheyAre)
@@ -343,7 +434,7 @@ TEST_F(QuirksTest, ParseErrorsDescribeWhereTheyAre)
 
     EXPECT_EQ(onlyErrorDescription("[]"_s), "the top level must be an object with a \"quirks\" array of rows and an optional \"constants\" object"_str);
     EXPECT_EQ(onlyErrorDescription(R"({ "quirks": [5] })"_s), "quirks[0]: a row must be an object"_str);
-    EXPECT_EQ(onlyErrorDescription(R"({ "quirks": [{ "matches": ["example.com"], "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] }] })"_s), "quirks[0] (example.com): invalid match pattern \"example.com\" in \"matches\""_str);
+    EXPECT_EQ(onlyErrorDescription(R"({ "quirks": [{ "matches": ["example.com"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] }] })"_s), "quirks[0] (example.com): invalid match pattern \"example.com\" in \"matches\""_str);
     EXPECT_EQ(onlyErrorDescription(R"({ "quirks": [{ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NeedsUserAgentStringOverrideQuirk" }] }] })"_s), "quirks[0] (*://*.example.com/*).behaviors[0] NeedsUserAgentStringOverrideQuirk: needs \"userAgent\""_str);
     EXPECT_EQ(onlyErrorDescription(R"({ "quirks": [{ "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NoSuchQuirk" }] }] })"_s), "quirks[0] (*://*.example.com/*).behaviors[0]: \"id\" \"NoSuchQuirk\" is not a behavior in QuirkBehaviors.yaml"_str);
 }
@@ -439,7 +530,7 @@ TEST_F(QuirksTest, BugsAndCommentsAreAcceptedOnRowsAndBehaviors)
         "bugs": ["rdar://123", "https://webkit.org/b/456"],
         "comment": "Why this row looks the way it does.",
         "matches": ["*://*.example.com/*"],
-        "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk", "bugs": ["rdar://789"], "comment": "Why this behavior applies." }]
+        "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor", "bugs": ["rdar://789"], "comment": "Why this behavior applies." }]
     })"_s));
 }
 
@@ -447,7 +538,7 @@ TEST_F(QuirksTest, ABadRowDoesNotAffectTheOtherRows)
 {
     auto result = WebCore::parseQuirkTable(R"({ "quirks": [
         { "matches": ["*://*.example.com/*"], "behaviors": [{ "id": "NoSuchQuirk" }] },
-        { "matches": ["*://*.example.org/*"], "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] }
+        { "matches": ["*://*.example.org/*"], "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] }
     ] })"_s);
 
     ASSERT_EQ(result.errors.size(), 1u);
@@ -462,53 +553,53 @@ TEST_F(QuirksTest, AvailableExpressionsFollowTheBuildConditions)
     using enum WebCore::BuildConditionID;
     using enum WebCore::QuirkTableParseErrorKind;
 
-    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "iOS", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s), isEnabled(iOS));
-    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "iOS || vision", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s), isEnabled(iOS) || isEnabled(vision));
-    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "iOSFamily && touchEvents", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s), isEnabled(iOSFamily) && isEnabled(touchEvents));
+    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "iOS", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s), isEnabled(iOS));
+    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "iOS || vision", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s), isEnabled(iOS) || isEnabled(vision));
+    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "iOSFamily && touchEvents", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s), isEnabled(iOSFamily) && isEnabled(touchEvents));
 
-    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "vision || iOSFamily && touchEvents", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s), isEnabled(vision) || (isEnabled(iOSFamily) && isEnabled(touchEvents)));
+    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "vision || iOSFamily && touchEvents", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s), isEnabled(vision) || (isEnabled(iOSFamily) && isEnabled(touchEvents)));
 
-    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "mac", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s), isEnabled(mac));
-    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "mediaStream && webRTC", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s), isEnabled(mediaStream) && isEnabled(webRTC));
+    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "mac", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s), isEnabled(mac));
+    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "mediaStream && webRTC", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s), isEnabled(mediaStream) && isEnabled(webRTC));
 
-    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "!mac", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s), !isEnabled(mac));
-    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "!!mac", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s), isEnabled(mac));
-    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "!mac && cocoa", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s), !isEnabled(mac) && isEnabled(cocoa));
-    EXPECT_EQ(rowIsKept(R"json({ "matches": ["*://*.example.com/*"], "available": "!(mac || iOS)", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })json"_s), !(isEnabled(mac) || isEnabled(iOS)));
-    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "(iOS || vision) && touchEvents", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s), (isEnabled(iOS) || isEnabled(vision)) && isEnabled(touchEvents));
-    EXPECT_EQ(rowIsKept(R"json({ "matches": ["*://*.example.com/*"], "available": "((mac))", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })json"_s), isEnabled(mac));
+    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "!mac", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s), !isEnabled(mac));
+    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "!!mac", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s), isEnabled(mac));
+    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "!mac && cocoa", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s), !isEnabled(mac) && isEnabled(cocoa));
+    EXPECT_EQ(rowIsKept(R"json({ "matches": ["*://*.example.com/*"], "available": "!(mac || iOS)", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })json"_s), !(isEnabled(mac) || isEnabled(iOS)));
+    EXPECT_EQ(rowIsKept(R"({ "matches": ["*://*.example.com/*"], "available": "(iOS || vision) && touchEvents", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s), (isEnabled(iOS) || isEnabled(vision)) && isEnabled(touchEvents));
+    EXPECT_EQ(rowIsKept(R"json({ "matches": ["*://*.example.com/*"], "available": "((mac))", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })json"_s), isEnabled(mac));
 
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "!", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, InvalidAvailableExpression, "available"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "(mac", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, InvalidAvailableExpression, "available"_s);
-    expectRowRejected(R"json({ "matches": ["*://*.example.com/*"], "available": "mac)", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })json"_s, InvalidAvailableExpression, "available"_s);
-    expectRowRejected(R"json({ "matches": ["*://*.example.com/*"], "available": "()", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })json"_s, InvalidAvailableExpression, "available"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "mac iOS", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, InvalidAvailableExpression, "available"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "mac ! iOS", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, InvalidAvailableExpression, "available"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "mac & iOS", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, InvalidAvailableExpression, "available"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "mac &", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, InvalidAvailableExpression, "available"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "mac |", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, InvalidAvailableExpression, "available"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "!toaster", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "!", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "(mac", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"json({ "matches": ["*://*.example.com/*"], "available": "mac)", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })json"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"json({ "matches": ["*://*.example.com/*"], "available": "()", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })json"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "mac iOS", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "mac ! iOS", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "mac & iOS", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "mac &", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "mac |", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "!toaster", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidAvailableExpression, "available"_s);
 
     StringBuilder deeplyNested;
     deeplyNested.append("{ \"quirks\": [{ \"matches\": [\"*://*.example.com/*\"], \"available\": \""_s);
     for (size_t index = 0; index < 100000; ++index)
         deeplyNested.append('(');
-    deeplyNested.append("mac\", \"behaviors\": [{ \"id\": \"NeedsBodyScrollbarWidthNoneDisabledQuirk\" }] }] }"_s);
+    deeplyNested.append("mac\", \"behaviors\": [{ \"id\": \"ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor\" }] }] }"_s);
     auto deeplyNestedResult = WebCore::parseQuirkTable(deeplyNested.toString());
     EXPECT_TRUE(deeplyNestedResult.table.quirks.isEmpty());
     ASSERT_EQ(deeplyNestedResult.errors.size(), 1u);
     EXPECT_EQ(deeplyNestedResult.errors[0].kind, InvalidAvailableExpression);
 
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "iOS &&", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, InvalidAvailableExpression, "available"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "toaster", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, InvalidAvailableExpression, "available"_s);
-    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "", "behaviors": [{ "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }] })"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "iOS &&", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "toaster", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidAvailableExpression, "available"_s);
+    expectRowRejected(R"({ "matches": ["*://*.example.com/*"], "available": "", "behaviors": [{ "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }] })"_s, InvalidAvailableExpression, "available"_s);
 }
 
 TEST_F(QuirksTest, BehaviorsUnavailableInThisBuildAreDroppedWithoutAnError)
 {
     auto result = parseRow(R"({ "matches": ["*://*.example.com/*"], "behaviors": [
         { "id": "NeedsGoogleTranslateScrollingQuirk" },
-        { "id": "NeedsBodyScrollbarWidthNoneDisabledQuirk" }
+        { "id": "ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor" }
     ] })"_s);
 
     EXPECT_TRUE(result.errors.isEmpty());
@@ -520,7 +611,7 @@ TEST_F(QuirksTest, BehaviorsUnavailableInThisBuildAreDroppedWithoutAnError)
 
 TEST_F(QuirksTest, SiteSpecificQuirksResolveWithoutADocument)
 {
-    EXPECT_TRUE(resolveQuirksForTopURL("https://open.spotify.com/"_s).isBehaviorEnabled(WebCore::QuirkBehaviorID::NeedsBodyScrollbarWidthNoneDisabledQuirk));
+    EXPECT_TRUE(resolveQuirksForTopURL("https://open.spotify.com/"_s).isBehaviorEnabled(WebCore::QuirkBehaviorID::ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor));
     EXPECT_TRUE(resolveQuirksForTopURL("https://www.scribd.com/"_s).isBehaviorEnabled(WebCore::QuirkBehaviorID::NeedsReuseLiveRangeForSelectionUpdateQuirk));
 
     EXPECT_FALSE(resolveQuirksForTopURL("https://www.example.com/"_s).hasBehaviors());
@@ -626,7 +717,7 @@ static WebCore::QuirkBehavior behaviorWithElementSelector(ASCIILiteral selector)
 TEST_F(QuirksTest, ParametersAreOnlyReturnedForTheBehaviorThatSuppliedThem)
 {
     const auto behaviors = WTF::toArray({
-        WebCore::QuirkBehavior { .id = WebCore::QuirkBehaviorID::NeedsBodyScrollbarWidthNoneDisabledQuirk },
+        WebCore::QuirkBehavior { .id = WebCore::QuirkBehaviorID::ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor },
         behaviorWithScript("script"_s),
     });
 
@@ -636,7 +727,7 @@ TEST_F(QuirksTest, ParametersAreOnlyReturnedForTheBehaviorThatSuppliedThem)
 
     WebCore::URLMatchContext context { URL { "https://www.example.com/app.js"_s } };
 
-    EXPECT_TRUE(quirks.isBehaviorEnabled(WebCore::QuirkBehaviorID::NeedsBodyScrollbarWidthNoneDisabledQuirk));
+    EXPECT_TRUE(quirks.isBehaviorEnabled(WebCore::QuirkBehaviorID::ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor));
     EXPECT_EQ(scriptsForScriptURL(quirks, "https://www.example.com/app.js"_s), Vector<String> { "script"_str });
 }
 
@@ -744,10 +835,10 @@ TEST_F(QuirksTest, ASecondaryURLConditionIsRecordedOnTheBehavior)
 TEST_F(QuirksTest, BehaviorAppliesToURLRequiresTheBehaviorToBeEnabled)
 {
     WebCore::QuirksData quirks;
-    quirks.addBehavior(WebCore::QuirkBehavior { .id = WebCore::QuirkBehaviorID::NeedsBodyScrollbarWidthNoneDisabledQuirk });
+    quirks.addBehavior(WebCore::QuirkBehavior { .id = WebCore::QuirkBehaviorID::ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor });
 
     EXPECT_FALSE(quirks.behaviorAppliesToURL(WebCore::QuirkBehaviorID::NeedsScriptToEvaluateBeforeRunningScriptFromURLQuirk, URL { "https://www.example.com/a.js"_s }));
-    EXPECT_TRUE(quirks.behaviorAppliesToURL(WebCore::QuirkBehaviorID::NeedsBodyScrollbarWidthNoneDisabledQuirk, URL { "https://www.example.com/a.js"_s }));
+    EXPECT_TRUE(quirks.behaviorAppliesToURL(WebCore::QuirkBehaviorID::ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor, URL { "https://www.example.com/a.js"_s }));
 }
 
 TEST_F(QuirksTest, MediaRangeRewriteAppliesOnlyToBingRequestURLs)
@@ -861,12 +952,12 @@ TEST_F(QuirksTest, MergeUnionsFlagsAndConcatenatesBehaviors)
 
     WebCore::QuirksData other;
     other.addBehavior(onSecond);
-    other.addBehavior(WebCore::QuirkBehavior { .id = WebCore::QuirkBehaviorID::NeedsBodyScrollbarWidthNoneDisabledQuirk });
+    other.addBehavior(WebCore::QuirkBehavior { .id = WebCore::QuirkBehaviorID::ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor });
 
     quirks.merge(other);
 
     EXPECT_TRUE(quirks.isBehaviorEnabled(WebCore::QuirkBehaviorID::ShouldDispatchSimulatedMouseEventsQuirk));
-    EXPECT_TRUE(quirks.isBehaviorEnabled(WebCore::QuirkBehaviorID::NeedsBodyScrollbarWidthNoneDisabledQuirk));
+    EXPECT_TRUE(quirks.isBehaviorEnabled(WebCore::QuirkBehaviorID::ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor));
     EXPECT_EQ(elementSelectorsFor(quirks, WebCore::QuirkBehaviorID::ShouldDispatchSimulatedMouseEventsQuirk), (Vector<String> { ".first"_str, ".second"_str }));
 }
 
@@ -1708,6 +1799,40 @@ static TestPageHarness createPageWithQuirksEnabled()
     return TestPageHarness::create({ .configureSettings = [](auto& settings) {
         settings.setNeedsSiteSpecificQuirks(true);
     } });
+}
+
+TEST_F(QuirksTest, StyleOverridesWithAnInvalidPropertyAreSkippedWhenTheTableDidNotComeFromTheParser)
+{
+    // Tables that arrive over IPC are never run through the parser's validation.
+    WebCore::Quirk quirk {
+        .matches = patterns({ "*://*.example.com/*"_s }),
+        .embeddedMatches = { },
+        .excludeMatches = { },
+        .queryContains = { },
+        .fragmentContains = { },
+        .environment = std::nullopt,
+        .behaviors = { {
+            .id = WebCore::QuirkBehaviorID::NeedsComputedStyleOverrideQuirk,
+            .styleOverride = {
+                { "no-such-property"_s, "inherit"_s },
+                { "margin"_s, "inherit"_s },
+                { "--custom"_s, "inherit"_s },
+                { "width"_s, "10px"_s },
+            },
+            .elementSelector = "#target"_s,
+            .computedStyle = { { "display"_s, "block"_s } },
+        } },
+    };
+    WebCore::setQuirkTable({ { WTF::move(quirk) } });
+
+    auto page = createPageWithQuirksEnabled();
+    page.loadHTML("<!DOCTYPE html><style>body { margin: 0 } #target { width: 100px }</style><div id='target'></div>"_s);
+
+    Ref document = page.document();
+    document->quirks().setTopDocumentURLForTesting(URL { "https://www.example.com/"_s });
+    document->scheduleFullStyleRebuild();
+
+    EXPECT_EQ(page.getElementById("target"_s)->offsetWidth(), 10);
 }
 
 TEST_F(QuirksTest, SameDocumentNavigationReresolvesQuirks)

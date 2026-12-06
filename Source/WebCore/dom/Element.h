@@ -413,6 +413,8 @@ public:
 
     Ref<Element> cloneElementWithChildren(Document&, CustomElementRegistry*) const;
     Ref<Element> cloneElementWithoutChildren(Document&, CustomElementRegistry*) const;
+    void cloneShadowTreeIfPossible(Element& newHost, ShouldCloneChild = nullptr) const;
+    template<typename ShadowRoot> std::optional<ShadowRoot> serializeShadowRoot() const;
 
     void normalizeAttributes();
 
@@ -440,7 +442,7 @@ public:
     // Remove attributes that might introduce scripting from the vector leaving the element unchanged.
     void stripScriptingAttributes(Vector<Attribute>&) const;
 
-    const ElementData* elementData() const { return m_elementData.get(); }
+    const ElementData* elementData() const LIFETIME_BOUND { return m_elementData.get(); }
     static constexpr ptrdiff_t elementDataMemoryOffset() { return OBJECT_OFFSETOF(Element, m_elementData); }
     inline UniqueElementData& ensureUniqueElementData();
 
@@ -474,7 +476,7 @@ public:
     enum class CustomElementRegistryKind : bool { Window, Null };
 
     WEBCORE_EXPORT ExceptionOr<ShadowRoot&> attachShadow(const ShadowRootInit&, std::optional<CustomElementRegistryKind> = std::nullopt);
-    ExceptionOr<ShadowRoot&> attachDeclarativeShadow(ShadowRootMode, ShadowRootDelegatesFocus, ShadowRootClonable, ShadowRootSerializable, SlotAssignmentMode, String referenceTarget, CustomElementRegistryKind);
+    ExceptionOr<ShadowRoot&> attachDeclarativeShadow(ShadowRootMode, ShadowRootDelegatesFocus, ShadowRootClonable, ShadowRootSerializable, SlotAssignmentMode, String&& referenceTarget, CustomElementRegistryKind);
 
     NODELETE WEBCORE_EXPORT ShadowRoot* userAgentShadowRoot() const;
     WEBCORE_EXPORT ShadowRoot& ensureUserAgentShadowRoot();
@@ -906,7 +908,10 @@ public:
     RefPtr<Element> findAnchorElementForLink(String& outAnchorName);
 
     ExceptionOr<Ref<WebAnimation>> animate(JSC::JSGlobalObject&, JSC::Strong<JSC::JSObject>&&, Variant<double, KeyframeAnimationOptions>&&);
+    // FIXME: Remove the #if once WebKit no longer builds Swift with Swift 6.3.
+#if !defined(__swift__) || __swift__ >= 60400
     Vector<Ref<WebAnimation>> getAnimations(std::optional<GetAnimationsOptions>);
+#endif
 
     String description() const override;
     String debugDescription() const override;
@@ -937,7 +942,7 @@ public:
     void updateEffectiveTextDirectionIfNeeded();
 
     NODELETE AtomString viewTransitionCapturedName(const std::optional<Style::PseudoElementIdentifier>&) const;
-    void setViewTransitionCapturedName(const std::optional<Style::PseudoElementIdentifier>&, AtomString);
+    void setViewTransitionCapturedName(const std::optional<Style::PseudoElementIdentifier>&, const AtomString&);
 
     double lookupCSSRandomBaseValue(const std::optional<Style::PseudoElementIdentifier>&, const CSSCalc::RandomCachingKey&) const;
     NODELETE bool hasRandomCachingKeyMap() const;
@@ -977,13 +982,16 @@ protected:
     NODELETE StylePropertyMap* attributeStyleMap();
     void initializeAttributeStyleMap(Ref<StylePropertyMap>&&);
 
+    // For StyledElement. Null when no attribute has been tracked.
+    NODELETE Vector<QualifiedName>* dirtyPresentationalHintAttributes() const LIFETIME_BOUND;
+    Vector<QualifiedName>& ensureDirtyPresentationalHintAttributes() LIFETIME_BOUND;
+
     NODELETE FormAssociatedCustomElement& formAssociatedCustomElementUnsafe() const;
     void ensureFormAssociatedCustomElement();
 
     void disconnectFromIntersectionObservers();
     static AtomString makeTargetBlankIfHasDanglingMarkup(const AtomString& target);
 
-    template<typename ShadowRoot> std::optional<ShadowRoot> serializeShadowRoot() const;
     template<typename Attribute> Vector<Attribute> serializeAttributes() const;
 
 private:
@@ -1062,7 +1070,6 @@ private:
     // The cloneNode function is private so that non-virtual cloneElementWith/WithoutChildren are used instead.
     Ref<Node> cloneNodeInternal(Document&, CloningOperation, CustomElementRegistry*) const override;
     SerializedNode serializeNode(CloningOperation) const override;
-    void cloneShadowTreeIfPossible(Element& newHost) const;
     virtual Ref<Element> cloneElementWithoutAttributesAndChildren(Document&, CustomElementRegistry*) const;
 
     inline void removeShadowRoot();

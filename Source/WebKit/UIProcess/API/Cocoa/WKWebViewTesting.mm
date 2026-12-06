@@ -27,6 +27,7 @@
 #import "WKWebViewPrivateForTesting.h"
 
 #import "AudioSessionRoutingArbitratorProxy.h"
+#import "DisplayCaptureSessionManager.h"
 #import "EditingRange.h"
 #import "EndowmentStateTracker.h"
 #import "GPUProcessProxy.h"
@@ -41,6 +42,7 @@
 #import "RemoteLayerTreeNode.h"
 #import "RemoteScrollingCoordinatorProxy.h"
 #import "SuspendedPageProxy.h"
+#import "TabCapturePicker.h"
 #import "UserMediaProcessManager.h"
 #import "VideoPresentationManagerProxy.h"
 #import "ViewGestureController.h"
@@ -305,6 +307,29 @@ static RetainPtr<NSArray<NSDictionary<NSString *, NSString *> *>> devicesForTest
 
 @end
 
+#if PLATFORM(MAC)
+@implementation _WKTabCapturePickerForTesting {
+    WeakPtr<WebKit::TabCapturePicker> _picker;
+}
+
+- (instancetype)_initWithPicker:(WebKit::TabCapturePicker&)picker
+{
+    if (!(self = [super init]))
+        return nil;
+
+    _picker = picker;
+    return self;
+}
+
+- (void)cancel
+{
+    if (RefPtr picker = _picker)
+        picker->cancel();
+}
+
+@end
+#endif // PLATFORM(MAC)
+
 @implementation WKWebView (WKTesting)
 
 - (_WKRectEdge)_fixedContainerEdges
@@ -396,6 +421,12 @@ static RetainPtr<NSArray<NSDictionary<NSString *, NSString *> *>> devicesForTest
     });
 }
 
+- (void)_mirrorLayerWasParentedForTesting
+{
+    if (RefPtr drawingArea = dynamicDowncast<WebKit::RemoteLayerTreeDrawingAreaProxy>(_page->drawingArea()))
+        drawingArea->mirrorLayerWasParented();
+}
+
 - (void)_disableMirrorLayerTreeForTesting
 {
     if (RefPtr drawingArea = dynamicDowncast<WebKit::RemoteLayerTreeDrawingAreaProxy>(_page->drawingArea()))
@@ -453,10 +484,15 @@ static std::optional<uint32_t> hostedContextID(CALayer *layer, _WKCALayerTreeAsT
     return std::nullopt;
 }
 
+// Identities are only meant to compare dumps from the same run.
+static String identityDescription(id object)
+{
+    return makeString(hex(reinterpret_cast<uintptr_t>((__bridge void*)object)));
+}
+
 static String contentsDescription(id contents)
 {
-    // Identities are only meant to compare dumps from the same run.
-    return makeString(String(NSStringFromClass([contents class])), ' ', hex(reinterpret_cast<uintptr_t>((__bridge void*)contents)));
+    return makeString(String(NSStringFromClass([contents class])), ' ', identityDescription(contents));
 }
 
 static String transformToString(const CATransform3D& transform)
@@ -465,6 +501,32 @@ static String transformToString(const CATransform3D& transform)
         transform.m21, ' ', transform.m22, ' ', transform.m23, ' ', transform.m24, "] ["_s,
         transform.m31, ' ', transform.m32, ' ', transform.m33, ' ', transform.m34, "] ["_s,
         transform.m41, ' ', transform.m42, ' ', transform.m43, ' ', transform.m44, ']');
+}
+
+static void dumpCAAnimation(TextStream& ts, CAAnimation *animation)
+{
+    ts.dumpProperty("class"_s, String(NSStringFromClass([animation class])));
+    if (RetainPtr propertyAnimation = dynamic_objc_cast<CAPropertyAnimation>(animation))
+        ts.dumpProperty("key path"_s, String([propertyAnimation keyPath]));
+    ts.dumpProperty("duration"_s, makeString([animation duration]));
+    if ([animation beginTime])
+        ts.dumpProperty("beginTime"_s, makeString([animation beginTime]));
+    if ([animation timeOffset])
+        ts.dumpProperty("timeOffset"_s, makeString([animation timeOffset]));
+    if ([animation speed] != 1)
+        ts.dumpProperty("speed"_s, makeString([animation speed]));
+
+    RetainPtr animationGroup = dynamic_objc_cast<CAAnimationGroup>(animation);
+    if (!animationGroup)
+        return;
+
+    RetainPtr groupedAnimations = [animationGroup animations];
+    // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+    for (SUPPRESS_UNRETAINED_LOCAL CAAnimation *groupedAnimation in groupedAnimations.get()) {
+        TextStream::GroupScope scope(ts);
+        ts << "grouped animation"_s;
+        dumpCAAnimation(ts, groupedAnimation);
+    }
 }
 
 static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse, _WKCALayerTreeAsTextOptions options = _WKCALayerTreeAsTextOptionsNone)
@@ -569,14 +631,20 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse, _WKCALaye
         RetainPtr keys = [layer.animationKeys sortedArrayUsingSelector:@selector(compare:)];
         // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
         for (SUPPRESS_UNRETAINED_LOCAL NSString *key in keys.get()) {
-            RetainPtr animation = [layer animationForKey:key];
             TextStream::GroupScope scope(ts);
             ts << "animation "_s << String(key);
-            ts.dumpProperty("class"_s, String(NSStringFromClass([animation class])));
-            if (RetainPtr propertyAnimation = dynamic_objc_cast<CAPropertyAnimation>(animation.get()))
-                ts.dumpProperty("key path"_s, String([propertyAnimation keyPath]));
-            ts.dumpProperty("duration"_s, makeString([animation duration]));
+            RetainPtr animation = [layer animationForKey:key];
+            dumpCAAnimation(ts, animation.get());
         }
+    }
+
+    if (options & _WKCALayerTreeAsTextOptionsIncludePresentationModifiers) {
+#if PLATFORM(MAC)
+        RetainPtr presentationModifiers = [layer presentationModifiers];
+        // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
+        for (SUPPRESS_UNRETAINED_LOCAL CAPresentationModifier *presentationModifier in presentationModifiers.get())
+            ts.dumpProperty("presentation modifier"_s, makeString(String([presentationModifier keyPath]), ' ', identityDescription(presentationModifier)));
+#endif
     }
 
     if (!traverse)
@@ -872,6 +940,27 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse, _WKCALaye
     return WebKit::processAssertionTypeDescription(*assertionType).createNSString().autorelease();
 }
 
+- (NSString *)_processAssertionTypeForTestingInProcess:(pid_t)processIdentifier
+{
+    if (!_page)
+        return nil;
+
+    std::optional<WebKit::ProcessAssertionType> assertionType;
+    _page->forEachWebContentProcess([&](auto& process, auto) {
+        if (process.processID() == processIdentifier)
+            assertionType = process.throttler().assertionTypeForTesting();
+    });
+    if (!assertionType)
+        return nil;
+
+    return WebKit::processAssertionTypeDescription(*assertionType).createNSString().autorelease();
+}
+
+- (BOOL)_hasDropNearSuspendedAssertionTimerForTesting
+{
+    return _page && protect(protect(_page->legacyMainFrameProcess())->throttler())->isDropNearSuspendedAssertionTimerActiveForTesting();
+}
+
 - (void)_setJetsamBoostEnabledForTesting:(BOOL)enabled
 {
 #if PLATFORM(MAC) && USE(RUNNINGBOARD)
@@ -934,6 +1023,21 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse, _WKCALaye
 #endif
 }
 
+#if PLATFORM(MAC)
+- (_WKTabCapturePickerForTesting *)_showTabCapturePickerForTesting:(void (^)(WKWebView *))completionHandler
+{
+    if (!_page) {
+        completionHandler(nil);
+        return nil;
+    }
+
+    Ref picker = WebKit::DisplayCaptureSessionManager::singleton().showTabPickerForTesting(*_page, [completionHandler = makeBlockPtr(completionHandler)](RefPtr<WebKit::WebPageProxy>&& pickedPage) {
+        completionHandler(pickedPage ? pickedPage->cocoaView().get() : nil);
+    });
+    return adoptNS([[_WKTabCapturePickerForTesting alloc] _initWithPicker:picker]).autorelease();
+}
+#endif // PLATFORM(MAC)
+
 - (void)_setSystemCanPromptForGetDisplayMediaForTesting:(BOOL)canPrompt
 {
 #if ENABLE(MEDIA_STREAM)
@@ -987,6 +1091,15 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse, _WKCALaye
     }
 #endif
     return std::numeric_limits<double>::quiet_NaN();
+}
+
+- (NSUInteger)_textExtractionTextRecognitionCountForTesting
+{
+#if ENABLE(TEXT_EXTRACTION_FILTER)
+    return _textExtractionTextRecognitionCount;
+#else
+    return 0;
+#endif
 }
 
 - (CGRect)_lastVideoPresentationSetupRectForTesting
@@ -1068,6 +1181,19 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse, _WKCALaye
 - (void)_doAfterActivityStateUpdate:(void (^)(void))completionHandler
 {
     _page->addActivityStateUpdateCompletionHandler(makeBlockPtr(completionHandler));
+}
+
+- (BOOL)_hasAudibleMediaActivityForTestingInProcess:(pid_t)processIdentifier
+{
+    if (!_page)
+        return NO;
+
+    bool hasAudibleMediaActivity = false;
+    _page->forEachWebContentProcess([&](auto& process, auto) {
+        if (process.processID() == processIdentifier)
+            hasAudibleMediaActivity = process.hasAudibleMediaActivityForTesting();
+    });
+    return hasAudibleMediaActivity;
 }
 
 - (NSNumber *)_suspendMediaPlaybackCounter

@@ -35,11 +35,12 @@
 #include "AirPhaseScope.h"
 #include "Options.h"
 #include "RegisterSet.h"
+#include <wtf/Borrow.h>
 #include <wtf/GraphOrdering.h>
 #include <wtf/IndexMap.h>
 #include <wtf/ListDump.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 namespace {
 
@@ -720,8 +721,8 @@ private:
             for (Reg reg : constRegs)
                 out.print(comma, reg, "->", constants[reg.index()]);
             out.print(
-                "], slotConst = [", listDump(slotConst),
-                "], regSlot = [", listDump(regSlot), "]}");
+                "], slotConst = [", listDump(borrow(slotConst)),
+                "], regSlot = [", listDump(borrow(regSlot)), "]}");
         }
 
         ScalarRegisterSet constRegs;
@@ -751,7 +752,7 @@ void fixObviousSpills(Code& code)
     fixObviousSpills.run();
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)
 

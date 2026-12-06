@@ -125,21 +125,21 @@ bool InlineFormattingUtils::inlineLevelBoxAffectsLineBox(const InlineLevelBox& i
     return false;
 }
 
-InlineRect InlineFormattingUtils::flipVisualRectToLogicalForWritingMode(const InlineRect& visualRect, WritingMode writingMode)
+InlineRect InlineFormattingUtils::flipPhysicalRectToLogicalForWritingMode(const InlineRect& physicalRect, WritingMode writingMode)
 {
     switch (writingMode.blockDirection()) {
     case FlowDirection::TopToBottom:
     case FlowDirection::BottomToTop:
-        return visualRect;
+        return physicalRect;
     case FlowDirection::LeftToRight:
     case FlowDirection::RightToLeft:
         // FIXME: While vertical-lr and vertical-rl modes do differ in the ordering direction of line boxes
         // in a block container (see: https://drafts.csswg.org/css-writing-modes/#block-flow)
         // we ignore it for now as RenderBlock takes care of it for us.
-        return InlineRect { visualRect.left(), visualRect.top(), visualRect.height(), visualRect.width() };
+        return InlineRect { physicalRect.left(), physicalRect.top(), physicalRect.height(), physicalRect.width() };
     }
     ASSERT_NOT_REACHED();
-    return visualRect;
+    return physicalRect;
 }
 
 InlineLayoutUnit InlineFormattingUtils::computedTextIndentForFirstLine(const ElementBox& root, InlineLayoutUnit availableWidth)
@@ -319,7 +319,7 @@ InlineLayoutUnit InlineFormattingUtils::inlineItemWidth(const InlineItem& inline
     if (auto* inlineTextItem = dynamicDowncast<InlineTextItem>(inlineItem)) {
         if (auto contentWidth = inlineTextItem->width())
             return *contentWidth;
-        CheckedRef fontCascade = useFirstLineStyle ? inlineTextItem->firstLineStyle().fontCascade() : inlineTextItem->style().fontCascade();
+        auto& fontCascade = useFirstLineStyle ? inlineTextItem->firstLineStyle().fontCascade() : inlineTextItem->style().fontCascade();
         if (!inlineTextItem->isWhitespace() || InlineTextItem::shouldPreserveSpacesAndTabs(*inlineTextItem))
             return TextUtil::width(*inlineTextItem, fontCascade, contentLogicalLeft);
         return TextUtil::width(*inlineTextItem, fontCascade, inlineTextItem->start(), inlineTextItem->start() + 1, contentLogicalLeft);
@@ -620,7 +620,7 @@ std::pair<InlineLayoutUnit, InlineLayoutUnit> InlineFormattingUtils::textEmphasi
             return { };
         }
     }
-    auto annotationSize = protect(style->fontCascade())->floatEmphasisMarkHeight(style->textEmphasisStyle().markString());
+    auto annotationSize = style->fontCascade().floatEmphasisMarkHeight(style->textEmphasisStyle().markString());
     return { hasAboveTextEmphasis ? annotationSize : 0.f, hasAboveTextEmphasis ? 0.f : annotationSize };
 }
 
@@ -708,7 +708,7 @@ std::optional<BlockOverflowEllipsis> InlineFormattingUtils::blockEllipsisForLine
     // "The ellipsis is subject to the effects of the 'hanging punctuation' property."
     // https://drafts.csswg.org/css-overflow-4/#block-ellipsis
     CheckedRef rootStyle = root->style();
-    auto logicalWidth = std::max(0.f, protect(rootStyle->fontCascade())->width(ellipsisText.string()));
+    auto logicalWidth = std::max(0.f, rootStyle->fontCascade().width(ellipsisText.string()));
     auto hangingWidth = TextUtil::hangablePunctuationEndWidth(ellipsisText.string(), rootStyle);
     return BlockOverflowEllipsis { ellipsisText, logicalWidth - hangingWidth, hangingWidth };
 }

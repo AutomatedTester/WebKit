@@ -39,7 +39,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Table);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ExternOrAnyRefTable);
@@ -354,7 +354,7 @@ void FuncRefTable::setLazy(uint32_t index, JSWebAssemblyInstance* targetInstance
     auto& slot = m_importableFunctions.get()[index];
     slot.boxedCallee = wasmCallee.get();
     slot.targetInstance.set(m_owner->vm(), m_owner, targetInstance);
-    slot.entrypointLoadLocation = calleeGroup->entrypointLoadLocationFromFunctionIndexSpace(functionIndex);
+    slot.entrypoint = calleeGroup->entrypointFromFunctionIndexSpace(functionIndex);
     slot.rtt = &targetInstance->module().rttFromFunctionIndexSpace(functionIndex);
 
     m_wrappers.get()[index].clear();
@@ -442,7 +442,7 @@ void FuncRefTable::registerInstance(JSWebAssemblyInstance& instance)
     m_instances.add(&instance);
 }
 
-} } // namespace JSC::Table
+} // namespace JSC::Wasm
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

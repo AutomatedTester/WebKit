@@ -41,7 +41,7 @@ enum class CollapsedBorderSide : uint8_t {
     End
 };
 
-// Helper class for paintObject.
+// Helper class for TablePainter.
 struct CellSpan {
 public:
     explicit CellSpan(unsigned start, unsigned end)
@@ -157,8 +157,6 @@ public:
     // FIXME: We may want to introduce a structure holding the in-flux layout information.
     LayoutUnit distributeExtraLogicalHeightToRows(LayoutUnit extraLogicalHeight);
 
-    void paint(PaintInfo&, const LayoutPoint&) override;
-
     void willInsertTableRow(RenderTableRow& child, RenderObject* beforeChild);
 
     // Whether a row has opaque background depends on many factors, e.g. border spacing, border collapsing, missing cells, etc.
@@ -184,7 +182,6 @@ private:
 
     void layout() override;
 
-    void paintObject(PaintInfo&, const LayoutPoint&) override;
     Color rowGroupBorderColor(CSSPropertyID borderColor) const;
     NODELETE LayoutUnit offsetLeftForRowGroupBorder(RenderTableCell*, const LayoutRect& rowGroupRect, unsigned row);
 
@@ -195,8 +192,6 @@ private:
     std::pair<LayoutUnit, LayoutUnit> computeIntrinsicLogicalWidths() const override { return { }; }
 
     void imageChanged(const Style::Image&, const IntRect* = nullptr) override;
-
-    bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction) override;
 
     void ensureRows(unsigned);
 

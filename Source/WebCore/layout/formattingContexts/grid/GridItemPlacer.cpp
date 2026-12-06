@@ -27,29 +27,28 @@
 #include "GridItemPlacer.h"
 
 #include "ImplicitGrid.h"
-#include "StyleComputedStyle+GettersInlines.h"
+#include "LayoutElementBox.h"
 
 namespace WebCore::Layout {
 
-GridItemPlacer::GridItemPlacer(GridAutoFlowOptions autoFlowOptions)
-    : m_autoFlowOptions(autoFlowOptions)
+GridItemPlacer::GridItemPlacer(PackingStrategy packingStrategy)
+    : m_packingStrategy(packingStrategy)
 {
 }
 
-static UnplacedGridItems constructUnplacedGridItems(const LogicalGridItems& logicalGridItems, LeadingImplicitTracks leadingImplicitTracks, size_t explicitColumnsCount, size_t explicitRowsCount)
+static UnplacedGridItems constructUnplacedGridItems(const GridAutoFlowRelativeItemPositions& itemPositions, GridAutoFlowRelativeTrackCounts leadingImplicitTrackCounts, GridAutoFlowRelativeTrackCounts explicitTrackCounts)
 {
-    return WTF::map(logicalGridItems, [&](auto& gridItem) {
-        CheckedRef gridItemStyle = gridItem->style();
+    return WTF::map(itemPositions, [&](auto& itemPosition) {
         return UnplacedGridItem {
-            gridItem,
-            gridItemStyle->gridItemColumnStart(),
-            gridItemStyle->gridItemColumnEnd(),
-            gridItemStyle->gridItemRowStart(),
-            gridItemStyle->gridItemRowEnd(),
-            explicitColumnsCount,
-            explicitRowsCount,
-            leadingImplicitTracks.columnsCount,
-            leadingImplicitTracks.rowsCount
+            itemPosition.gridItem,
+            itemPosition.nonAutoFlowStart,
+            itemPosition.nonAutoFlowEnd,
+            itemPosition.autoFlowStart,
+            itemPosition.autoFlowEnd,
+            explicitTrackCounts.nonAutoFlowTracksCount,
+            explicitTrackCounts.autoFlowTracksCount,
+            leadingImplicitTrackCounts.nonAutoFlowTracksCount,
+            leadingImplicitTrackCounts.autoFlowTracksCount
         };
     });
 }
@@ -57,18 +56,18 @@ static UnplacedGridItems constructUnplacedGridItems(const LogicalGridItems& logi
 // 8.5. Grid Item Placement Algorithm.
 // https://drafts.csswg.org/css-grid-1/#auto-placement-algo
 //
-// Step 3 (determining the columns in the implicit grid) is handled while the grid is built, in
+// Step 3 (determining the non-auto-flow tracks in the implicit grid, the columns for grid-auto-flow: row) is handled while the grid is built, in
 // ImplicitGrid::createInitialGrid().
-GridItemPlacementResult GridItemPlacer::placeItems(const LogicalGridItems& logicalGridItems, LeadingImplicitTracks leadingImplicitTracks, size_t explicitColumnsCount, size_t explicitRowsCount) const
+GridAutoFlowRelativePlacementResult GridItemPlacer::placeItems(const GridAutoFlowRelativeItemPositions& itemPositions, GridAutoFlowRelativeTrackCounts leadingImplicitTrackCounts, GridAutoFlowRelativeTrackCounts explicitTrackCounts) const
 {
-    auto unplacedGridItems = constructUnplacedGridItems(logicalGridItems, leadingImplicitTracks, explicitColumnsCount, explicitRowsCount);
-    auto implicitGrid = ImplicitGrid::createInitialGrid(unplacedGridItems, leadingImplicitTracks, explicitColumnsCount, explicitRowsCount);
+    auto unplacedGridItems = constructUnplacedGridItems(itemPositions, leadingImplicitTrackCounts, explicitTrackCounts);
+    auto implicitGrid = ImplicitGrid::createInitialGrid(unplacedGridItems, leadingImplicitTrackCounts.nonAutoFlowTracksCount, leadingImplicitTrackCounts.autoFlowTracksCount, explicitTrackCounts.nonAutoFlowTracksCount, explicitTrackCounts.autoFlowTracksCount);
 
     // Grid areas are kept in order-modified document order. The steps below must run in spec order,
     // since each one depends on the cells occupied by the ones before it, so each step fills in the
     // lines of its own items.
     auto gridAreas = WTF::map(WTF::move(unplacedGridItems), [](UnplacedGridItem&& item) {
-        return std::pair { WTF::move(item), GridAreaLines { } };
+        return std::pair { WTF::move(item), GridAutoFlowRelativeAreaLines { } };
     });
     auto gridAreasFor = [&](auto predicate) {
         return gridAreas | std::views::filter([predicate](auto& gridArea) {
@@ -80,22 +79,22 @@ GridItemPlacementResult GridItemPlacer::placeItems(const LogicalGridItems& logic
     for (auto& [item, lines] : gridAreasFor(isNonAutoPositioned))
         lines = implicitGrid.insertUnplacedGridItem(item);
 
-    // 2. Process the items locked to a given row.
-    for (auto& [item, lines] : gridAreasFor(isDefiniteRowPositioned))
-        lines = implicitGrid.insertDefiniteRowItem(item, m_autoFlowOptions);
+    // 2. Process the items locked to a given auto-flow track.
+    for (auto& [item, lines] : gridAreasFor(isDefiniteAutoFlowPositioned))
+        lines = implicitGrid.insertDefiniteAutoFlowItem(item, m_packingStrategy);
 
     // 4. Position the remaining grid items.
     for (auto& [item, lines] : gridAreasFor(isAutoPositioned))
-        lines = implicitGrid.insertAutoPositionedItem(item, m_autoFlowOptions);
+        lines = implicitGrid.insertAutoPositionedItem(item, m_packingStrategy);
 
     // Every item belongs to exactly one of the steps above, so none is left with its empty
     // placeholder lines.
     ASSERT(std::ranges::all_of(gridAreas, [](auto& gridArea) {
         auto& lines = gridArea.second;
-        return lines.columnEndLine > lines.columnStartLine && lines.rowEndLine > lines.rowStartLine;
+        return lines.nonAutoFlowEndLine > lines.nonAutoFlowStartLine && lines.autoFlowEndLine > lines.autoFlowStartLine;
     }));
 
-    return { WTF::move(gridAreas), implicitGrid.columnsCount(), implicitGrid.rowsCount() };
+    return { WTF::move(gridAreas), { implicitGrid.nonAutoFlowTracksCount(), implicitGrid.autoFlowTracksCount() } };
 }
 
 } // namespace WebCore::Layout

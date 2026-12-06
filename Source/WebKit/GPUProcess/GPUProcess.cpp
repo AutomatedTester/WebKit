@@ -624,7 +624,7 @@ void GPUProcess::releaseTransferredImageBuffer(WebCore::ImageBufferTransferIdent
 void GPUProcess::releaseTransferredImageBuffers(Vector<WebCore::ImageBufferTransferIdentifier>&& identifiers)
 {
     Locker locker(m_globalResourceLocker);
-    for (auto identifier : identifiers)
+    for (auto identifier : borrow(identifiers))
         m_transferredImageBuffers.remove(identifier);
 }
 
@@ -1124,9 +1124,12 @@ void GPUProcess::promptForGetDisplayMedia(WebCore::DisplayCapturePromptType type
     WebCore::ScreenCaptureKitSharingSessionManager::singleton().promptForGetDisplayMedia(type, WTF::move(completionHandler));
 }
 
-void GPUProcess::selectWindowForCapture(uint32_t windowID, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&& completionHandler)
+void GPUProcess::selectWindowForCapture(uint32_t windowID, TabCaptureWindowIdentifier tabCaptureWindowIdentifier, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&& completionHandler)
 {
-    WebCore::ScreenCaptureKitSharingSessionManager::singleton().selectWindowForCapture(windowID, WTF::move(completionHandler));
+    auto unregisterHandler = [tabCaptureWindowIdentifier] {
+        protect(GPUProcess::singleton().parentProcessConnection())->send(Messages::GPUProcessProxy::TabCaptureDidEnd { tabCaptureWindowIdentifier }, 0);
+    };
+    WebCore::ScreenCaptureKitSharingSessionManager::singleton().selectWindowForCapture(windowID, WTF::move(completionHandler), WTF::move(unregisterHandler));
 }
 
 void GPUProcess::cancelGetDisplayMediaPrompt()

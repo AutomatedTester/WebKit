@@ -120,6 +120,8 @@ public:
     bool shouldAccelerate() const;
 
     NODELETE WEBCORE_EXPORT static void setMaxCanvasAreaForTesting(std::optional<size_t>);
+    // The largest canvas area, in device pixels, that the platform allows.
+    NODELETE WEBCORE_EXPORT static size_t maxCanvasArea();
     [[nodiscard]] bool validateArea() const;
 
     virtual void queueTaskKeepingObjectAlive(TaskSource, Function<void(CanvasBase&)>&&) = 0;
@@ -132,6 +134,7 @@ public:
     bool havePendingCanvasNoiseInjection() const { return m_canvasNoiseInjection.haveDirtyRects(); }
 
     RefPtr<ImageBuffer> createImageForNoiseInjection() const;
+    NODELETE bool shouldInjectNoiseBeforeReadback() const;
 
 protected:
     explicit CanvasBase(IntSize, ScriptExecutionContext&);
@@ -147,8 +150,6 @@ protected:
     void setPendingEntireContentsUpdate(ShouldApplyPostProcessingToDirtyRect);
 
 private:
-    NODELETE bool shouldInjectNoiseBeforeReadback() const;
-
     mutable IntSize m_size;
     mutable std::unique_ptr<CSSParserContext> m_cssParserContext;
 

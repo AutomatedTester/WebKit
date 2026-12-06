@@ -230,6 +230,7 @@ list(APPEND TestWebCore_SOURCES
     Tests/WebCore/cocoa/TestUTIRegistry.cpp
     Tests/WebCore/cocoa/TestUTIUtilities.cpp
     Tests/WebCore/cocoa/VideoFrameLibWebRTCTests.mm
+    Tests/WebCore/cocoa/VideoFullscreenCaptionsTests.mm
     Tests/WebCore/cocoa/VideoMediaSampleRendererTests.mm
     Tests/WebCore/cocoa/WebCoreDecompressionSessionTests.mm
     Tests/WebCore/cocoa/WebCoreNSURLSession.mm
@@ -838,12 +839,14 @@ list(APPEND TestWebKit_SOURCES
     Tests/WebKit/WKWebView/ProcessSwapNavigationAPITests.swift
     Tests/WebKit/WKWebView/ProcessSwapStaleNavigationTests.swift
     Tests/WebKit/WKWebView/ProcessSwapWebInspectorTests.swift
+    Tests/WebKit/WKWebView/SessionStorageTests.swift
     Tests/WebKit/WKWebView/SiteIsolationAnimationControlTests.swift
     Tests/WebKit/WKWebView/SiteIsolationAutocorrectionTests.swift
     Tests/WebKit/WKWebView/SiteIsolationBackForwardTests.swift
     Tests/WebKit/WKWebView/SiteIsolationBrowsingContextGroupTests.swift
     Tests/WebKit/WKWebView/SiteIsolationContentsOfAllFramesTests.swift
     Tests/WebKit/WKWebView/SiteIsolationContextMenuInteractionTests.swift
+    Tests/WebKit/WKWebView/SiteIsolationContextMenuTests.swift
     Tests/WebKit/WKWebView/SiteIsolationCookieTests.swift
     Tests/WebKit/WKWebView/SiteIsolationDataDetectionTests.swift
     Tests/WebKit/WKWebView/SiteIsolationDialogTests.swift

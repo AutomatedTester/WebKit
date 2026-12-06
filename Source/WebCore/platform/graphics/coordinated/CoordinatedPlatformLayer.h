@@ -32,6 +32,7 @@
 #include "FloatPoint.h"
 #include "FloatPoint3D.h"
 #include "FloatSize.h"
+#include "PlaceholderFrameIdentifier.h"
 #include "PlatformLayerIdentifier.h"
 #include "TransformationMatrix.h"
 #include <wtf/Deque.h>
@@ -184,6 +185,13 @@ public:
     void setVideoContentsBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&, RequireComposition);
     void clearVideoContentsBuffer();
     void discardVideoContentsBuffer();
+#if !USE(TEXTURE_MAPPER)
+    // This can be used from any thread.
+    void setOffscreenCanvasContentsBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&, PlaceholderFrameIdentifier, const std::optional<IntRect>& dirtyRect);
+    void discardOffscreenCanvasContentsBuffer();
+    // This must be used on the main thread, in the layer flush that brings the geometry for the last frame.
+    void commitOffscreenCanvasBufferSize();
+#endif
 #if ENABLE(VIDEO) && USE(GSTREAMER_GL)
     void replaceCurrentContentsBufferWithCopy();
 #endif
@@ -276,6 +284,7 @@ private:
     void flushCompositingStateProperties(const OptionSet<CompositionReason>&);
     void flushCompositingStateScrollbarContents(const OptionSet<CompositionReason>&);
     void flushCompositingStateVideoContents(const OptionSet<CompositionReason>&);
+    void flushCompositingStateOffscreenCanvasContents(const OptionSet<CompositionReason>&);
 
     void addDamage(Damage&&) WTF_REQUIRES_CAPABILITY(mainThread);
     void damageWholeLayer() REQUIRE_LOCK_OR_MAIN_THREAD;
@@ -314,6 +323,9 @@ private:
         Filters,
         Mask,
         MasksToBounds,
+#if !USE(TEXTURE_MAPPER)
+        OffscreenCanvasBufferSize,
+#endif
         Opacity,
         Position,
         Preserves3D,
@@ -357,6 +369,9 @@ private:
         FloatSize contentsTilePhase;
         RefPtr<CoordinatedImageBackingStore> imageBackingStore;
         std::unique_ptr<CoordinatedPlatformLayerBuffer> contentsBuffer;
+#if !USE(TEXTURE_MAPPER)
+        IntSize offscreenCanvasBufferSize;
+#endif
         bool hasBackingStore { false };
         RefPtr<CoordinatedAnimatedBackingStoreClient> animatedBackingStoreClient;
         std::optional<CoordinatedBackingStoreProxy::Update> tilesUpdate;
@@ -528,6 +543,18 @@ private:
 #if !USE(TEXTURE_MAPPER)
     Lock m_committedRenderingUpdatesLock;
     Deque<RenderingUpdateProperties> m_committedRenderingUpdates WTF_GUARDED_BY_LOCK(m_committedRenderingUpdatesLock);
+
+    IntSize m_offscreenCanvasBufferSize WTF_GUARDED_BY_CAPABILITY(mainThread);
+    // Frames that an OffscreenCanvas commits on its own thread.
+    struct {
+        Lock lock;
+        std::optional<std::unique_ptr<CoordinatedPlatformLayerBuffer>> buffer WTF_GUARDED_BY_LOCK(lock);
+        std::optional<IntRect> dirtyRect WTF_GUARDED_BY_LOCK(lock);
+        PlaceholderFrameIdentifier lastFrameID WTF_GUARDED_BY_LOCK(lock);
+        // The size of the last buffer, and the one committed in the rendering update that the compositor applied last.
+        IntSize lastBufferSize WTF_GUARDED_BY_LOCK(lock);
+        IntSize committedBufferSize WTF_GUARDED_BY_LOCK(lock);
+    } m_offscreenCanvasContents;
 #endif
 };
 

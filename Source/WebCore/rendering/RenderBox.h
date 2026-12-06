@@ -37,7 +37,6 @@
 
 namespace WebCore {
 
-class FloatingObject;
 class LayoutRoundedRectRadii;
 class LocalFrameView;
 class RenderBlockFlow;
@@ -135,7 +134,7 @@ public:
     FloatRect referenceBoxRect(CSSBoxType) const override;
 
 
-    // Don't use this; it doesn't make sense in a future world with corner-shape. Use BorderShape instead.
+    // Don't use this; it doesn't make sense in a future world with corner-shape. Use Paint::BorderShapePainter instead.
     WEBCORE_EXPORT LayoutRoundedRectRadii borderRadii() const;
 
     // IE extensions. Used to calculate offsetWidth/Height.  Overridden by inlines (RenderFlow)
@@ -230,7 +229,7 @@ public:
     LayoutRect applyVisualEffectOverflow(const LayoutRect&, EnumSet<VisualEffectOverflowOption> = { }) const;
     virtual void addOverflowFromInFlowChildren(OptionSet<ComputeOverflowOptions> = { });
     void addOverflowFromContainedBox(const RenderBox& child, OptionSet<ComputeOverflowOptions> = { });
-    void addOverflowFromFloatBox(const FloatingObject&);
+    void addOverflowFromFloatBox(const RenderBox& floatBox, LayoutSize borderBoxOffset);
 
     LayoutRect logicalVisualOverflowRectForPropagation(const WritingMode) const;
     LayoutRect visualOverflowRectForPropagation(const WritingMode) const;
@@ -482,8 +481,6 @@ public:
     LayoutRect clipRect(const LayoutPoint& location) const;
     virtual bool hasControlClip() const { return false; }
     virtual LayoutRect controlClipRect(const LayoutPoint&) const { return LayoutRect(); }
-    bool pushContentsClip(PaintInfo&, const LayoutPoint& accumulatedOffset);
-    void popContentsClip(PaintInfo&, PaintPhase originalPhase, const LayoutPoint& accumulatedOffset);
     LayoutRect maskClipRect(const LayoutPoint& paintOffset);
 
     ControlPart* ensureControlPart();
@@ -491,7 +488,6 @@ public:
     ControlPart* ensureControlPartForBorderOnly();
     ControlPart* ensureControlPartForDecorations();
 
-    virtual void paintObject(PaintInfo&, const LayoutPoint&) { ASSERT_NOT_REACHED(); }
     void imageChanged(const Style::Image&, const IntRect* = nullptr) override;
 
     virtual void adjustBorderBoxRectForPainting(LayoutRect&) { };
@@ -502,7 +498,6 @@ public:
     inline bool backgroundIsKnownToBeObscured(const LayoutPoint& paintOffset);
     NODELETE void invalidateAncestorBackgroundObscurationStatus();
 
-    bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation&, const LayoutPoint& accumulatedOffset, HitTestAction) override;
     bool hitTestVisualOverflow(const HitTestLocation&, const LayoutPoint& accumulatedOffset) const;
     bool hitTestClipPath(const HitTestLocation&, const LayoutPoint& accumulatedOffset) const;
     bool hitTestBorderRadius(const HitTestLocation&, const LayoutPoint& accumulatedOffset) const;
@@ -608,7 +603,8 @@ public:
     inline bool isColumnSpanner() const;
 
     void applyTransform(TransformationMatrix&, const Style::ComputedStyle&, const FloatRect& boundingBox, OptionSet<Style::TransformResolverOption>) const override;
-    NODELETE bool computeHasTransformRelatedProperty(const Style::ComputedStyle&) const;
+    NODELETE static bool computeHasTransformRelatedProperty(const RenderBox&, const Style::ComputedStyle&);
+    static bool computeHasNonVisibleOverflow(const RenderBox&, const Style::ComputedStyle&);
 
     ShapeOutsideInfo* shapeOutsideInfo() const LIFETIME_BOUND;
 
@@ -633,7 +629,6 @@ protected:
     virtual bool foregroundIsKnownToBeOpaqueInRect(const LayoutRect& localRect, unsigned maxDepthToTest) const;
     virtual bool computeBackgroundIsKnownToBeObscured(const LayoutPoint& paintOffset);
 
-    void clipToPaddingBoxShape(GraphicsContext&, const LayoutPoint&, float deviceScaleFactor) const;
     void clipToContentBoxShape(GraphicsContext&, const LayoutPoint&, float deviceScaleFactor) const;
 
     void computeOutOfFlowPositionedLogicalWidth(LogicalExtentComputedValues&) const;
@@ -758,9 +753,6 @@ private:
     RenderBoxOverridingSizes& ensureOverridingSizes();
 
     void computeIntrinsicLogicalWidthContributionsIfNeeded();
-
-    // Used to store state between styleWillChange and styleDidChange
-    static bool s_hadNonVisibleOverflow;
 };
 
 inline bool isSkippedContentRoot(const RenderBox&);

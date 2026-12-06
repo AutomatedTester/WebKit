@@ -92,12 +92,15 @@ public:
     std::optional<CanvasElementSnapshot> canvasDrawableSnapshot(Element&) const;
     ExceptionOr<Ref<CanvasElementImage>> captureElementImage(Element&) const;
 
+    // FIXME: Remove the #if once WebKit no longer builds Swift with Swift 6.3.
+#if !defined(__swift__) || __swift__ >= 60400
     ExceptionOr<void> updateElementGeometry(const CanvasElementImageSource&, std::optional<UpdateElementGeometryOptions>);
+#endif
     ExceptionOr<void> clearElementGeometry(const CanvasElementImageSource&);
     ExceptionOr<Ref<DOMMatrix>> getElementTransform(const Element&);
 
-    NODELETE CanvasRenderingContext* renderingContext() const final { return m_context.get(); }
-    ExceptionOr<std::optional<RenderingContext>> getContext(JSC::JSGlobalObject&, const String& contextId, FixedVector<JSC::Strong<JSC::Unknown>>&& arguments);
+    NODELETE CanvasRenderingContext* renderingContext() const LIFETIME_BOUND final { return m_context.get(); }
+    ExceptionOr<std::optional<RenderingContext>> getContext(JSC::JSGlobalObject&, const String& contextId, JSC::JSValue options);
 
     RefPtr<CanvasRenderingContext> getContext(const String&);
 

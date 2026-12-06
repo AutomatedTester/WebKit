@@ -30,7 +30,6 @@
 #include "BlockLayoutState.h"
 #include "BlockPainter.h"
 #include "EventRegion.h"
-#include "FloatingObjects.h"
 #include "FontCascadeInlines.h"
 #include "FormattingContextBoxIterator.h"
 #include "HitTestLocation.h"
@@ -54,6 +53,7 @@
 #include "LineClampUpdater.h"
 #include "LocalFrameView.h"
 #include "LocalFrameViewLayoutContext.h"
+#include "PaintDispatcher.h"
 #include "PaintInfo.h"
 #include "PlacedFloats.h"
 #include "RenderBlockFlow.h"
@@ -494,8 +494,8 @@ static inline std::optional<Layout::BlockLayoutState::LineGrid> lineGrid(const R
             lineGridOffset = lineGridOffset.transposedSize();
         }
 
-        CheckedRef fontCascade = lineGrid->style().fontCascade();
-        auto columnWidth = fontCascade->primaryFont().maxCharWidth();
+        auto& fontCascade = lineGrid->style().fontCascade();
+        auto columnWidth = fontCascade.primaryFont().maxCharWidth();
         auto rowHeight = LayoutUnit::fromFloatCeil(protect(lineGrid->style())->usedLineHeight());
         auto topRowOffset = lineGrid->borderAndPaddingBefore();
 
@@ -508,7 +508,7 @@ static inline std::optional<Layout::BlockLayoutState::LineGrid> lineGrid(const R
             pageLogicalTop = rootRenderer.pageLogicalTopForOffset(0_lu);
         }
 
-        return Layout::BlockLayoutState::LineGrid { layoutOffset, lineGridOffset, columnWidth, rowHeight, topRowOffset, fontCascade->primaryFont(), paginationOrigin, pageLogicalTop };
+        return Layout::BlockLayoutState::LineGrid { layoutOffset, lineGridOffset, columnWidth, rowHeight, topRowOffset, fontCascade.primaryFont(), paginationOrigin, pageLogicalTop };
     }
 
     return { };
@@ -581,7 +581,7 @@ void LineLayout::setOutsideMarkerPositions(const Layout::BlockFormattingState& p
 
     // Lines are in the border box of the root, so a line no float takes room from starts at the start edge of the content
     // box, past the border and padding (its right edge when right to left).
-    auto contentBoxStartEdge = (isLeftToRight ? m_inlineContentConstraints->horizontal().logicalLeft : m_inlineContentConstraints->visualRight()).toFloat();
+    auto contentBoxStartEdge = (isLeftToRight ? m_inlineContentConstraints->horizontal().logicalLeft : m_inlineContentConstraints->contentBoxLineRightEdge()).toFloat();
     auto isLineStartConstrainedByFloat = lineStartEdge != contentBoxStartEdge;
     for (auto& listItem : outsideMarkers) {
         CheckedPtr marker = listItem->outsideMarker();
@@ -635,7 +635,7 @@ std::optional<LayoutRect> LineLayout::layout(RenderBlockFlow::MarginInfo& margin
             return *m_inlineContentConstraints;
         }
         auto constraintsForInFlowContent = Layout::ConstraintsForInFlowContent { m_inlineContentConstraints->horizontal(), m_lineDamage->layoutStartPosition()->partialContentTop };
-        return { constraintsForInFlowContent, m_inlineContentConstraints->visualLeft(), m_inlineContentConstraints->formattingRootBorderBoxSize() };
+        return { constraintsForInFlowContent, m_inlineContentConstraints->contentBoxLineLeftEdge(), m_inlineContentConstraints->formattingRootBorderBoxSize() };
     };
 
     if (auto& renderTreeLayoutState = *flow().view().frameView().layoutContext().layoutState(); renderTreeLayoutState.lineClamp() && renderTreeLayoutState.lineClamp()->isStableTextWrap && Layout::InlineContentConstrainer::constrainsContent(flow().style())) {
@@ -831,12 +831,8 @@ void LineLayout::updateRenderTreePositions(const Layout::BlockFormattingState& p
                 continue;
             }
             renderer->setIsClippedByLineClamp(LineClampUpdater::isInsideLineClampContainer(renderer));
-            auto& floatingObject = blockFlow->insertFloatingBox(renderer);
             hasFloats = true;
-            auto [marginBoxVisualRect, borderBoxVisualRect] = Layout::IntegrationUtils::toMarginAndBorderBoxVisualRect(logicalGeometry, m_inlineContentConstraints->formattingRootBorderBoxSize(), placedFloatsWritingMode);
-
-            blockFlow->placeFloatingBox(floatingObject, marginBoxVisualRect, { borderBoxVisualRect.x() - marginBoxVisualRect.x(), borderBoxVisualRect.y() - marginBoxVisualRect.y() });
-
+            auto borderBoxVisualRect = Layout::IntegrationUtils::toMarginAndBorderBoxVisualRect(logicalGeometry, m_inlineContentConstraints->formattingRootBorderBoxSize(), placedFloatsWritingMode).second;
             auto oldRect = renderer->borderBoxRectInContainer();
             renderer->setLocation(borderBoxVisualRect.location());
 
@@ -1464,7 +1460,7 @@ void LineLayout::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset, con
         case PaintPhase::Accessibility:
         case PaintPhase::Foreground:
         case PaintPhase::EventRegion:
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     case PaintPhase::AXCustomColorComputeBackdrops:
     case PaintPhase::AXCustomColorCollectBackgrounds:
 #endif
@@ -1511,10 +1507,10 @@ NODELETE static FloatRect visibleLineRectIncludingEllipsis(const InlineDisplay::
     auto ellipsis = displayContent.lineEllipsis(lineIndex);
     auto rect = line.lineBoxRect();
     if (line.isLeftToRightInlineDirection()) {
-        auto visibleLineBoxRight = std::min(rect.maxX(), ellipsis->visualRect.maxX());
+        auto visibleLineBoxRight = std::min(rect.maxX(), ellipsis->blockStartRelativePhysicalRect.maxX());
         return { rect.location(), FloatPoint { visibleLineBoxRight, rect.maxY() } };
     }
-    auto visibleLineBoxLeft = std::max(rect.x(), ellipsis->visualRect.x());
+    auto visibleLineBoxLeft = std::max(rect.x(), ellipsis->blockStartRelativePhysicalRect.x());
     return { FloatPoint { visibleLineBoxLeft, rect.y() }, FloatPoint { rect.maxX(), rect.maxY() } };
 };
 
@@ -1544,7 +1540,7 @@ bool LineLayout::hitTest(const HitTestRequest& request, HitTestResult& result, c
         if (!layerPaintScope.testIsIncludesAndUpdate(box))
             continue;
 
-        bool visibleForHitTesting = request.userTriggered() ? box.isVisible() : box.isVisibleIgnoringUsedVisibility();
+        bool visibleForHitTesting = request.userTriggered() ? box.isVisible() : box.isScriptObservablyVisible();
         if (!visibleForHitTesting)
             continue;
 
@@ -1574,7 +1570,7 @@ bool LineLayout::hitTest(const HitTestRequest& request, HitTestResult& result, c
             CheckedRef renderBox = downcast<RenderBox>(renderer.get());
             auto childHitTest = hitTestAction == HitTestAction::ChildBlockBackgrounds ? HitTestAction::ChildBlockBackground : hitTestAction;
             LayoutPoint childPoint = contentOffsetForChild(flow(), renderBox, accumulatedOffset);
-            if (!renderBox->hasSelfPaintingLayer() && renderBox->nodeAtPoint(request, result, locationInContainer, childPoint, childHitTest))
+            if (!renderBox->hasSelfPaintingLayer() && Paint::hitTest(renderBox.get(), request, result, locationInContainer, childPoint, childHitTest))
                 return true;
             continue;
         }

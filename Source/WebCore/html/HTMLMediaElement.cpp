@@ -5145,6 +5145,17 @@ void HTMLMediaElement::setMutedInternal(bool muted, ForceMuteChange forceChange)
         if (processingUserGestureForMedia()) {
             removeBehaviorRestrictionsAfterFirstUserGesture(restrictionsToRemoveOnAudibilityChange);
 
+            if (mutedStateChanged) {
+                if (muted) {
+                    if (RefPtr page = document().page())
+                        page->clearMediaUserInteractionToCarryForwardAcrossNavigation();
+                } else if (hasAudio() && volume()) {
+                    Ref document = this->document();
+                    if (RefPtr mainFrameDocument = document->mainFrameDocument())
+                        mainFrameDocument->noteUserDidEnableMediaElementAudio(document);
+                }
+            }
+
             if (hasAudio() && muted)
                 userDidInterfereWithAutoplay();
         }
@@ -9341,7 +9352,7 @@ const MediaResourceLoader* HTMLMediaElement::lastMediaResourceLoaderForTesting()
 bool HTMLMediaElement::mediaPlayerShouldUsePersistentCache() const
 {
     if (Page* page = document().page())
-        return !page->usesEphemeralSession() && !page->isResourceCachingDisabledByWebInspector();
+        return !page->usesEphemeralSession() && !page->isResourceCachingDisabledByDeveloperTools();
 
     return false;
 }

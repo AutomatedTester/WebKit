@@ -22,11 +22,13 @@ TestPage.registerInitializer(() => {
         return response.result.value;
     };
 
+    // Sends the command right away, so several calls in one task send their commands together.
     HeapTest.takeSnapshot = async function(target) {
-        let {snapshotData} = await target.HeapAgent.snapshot();
+        let {timestamp, snapshotData} = await target.HeapAgent.snapshot();
         let {objectId, snapshot: serializedSnapshot} = await new Promise((resolve) => workerProxy.createSnapshot(target.identifier, snapshotData, resolve));
         let snapshot = WI.HeapSnapshotProxy.deserialize(target, objectId, serializedSnapshot);
         snapshot.snapshotStringData = snapshotData;
+        snapshot.timestamp = timestamp;
         return snapshot;
     };
 
@@ -76,6 +78,31 @@ TestPage.registerInitializer(() => {
                 resolve(snapshot);
             };
         });
+    };
+
+    // Runs WI.heapManager.garbageCollect() and returns the targets that it sent Heap.gc to.
+    HeapTest.garbageCollect = function() {
+        let askedTargets = [];
+        let originalGCs = new Map;
+        for (let target of WI.targets) {
+            if (!target.hasDomain("Heap"))
+                continue;
+
+            let originalGC = target.HeapAgent.gc;
+            originalGCs.set(target, originalGC);
+            target.HeapAgent.gc = function(...args) {
+                askedTargets.push(target);
+                return originalGC.apply(this, args);
+            };
+        }
+
+        try {
+            WI.heapManager.garbageCollect();
+        } finally {
+            for (let [target, originalGC] of originalGCs)
+                target.HeapAgent.gc = originalGC;
+        }
+        return askedTargets;
     };
 
     // Resolves once each of the given targets has reported a full garbage collection.

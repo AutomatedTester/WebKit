@@ -421,7 +421,7 @@ WI.LogContentView = class LogContentView extends WI.ContentView
             return;
         }
 
-        console.assert(false, "not reached", popover);
+        console.assert(false, popover);
     }
 
     // Private
@@ -499,7 +499,7 @@ WI.LogContentView = class LogContentView extends WI.ContentView
         case WI.ConsoleMessage.MessageLevel.Debug:
             return WI.LogContentView.Scopes.Debugs;
         }
-        console.assert(false, "This should not be reached.");
+        console.assert(false, level);
 
         return undefined;
     }
@@ -912,13 +912,7 @@ WI.LogContentView = class LogContentView extends WI.ContentView
 
     _garbageCollect()
     {
-        for (let target of WI.targets) {
-            // FIXME: <https://webkit.org/b/298984> Add Heap support for FrameTarget.
-            if (target instanceof WI.FrameTarget)
-                continue;
-
-            target.HeapAgent.gc();
-        }
+        WI.heapManager.garbageCollect();
     }
 
     _messageShouldBeVisible(message)

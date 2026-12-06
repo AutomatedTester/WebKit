@@ -97,7 +97,7 @@ public:
                 auto aHasOutlineInVisualOverflow = a.hasOutlineInVisualOverflow();
                 auto bHasOutlineInVisualOverflow = b.hasOutlineInVisualOverflow();
                 if (aHasOutlineInVisualOverflow != bHasOutlineInVisualOverflow
-                    || (aHasOutlineInVisualOverflow && bHasOutlineInVisualOverflow && effectiveOutlineSize(a, a.usedZoomForLength(), a.deviceScaleFactor()) != effectiveOutlineSize(b, b.usedZoomForLength(), b.deviceScaleFactor())))
+                    || (aHasOutlineInVisualOverflow && bHasOutlineInVisualOverflow && (effectiveOutlineWidth(a) != effectiveOutlineWidth(b) || effectiveOutlineOffset(a) != effectiveOutlineOffset(b) || a.usedZoomForLength() != b.usedZoomForLength())))
                     return true;
             }
 
@@ -225,8 +225,8 @@ public:
             // FIXME: We would like to use SimplifiedLayout here, but we can't quite do that yet.
             // We need to make sure SimplifiedLayout can operate correctly on inline boxes (we will need
             // to add a selfNeedsSimplifiedLayout bit in order to not get confused and taint every line).
-            // In addition we need to solve the floating object issue when layers come and go. Right now
-            // a full layout is necessary to keep floating object lists sane.
+            // In addition we need to solve the float list issue when layers come and go. Right now
+            // a full layout is necessary to keep float lists sane.
             return true;
         }
 
@@ -365,7 +365,6 @@ public:
             || a.lineFitEdge != b.lineFitEdge
             || a.usedZoom != b.usedZoom
             || a.textZoom != b.textZoom
-            || a.deviceScaleFactor != b.deviceScaleFactor
             || a.textSizeAdjust != b.textSizeAdjust
             || a.wordBreak != b.wordBreak
             || a.overflowWrap != b.overflowWrap
@@ -823,7 +822,7 @@ public:
             || a.insideDefaultButton != b.insideDefaultButton
             || a.insideSubmitButton != b.insideSubmitButton
             || a.paintOrder != b.paintOrder
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
             || a.appleColorFilterOverride != b.appleColorFilterOverride
 #endif
     #if ENABLE(DARK_MODE_CSS)

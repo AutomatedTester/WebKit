@@ -113,7 +113,7 @@ RenderMathMLRoot::HorizontalParameters RenderMathMLRoot::horizontalParameters(La
     HorizontalParameters parameters;
 
     // We try and read constants to draw the radical from the OpenType MATH and use fallback values otherwise.
-    Ref primaryFont = protect(style().fontCascade())->primaryFont();
+    Ref primaryFont = style().fontCascade().primaryFont();
     if (RefPtr mathData = primaryFont->mathData()) {
         parameters.kernBeforeDegree = mathData->getMathConstant(primaryFont, OpenTypeMathData::MathConstant::RadicalKernBeforeDegree);
         parameters.kernAfterDegree = mathData->getMathConstant(primaryFont, OpenTypeMathData::MathConstant::RadicalKernAfterDegree);
@@ -133,7 +133,7 @@ RenderMathMLRoot::VerticalParameters RenderMathMLRoot::verticalParameters() cons
 {
     VerticalParameters parameters;
     // We try and read constants to draw the radical from the OpenType MATH and use fallback values otherwise.
-    Ref primaryFont = protect(style().fontCascade())->primaryFont();
+    Ref primaryFont = style().fontCascade().primaryFont();
     if (RefPtr mathData = primaryFont->mathData()) {
         parameters.ruleThickness = mathData->getMathConstant(primaryFont, OpenTypeMathData::MathConstant::RadicalRuleThickness);
         parameters.verticalGap = mathData->getMathConstant(primaryFont, style().mathStyle() == MathStyle::Normal ? OpenTypeMathData::MathConstant::RadicalDisplayStyleVerticalGap : OpenTypeMathData::MathConstant::RadicalVerticalGap);
@@ -301,43 +301,6 @@ std::optional<LayoutUnit> RenderMathMLRoot::firstLineBaseline() const
     }
 
     return RenderMathMLRow::firstLineBaseline();
-}
-
-void RenderMathMLRoot::paint(PaintInfo& info, const LayoutPoint& paintOffset)
-{
-    RenderMathMLRow::paint(info, paintOffset);
-
-    if (info.context().paintingDisabled() || usedStyle().visibility() != UsedVisibility::Visible || !isValid())
-        return;
-
-    // We draw the radical operator.
-    LayoutPoint radicalOperatorTopLeft = paintOffset + location();
-    LayoutUnit horizontalOffset = borderAndPaddingStart();
-    if (rootType() == RootType::RootWithIndex) {
-        CheckedRef index = getIndex();
-        LayoutUnit indexWidth = index->logicalWidth() + index->marginLogicalWidth();
-        auto horizontal = horizontalParameters(indexWidth);
-        horizontalOffset += horizontal.kernBeforeDegree + indexWidth + horizontal.kernAfterDegree;
-    }
-    radicalOperatorTopLeft.move(mirrorIfNeeded(horizontalOffset, m_radicalOperator.width()), m_radicalOperatorTop + borderAndPaddingBefore());
-    m_radicalOperator.paint(usedStyle(), info, radicalOperatorTopLeft, document().deviceScaleFactor());
-
-    // We draw the radical line.
-    LayoutUnit ruleThickness = verticalParameters().ruleThickness;
-    if (!ruleThickness)
-        return;
-    GraphicsContextStateSaver stateSaver(info.context());
-
-    info.context().setStrokeThickness(ruleThickness);
-    info.context().setStrokeStyle(StrokeStyle::SolidStroke);
-    info.context().setStrokeColor(protect(style())->visitedDependentColorApplyingColorFilter());
-    LayoutPoint ruleOffsetFrom = paintOffset + location() + LayoutPoint(0_lu, m_radicalOperatorTop + borderAndPaddingBefore() + ruleThickness / 2);
-    LayoutPoint ruleOffsetTo = ruleOffsetFrom;
-    horizontalOffset += m_radicalOperator.width();
-    ruleOffsetFrom.move(mirrorIfNeeded(horizontalOffset), 0_lu);
-    horizontalOffset += m_baseWidth;
-    ruleOffsetTo.move(mirrorIfNeeded(horizontalOffset), 0_lu);
-    info.context().drawLine(ruleOffsetFrom, ruleOffsetTo);
 }
 
 }

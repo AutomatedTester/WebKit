@@ -28,7 +28,7 @@
 #include "ReplacedPainter.h"
 
 #include "AccessibilityRegionContext.h"
-#include "BorderShape.h"
+#include "BorderShapePainter.h"
 #include "BoxDecorationPainter.h"
 #include "DocumentMarkerController.h"
 #include "ElementInlines.h"
@@ -126,7 +126,7 @@ void ReplacedPainter::paintBox(RenderReplaced& replaced, PaintInfo& paintInfo, c
         // shape. The children still register their precise bounds via paintReplaced.
         if (replaced.visibleToHitTesting()) {
             auto borderRect = LayoutRect(adjustedPaintOffset, replaced.borderBoxSize());
-            auto borderShape = BorderShape::shapeForBorderRect(replaced.usedStyle(), borderRect);
+            auto borderShape = BorderShapePainter::shapeForBorderRect(replaced.usedStyle(), borderRect);
             auto contributeToInteractionRegions = (svgRootHasChildrenOrFilters && !isSkippedContentRoot(replaced))
                 ? EventRegionContext::ContributeToInteractionRegions::No
                 : EventRegionContext::ContributeToInteractionRegions::Yes;
@@ -143,7 +143,7 @@ void ReplacedPainter::paintBox(RenderReplaced& replaced, PaintInfo& paintInfo, c
         return;
     }
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     if (paintInfo.phase == PaintPhase::AXCustomColorCollectBackgrounds) {
         protect(paintInfo.axCustomColorBackdropContext())->recordBackdrop(replaced, FloatRect { LayoutRect(adjustedPaintOffset, replaced.borderBoxSize()) }, paintInfo.paintBehavior);
         return;
@@ -321,7 +321,7 @@ bool ReplacedPainter::shouldPaint(RenderReplaced& replaced, PaintInfo& paintInfo
         && paintInfo.phase != PaintPhase::Mask
         && paintInfo.phase != PaintPhase::ClippingMask
         && paintInfo.phase != PaintPhase::EventRegion
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
         && paintInfo.phase != PaintPhase::AXCustomColorCollectBackgrounds
         && paintInfo.phase != PaintPhase::AXCustomColorComputeBackdrops
 #endif

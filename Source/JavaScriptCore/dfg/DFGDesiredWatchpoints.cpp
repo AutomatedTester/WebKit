@@ -32,7 +32,7 @@
 #include "DFGGraph.h"
 #include "JSCInlines.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 bool ArrayBufferViewWatchpointAdaptor::add(CodeBlock* codeBlock, JSArrayBufferView* view, WatchpointCollector& collector)
 {
@@ -204,6 +204,11 @@ bool DesiredWatchpoints::areStillValidOnMainThread(VM& vm, DesiredIdentifiers& i
     return m_globalProperties.isStillValidOnMainThread(vm, identifiers);
 }
 
+bool DesiredWatchpoints::hasInvalidatedSingleton() const
+{
+    return m_symbolTables.hasBeenInvalidated() || m_functionExecutables.hasBeenInvalidated();
+}
+
 void DesiredWatchpoints::dumpInContext(PrintStream& out, DumpContext* context) const
 {
     Prefix noPrefix(Prefix::NoHeader);
@@ -217,7 +222,7 @@ void DesiredWatchpoints::dumpInContext(PrintStream& out, DumpContext* context) c
     out.print(prefix, "    Object property conditions: ", inContext(m_adaptiveStructureSets, context), "\n");
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

@@ -31,6 +31,7 @@
 
 #include <JavaScriptCore/CallFrameInlines.h>
 #include <JavaScriptCore/CodeBlockHash.h>
+#include <JavaScriptCore/DFGCommon.h>
 #include <JavaScriptCore/DirectEvalCodeCache.h>
 #include <JavaScriptCore/ICStatusMap.h>
 #include <JavaScriptCore/JSCell.h>
@@ -79,7 +80,7 @@ struct StringJumpTable;
 enum class AccessType : int8_t;
 enum class CompilationResult : uint8_t;
 enum class JITType : uint8_t;
-enum ReoptimizationMode { DontCountReoptimization, CountReoptimization };
+enum ReoptimizationMode : uint8_t { DontCountReoptimization, CountReoptimization };
 
 #if ENABLE(JIT)
 namespace DFG {
@@ -654,6 +655,11 @@ public:
 
 #if ENABLE(JIT)
     NODELETE unsigned numberOfDFGCompiles();
+    void noteUncountedReoptimization()
+    {
+        if (m_uncountedReoptimizations < maxUncountedReoptimizationsForStatistics)
+            m_uncountedReoptimizations++;
+    }
 
     NODELETE int32_t codeTypeThresholdMultiplier() const;
 
@@ -715,7 +721,7 @@ public:
 
     void forceOptimizationSlowPathConcurrently();
 
-    void setOptimizationThresholdBasedOnCompilationResult(CompilationResult);
+    void setOptimizationThresholdBasedOnCompilationResult(CompilationResult, ReoptimizationMode = CountReoptimization);
     
     NODELETE BytecodeIndex bytecodeIndexForExit(BytecodeIndex) const;
     uint32_t osrExitCounter() const { return m_osrExitCounter; }
@@ -804,7 +810,15 @@ public:
     mutable ConcurrentJSLock m_lock;
 
 #if ENABLE(JIT)
-    unsigned m_capabilityLevelState : 2; // DFG::CapabilityLevel
+    unsigned m_capabilityLevelState : 2 { DFG::CapabilityLevelNotSet }; // DFG::CapabilityLevel
+    static constexpr unsigned uncountedReoptimizationsBits = 2;
+    unsigned m_uncountedExitReoptimizations : uncountedReoptimizationsBits { 0 };
+    unsigned m_uncountedWatchpointReoptimizations : uncountedReoptimizationsBits { 0 };
+    static constexpr unsigned maxUncountedReoptimizations = 3;
+    static_assert(maxUncountedReoptimizations < (1u << uncountedReoptimizationsBits));
+    static constexpr unsigned uncountedReoptimizationsForStatisticsBits = 6;
+    unsigned m_uncountedReoptimizations : uncountedReoptimizationsForStatisticsBits { 0 };
+    static constexpr unsigned maxUncountedReoptimizationsForStatistics = (1u << uncountedReoptimizationsForStatisticsBits) - 1;
 #endif
 
     bool m_didFailJITCompilation : 1;
@@ -881,6 +895,8 @@ protected:
 #endif
 #if ENABLE(DFG_JIT)
     void tallyFrequentExitSites();
+    enum class OnlyCoverageExits : bool { No, Yes };
+    bool hasOnlyExitedInOwnCode(OnlyCoverageExits);
 #else
     void tallyFrequentExitSites() { }
 #endif

@@ -1112,6 +1112,7 @@ WebPage::WebPage(PageIdentifier pageID, WebPageCreationParameters&& parameters)
 
     page->setControlledByAutomation(parameters.controlledByAutomation);
     page->setNetworkInterception(Inspector::NetworkInterception { parameters.networkInterception });
+    page->setResourceCachingDisabledByAutomation(parameters.resourceCachingDisabledByAutomation);
     page->setHasResourceLoadClient(parameters.hasResourceLoadClient);
 
     page->setCanStartMedia(false);
@@ -1700,7 +1701,7 @@ void WebPage::updateChildFrameVisibleRectsFromParent(WebCore::Frame& parentCoreF
 
 void WebPage::updateUserActivationState(const Vector<FrameIdentifier>& frameIDs, MonotonicTime activationTime, std::optional<UserGestureTokenIdentifier> forcedActivationToken)
 {
-    for (auto frameID : frameIDs) {
+    for (auto frameID : borrow(frameIDs)) {
         RefPtr webFrame = WebProcess::singleton().webFrame(frameID);
         if (!webFrame || webFrame->page() != this)
             continue;
@@ -1714,7 +1715,7 @@ void WebPage::updateUserActivationState(const Vector<FrameIdentifier>& frameIDs,
 
 void WebPage::updateLastHandledUserGestureTimestamp(const Vector<FrameIdentifier>& frameIDs, MonotonicTime gestureTime)
 {
-    for (auto frameID : frameIDs) {
+    for (auto frameID : borrow(frameIDs)) {
         RefPtr webFrame = WebProcess::singleton().webFrame(frameID);
         if (!webFrame || webFrame->page() != this)
             continue;
@@ -1729,7 +1730,7 @@ void WebPage::updateLastHandledUserGestureTimestamp(const Vector<FrameIdentifier
 
 void WebPage::consumeUserActivations(const Vector<FrameIdentifier>& frameIDs)
 {
-    for (auto frameID : frameIDs) {
+    for (auto frameID : borrow(frameIDs)) {
         RefPtr webFrame = WebProcess::singleton().webFrame(frameID);
         if (!webFrame || webFrame->page() != this)
             continue;
@@ -1903,6 +1904,7 @@ void WebPage::reinitializeWebPage(WebPageCreationParameters&& parameters)
     setUseColorAppearance(parameters.useDarkAppearance, parameters.useElevatedUserInterfaceLevel);
     setContentInversion(parameters.contentInversion);
     setScrollbarStyleOverride(parameters.scrollbarStyleOverride);
+    setResourceCachingDisabledByAutomation(parameters.resourceCachingDisabledByAutomation);
 
     if (auto& remotePageParameters = parameters.remotePageParameters) {
         if (RefPtr page = m_page; page && is<RemoteFrame>(page->mainFrame()))
@@ -2231,7 +2233,7 @@ void WebPage::bindRemoteAccessibilityFrames(int, WebCore::FrameIdentifier, WebCo
     completionHandler({ }, { });
 }
 
-void WebPage::resolveAccessibilityHitTestForTesting(WebCore::FrameIdentifier, const WebCore::IntPoint&, CompletionHandler<void(String)>&& completionHandler)
+void WebPage::resolveAccessibilityHitTestForTesting(WebCore::FrameIdentifier, const WebCore::IntPoint&, CompletionHandler<void(String&&)>&& completionHandler)
 {
     completionHandler({ });
 }
@@ -3867,13 +3869,14 @@ RefPtr<ShareableBitmap> WebPage::shareableBitmapForNodeIncludingOffscreen(Node& 
     return bitmap;
 }
 
-void WebPage::takeRemoteSnapshot(IntRect snapshotRect, IntSize bitmapSize, SnapshotOptions snapshotOptions, RemoteSnapshotIdentifier snapshotIdentifier, CompletionHandler<void(bool)>&& completionHandler)
+void WebPage::takeRemoteSnapshot(std::optional<FrameIdentifier> rootFrameID, IntRect snapshotRect, IntSize bitmapSize, SnapshotOptions snapshotOptions, RemoteSnapshotIdentifier snapshotIdentifier, CompletionHandler<void(bool)>&& completionHandler)
 {
 #if ENABLE(GPU_PROCESS)
     ASSERT(m_page->settings().remoteSnapshottingEnabled());
     completionHandler = failRemoteSnapshotIfRootFails(snapshotIdentifier, WTF::move(completionHandler));
 
-    RefPtr coreFrame = m_mainFrame->coreLocalFrame();
+    RefPtr rootFrame = rootFrameID ? WebProcess::singleton().webFrame(*rootFrameID) : m_mainFrame.ptr();
+    RefPtr coreFrame = rootFrame && rootFrame->page() == this ? rootFrame->coreLocalFrame() : nullptr;
     if (!coreFrame) {
         completionHandler(false);
         return;
@@ -3905,6 +3908,7 @@ void WebPage::takeRemoteSnapshot(IntRect snapshotRect, IntSize bitmapSize, Snaps
     postSnapshotTakedown(originalPaintBehavior, paintBehavior, originalLayoutViewportOverrideRect, *frameView);
 
 #else
+    UNUSED_PARAM(rootFrameID);
     UNUSED_PARAM(snapshotRect);
     UNUSED_PARAM(bitmapSize);
     UNUSED_PARAM(snapshotOptions);
@@ -3950,10 +3954,11 @@ void WebPage::postSnapshotTakedown(OptionSet<PaintBehavior> originalPaintBehavio
     }
 }
 
-void WebPage::takeSnapshot(IntRect snapshotRect, IntSize bitmapSize, SnapshotOptions snapshotOptions, CompletionHandler<void(std::optional<ImageBufferBackendHandle>&&, Headroom)>&& completionHandler)
+void WebPage::takeSnapshot(std::optional<FrameIdentifier> rootFrameID, IntRect snapshotRect, IntSize bitmapSize, SnapshotOptions snapshotOptions, CompletionHandler<void(std::optional<ImageBufferBackendHandle>&&, Headroom)>&& completionHandler)
 {
     std::optional<ImageBufferBackendHandle> handle;
-    RefPtr coreFrame = m_mainFrame->coreLocalFrame();
+    RefPtr rootFrame = rootFrameID ? WebProcess::singleton().webFrame(*rootFrameID) : m_mainFrame.ptr();
+    RefPtr coreFrame = rootFrame && rootFrame->page() == this ? rootFrame->coreLocalFrame() : nullptr;
     if (!coreFrame) {
         completionHandler(WTF::move(handle), Headroom::None);
         return;
@@ -4990,6 +4995,11 @@ void WebPage::setNetworkInterception(Inspector::NetworkInterception&& configurat
 void WebPage::resolveNetworkInterception(WebCore::ResourceLoaderIdentifier identifier, Inspector::NetworkInterceptOwner owner, Inspector::NetworkInterceptionPhase phase, Inspector::NetworkInterceptionResolution&& resolution)
 {
     networkInterceptionSink().resolveInterception(identifier, owner, phase, WTF::move(resolution));
+}
+
+void WebPage::setResourceCachingDisabledByAutomation(bool disabled)
+{
+    protect(corePage())->setResourceCachingDisabledByAutomation(disabled);
 }
 
 CheckedRef<PageInspectorTarget> WebPage::ensureInspectorTarget()
@@ -7568,14 +7578,18 @@ void WebPage::swipeAnimationDidEnd()
 
 static FloatBoxExtent computedPageMargin(PrintContext& printContext, const PrintInfo& printInfo)
 {
-    auto margin = printContext.computedPageMargin(printInfo.margin);
-#if PLATFORM(IOS_FAMILY)
-    // Auto sides keep UIKit's margin which already leaves room for the header and footer.
+    FloatSize paperSize { printInfo.availablePaperWidth + printInfo.margin.left() + printInfo.margin.right(), printInfo.availablePaperHeight + printInfo.margin.top() + printInfo.margin.bottom() };
+    auto margin = printContext.computedPageMargin(paperSize, printInfo.margin);
+#if PLATFORM(COCOA)
+    // Auto sides keep the print margin which already leaves room for the header and footer.
     if (printInfo.minimumTopMargin > 0 && margin.top() != printInfo.margin.top())
         margin.setTop(std::max(margin.top(), printInfo.minimumTopMargin));
     if (printInfo.minimumBottomMargin > 0 && margin.bottom() != printInfo.margin.bottom())
         margin.setBottom(std::max(margin.bottom(), printInfo.minimumBottomMargin));
 #endif
+    FloatSize pageAreaSize { paperSize.width() - margin.left() - margin.right(), paperSize.height() - margin.top() - margin.bottom() };
+    if (pageAreaSize.isEmpty())
+        return printInfo.margin;
     return margin;
 }
 
@@ -9739,6 +9753,7 @@ void WebPage::suspendWithFrameItem(BackForwardFrameItemIdentifier identifier, Co
 
     unfreezeLayerTree(LayerTreeFreezeReason::BackgroundApplication);
     flushDeferredDidReceiveMouseEvent();
+    findController().hideFindUI();
 
     if (!BackForwardCache::singleton().addIfCacheable(identifier, *page, LoadWillContinueInAnotherProcess::Yes)) {
         WEBPAGE_RELEASE_LOG_ERROR(ProcessSwapping, "suspendWithFrameItem: addIfCacheable failed");
@@ -11507,7 +11522,7 @@ void WebPage::requestTargetedFrameContent(Vector<WebCore::FrameIdentifier>&& fra
         return completion({ });
 
     HashMap<WebCore::FrameIdentifier, WebCore::TargetedFrameContent> contentByFrame;
-    for (auto frameID : frameIDs) {
+    for (auto frameID : borrow(frameIDs)) {
         RefPtr webFrame = WebFrame::webFrame(frameID);
         RefPtr localFrame = webFrame ? webFrame->coreLocalFrame() : nullptr;
         if (!localFrame || localFrame->page() != page.get())
@@ -11728,7 +11743,7 @@ void WebPage::takeRemoteSnapshotForTargetedElement(NodeIdentifier nodeID, Script
 #endif
 }
 
-void WebPage::snapshotCSSPageBoxesForTesting(const IntSize& defaultPageBoxSize, int defaultPageMargin, CompletionHandler<void(std::optional<ShareableBitmapHandle>&&)>&& completionHandler)
+void WebPage::snapshotCSSPageBoxesForTesting(const IntSize& defaultPageBoxSize, int defaultPageMargin, Vector<std::pair<unsigned, unsigned>>&& pageRanges, CompletionHandler<void(std::optional<ShareableBitmapHandle>&&)>&& completionHandler)
 {
     RefPtr coreFrame = m_mainFrame->coreLocalFrame();
     if (!coreFrame)
@@ -11736,7 +11751,7 @@ void WebPage::snapshotCSSPageBoxesForTesting(const IntSize& defaultPageBoxSize, 
 
     // FIXME: Dispatch beforeprint and afterprint, as beginPrinting() does, and wait for loads that printing starts (rdar://191464243).
     Ref printContext = PrintContext::create(coreFrame.get());
-    auto snapshotSize = printContext->beginCSSPageBoxes(defaultPageBoxSize, defaultPageMargin);
+    auto snapshotSize = printContext->beginCSSPageBoxes(defaultPageBoxSize, defaultPageMargin, pageRanges);
     if (snapshotSize.isEmpty())
         return completionHandler({ });
 
@@ -11749,7 +11764,7 @@ void WebPage::snapshotCSSPageBoxesForTesting(const IntSize& defaultPageBoxSize, 
     completionHandler(snapshot->createHandle(SharedMemory::Protection::ReadOnly));
 }
 
-void WebPage::remoteSnapshotCSSPageBoxesForTesting(const IntSize& defaultPageBoxSize, int defaultPageMargin, RemoteSnapshotIdentifier snapshotIdentifier, CompletionHandler<void(bool)>&& completionHandler)
+void WebPage::remoteSnapshotCSSPageBoxesForTesting(const IntSize& defaultPageBoxSize, int defaultPageMargin, Vector<std::pair<unsigned, unsigned>>&& pageRanges, RemoteSnapshotIdentifier snapshotIdentifier, CompletionHandler<void(bool)>&& completionHandler)
 {
 #if ENABLE(GPU_PROCESS)
     ASSERT(m_page->settings().remoteSnapshottingEnabled());
@@ -11761,7 +11776,7 @@ void WebPage::remoteSnapshotCSSPageBoxesForTesting(const IntSize& defaultPageBox
 
     // FIXME: Dispatch beforeprint and afterprint, as beginPrinting() does, and wait for loads that printing starts (rdar://191464243).
     Ref printContext = PrintContext::create(coreFrame.get());
-    auto snapshotSize = printContext->beginCSSPageBoxes(defaultPageBoxSize, defaultPageMargin);
+    auto snapshotSize = printContext->beginCSSPageBoxes(defaultPageBoxSize, defaultPageMargin, pageRanges);
     if (snapshotSize.isEmpty())
         return completionHandler(false);
 
@@ -11773,6 +11788,7 @@ void WebPage::remoteSnapshotCSSPageBoxesForTesting(const IntSize& defaultPageBox
 #else
     UNUSED_PARAM(defaultPageBoxSize);
     UNUSED_PARAM(defaultPageMargin);
+    UNUSED_PARAM(pageRanges);
     UNUSED_PARAM(snapshotIdentifier);
     completionHandler(false);
 #endif

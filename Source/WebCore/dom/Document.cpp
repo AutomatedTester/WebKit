@@ -785,6 +785,8 @@ Document::Document(LocalFrame* frame, Document* contextDocument, RefPtr<Security
 
     if (!settings.mutationEventsEnabled())
         m_shouldNotFireMutationEvents = true;
+
+    updateDeviceScaleFactor();
 }
 
 void Document::populateDocumentSyncDataForNewlyConstructedDocument(DocumentSyncDataType dataType)
@@ -1362,34 +1364,20 @@ void Document::invalidateAccessKeyCacheSlowCase()
     m_accessKeyCache = std::nullopt;
 }
 
-struct QuerySelectorResults {
-    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(QuerySelectorResults);
-public:
-    static constexpr unsigned maxSize = 8;
+inline auto QuerySelectorResults::find(const String& selector) -> Entry*
+{
+    auto index = entries.findIf([&](auto& entry) {
+        return entry.selector == selector;
+    });
+    return index == notFound ? nullptr : &entries[index];
+}
 
-    struct Entry {
-        String selector;
-        Variant<Ref<NodeList>, RefPtr<Element>> result;
-        AtomString classNameToMatch;
-    };
-
-    Entry* find(const String& selector)
-    {
-        auto index = entries.findIf([&](auto& entry) {
-            return entry.selector == selector;
-        });
-        return index == notFound ? nullptr : &entries[index];
-    }
-
-    void add(Entry&& entry)
-    {
-        if (entries.size() >= maxSize)
-            entries.removeAt(weakRandomNumber<uint32_t>() % entries.size());
-        entries.append(WTF::move(entry));
-    }
-
-    Vector<Entry, maxSize> entries;
-};
+inline void QuerySelectorResults::add(Entry&& entry)
+{
+    if (entries.size() >= maxSize)
+        entries.removeAt(weakRandomNumber<uint32_t>() % entries.size());
+    entries.append(WTF::move(entry));
+}
 
 QuerySelectorResults* Document::querySelectorResults(ContainerNode& context)
 {
@@ -1808,7 +1796,7 @@ ExceptionOr<Ref<Node>> Document::importNode(Node& nodeToImport, Variant<bool, Im
     case NodeType::ProcessingInstruction:
     case NodeType::Comment:
     case NodeType::DocumentType:
-        return nodeToImport.cloneNodeInternal(*this, subtree ? Node::CloningOperation::Everything : Node::CloningOperation::SelfOnly, registry.get());
+        return nodeToImport.cloneNodeInternal(*this, subtree ? Node::CloningOperation::Everything : Node::CloningOperation::SelfWithShadowTree, registry.get());
 
     case NodeType::Attribute: {
         auto& attribute = uncheckedDowncast<Attr>(nodeToImport);
@@ -2757,6 +2745,8 @@ void Document::resolveStyle(ResolveStyleType type)
 {
     ScriptDisallowedScope::InMainThread scriptDisallowedScope;
 
+    ASSERT(m_deviceScaleFactor == (page() ? page()->deviceScaleFactor() : 1));
+
     ASSERT_WITH_SECURITY_IMPLICATION(!view() || !view()->isPainting());
 
     // NOTE: XSL code seems to be the only client stumbling in here without a RenderView.
@@ -3356,11 +3346,28 @@ bool Document::isPageBoxVisible(int pageIndex)
     return pageStyle->visibility() != Visibility::Hidden; // display property doesn't apply to @page.
 }
 
+// Percentages use the page box left and right its width, top and bottom its height.
+// https://drafts.csswg.org/css-page-3/#page-properties
+static RectEdges<std::optional<float>> pageMarginForStyle(const Style::ComputedStyle& pageStyle, FloatSize pageBoxSize)
+{
+    const auto& zoomFactor = pageStyle.usedZoomForLength();
+    auto resolve = [&zoomFactor](const Style::MarginEdge& margin, float percentageBasis) -> std::optional<float> {
+        if (margin.isAuto())
+            return std::nullopt;
+        return Style::evaluate<float>(margin, percentageBasis, zoomFactor);
+    };
+    return {
+        resolve(pageStyle.marginTop(), pageBoxSize.height()),
+        resolve(pageStyle.marginRight(), pageBoxSize.width()),
+        resolve(pageStyle.marginBottom(), pageBoxSize.height()),
+        resolve(pageStyle.marginLeft(), pageBoxSize.width()),
+    };
+}
+
 void Document::pageSizeAndMarginsInPixels(int pageIndex, IntSize& pageSize, int& marginTop, int& marginRight, int& marginBottom, int& marginLeft)
 {
     updateStyleIfNeeded();
     auto style = protect(styleScope().resolver())->styleForPage(pageIndex);
-    const auto& zoomFactor = style->usedZoomForLength();
 
     pageSize = WTF::switchOn(style->pageSize(),
         [&](const CSS::Keyword::Auto&) {
@@ -3385,12 +3392,22 @@ void Document::pageSizeAndMarginsInPixels(int pageIndex, IntSize& pageSize, int&
         }
     );
 
-    // The percentage is calculated with respect to the width even for margin top and bottom.
-    // http://www.w3.org/TR/CSS2/box.html#margin-properties
-    marginTop = style->marginTop().isAuto() ? marginTop : Style::evaluate<int>(style->marginTop(), pageSize.width(), zoomFactor);
-    marginRight = style->marginRight().isAuto() ? marginRight : Style::evaluate<int>(style->marginRight(), pageSize.width(), zoomFactor);
-    marginBottom = style->marginBottom().isAuto() ? marginBottom : Style::evaluate<int>(style->marginBottom(), pageSize.width(), zoomFactor);
-    marginLeft = style->marginLeft().isAuto() ? marginLeft : Style::evaluate<int>(style->marginLeft(), pageSize.width(), zoomFactor);
+    auto margin = pageMarginForStyle(*style, pageSize);
+    auto toPixels = [](std::optional<float> side, int& value) {
+        if (side)
+            value = static_cast<int>(*side);
+    };
+    toPixels(margin.top(), marginTop);
+    toPixels(margin.right(), marginRight);
+    toPixels(margin.bottom(), marginBottom);
+    toPixels(margin.left(), marginLeft);
+}
+
+RectEdges<std::optional<float>> Document::pageMarginInPixels(int pageIndex, FloatSize pageBoxSizeInPixels)
+{
+    updateStyleIfNeeded();
+    auto style = protect(styleScope().resolver())->styleForPage(pageIndex);
+    return pageMarginForStyle(*style, pageBoxSizeInPixels);
 }
 
 void Document::fontsNeedUpdate(FontSelector&)
@@ -3519,6 +3536,7 @@ void Document::frameDestroyed()
 void Document::willDetachPage()
 {
     FrameDestructionObserver::willDetachPage();
+    m_deviceScaleFactor = 1;
 #if ENABLE(CONTENT_CHANGE_OBSERVER)
     contentChangeObserver().willDetachPage();
 #endif
@@ -3533,6 +3551,7 @@ void Document::attachToCachedFrame(CachedFrameBase& cachedFrame)
     ASSERT(m_backForwardCacheState == Document::InBackForwardCache);
     if (CheckedPtr localFrameView = dynamicDowncast<LocalFrameView>(cachedFrame.view()))
         observeFrame(protect(localFrameView->frame()).ptr());
+    updateDeviceScaleFactor();
 }
 
 void Document::detachFromCachedFrame(CachedFrameBase& cachedFrame)
@@ -6020,7 +6039,7 @@ Ref<Node> Document::cloneNodeInternal(Document&, CloningOperation type, CustomEl
 {
     Ref clone = createCloned(clonedDocumentType(), url(), baseURL(), m_aboutBaseURL, m_documentURI, m_compatibilityMode, m_parserContentPolicy, protect(contextDocument()), protect(securityOriginPolicy()), contentType(), protect(decoder()));
     switch (type) {
-    case CloningOperation::SelfOnly:
+    case CloningOperation::SelfWithShadowTree:
     case CloningOperation::SelfWithTemplateContent:
         break;
     case CloningOperation::Everything:
@@ -6034,7 +6053,7 @@ SerializedNode Document::serializeNode(CloningOperation type) const
 {
     Vector<SerializedNode> children;
     switch (type) {
-    case CloningOperation::SelfOnly:
+    case CloningOperation::SelfWithShadowTree:
     case CloningOperation::SelfWithTemplateContent:
         break;
     case CloningOperation::Everything:
@@ -6338,6 +6357,22 @@ void Document::noteUserInteractionWithMediaElement()
 
     m_userHasInteractedWithMediaElement = true;
     updateIsPlayingMedia();
+}
+
+void Document::noteUserDidEnableMediaElementAudio(const Document& unmutingDocument)
+{
+    RefPtr page = this->page();
+    if (!page || !page->userDidInteractWithPage())
+        return;
+
+    if (!quirks().allowsAutoplayToCarryForwardAcrossNavigation())
+        return;
+
+    auto origin = securityOrigin().data();
+    if (unmutingDocument.securityOrigin().data() != origin)
+        return;
+
+    page->noteMediaUserInteractionToCarryForwardAcrossNavigation(origin);
 }
 
 bool Document::isCapturing() const
@@ -6735,7 +6770,7 @@ void Document::elementInActiveChainDidDetach(Element& element)
         m_activeElement = m_activeElement->parentElementInComposedTree();
 }
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 
 void Document::updateAXCustomColorModeTextBackdrops()
 {
@@ -6746,7 +6781,7 @@ void Document::updateAXCustomColorModeTextBackdrops()
         axCustomColorModeController().updateTextBackdrops(view->frameView());
 }
 
-#endif // ENABLE(AX_CUSTOM_COLOR_MODE)
+#endif // ENABLE(ADAPTIVE_DARK_MODE)
 
 void Document::updateEventRegions()
 {
@@ -6837,6 +6872,15 @@ void Document::invalidateRenderingDependentRegions()
 #endif
 }
 
+bool Document::canDispatchFocusOrBlurEvents() const
+{
+    RefPtr page = this->page();
+    bool isExtensionPageOrFocused = page && (page->focusController().isFocused() || page->isWebExtensionPage());
+
+    // Focus events are always dispatched for both extension pages and user gestures.
+    return isExtensionPageOrFocused || UserGestureIndicator::processingUserGesture();
+}
+
 bool Document::setFocusedElement(Element* newFocusedElement, const FocusOptions& options)
 {
     // Make sure newFocusedElement is actually in this document
@@ -6868,7 +6912,7 @@ bool Document::setFocusedElement(Element* newFocusedElement, const FocusOptions&
             }
 
             // Dispatch the blur or focusout events and let the node do any other blur related activities (important for text fields)
-            if (RefPtr page = this->page(); (page && page->focusController().isFocused()) || UserGestureIndicator::processingUserGesture()) {
+            if (canDispatchFocusOrBlurEvents()) {
                 oldFocusedElement->dispatchBlurEvent(newFocusedElement);
 
                 if (m_focusedElement) {
@@ -6950,7 +6994,7 @@ bool Document::setFocusedElement(Element* newFocusedElement, const FocusOptions&
         }
 
         // Dispatch the focus or focusin events and let the node do any other focus related activities (important for text fields)
-        if (RefPtr page = this->page(); (page && page->focusController().isFocused()) || UserGestureIndicator::processingUserGesture()) {
+        if (canDispatchFocusOrBlurEvents()) {
             focusedElement->dispatchFocusEvent(oldFocusedElement.copyRef(), options);
 
             if (m_focusedElement != focusedElement) {
@@ -7224,6 +7268,29 @@ void Document::nodeWillBeRemoved(Node& node)
 void Document::nodeWillBeMoved(Node& node)
 {
     ASSERT_WITH_SECURITY_IMPLICATION(ScriptDisallowedScope::InMainThread::hasDisallowedScope());
+
+    if (RefPtr element = dynamicDowncast<Element>(node)) {
+        if (element->isComposedTreeInclusiveAncestorOf(m_hoveredElement.get())) {
+            for (Ref hoveredElement : composedTreeLineage(*m_hoveredElement)) {
+                hoveredElement->setHovered(false);
+                if (hoveredElement.ptr() == element)
+                    break;
+            }
+            m_hoveredElement = element;
+            hoveredElementDidDetach(*element);
+        }
+
+        if (element->isComposedTreeInclusiveAncestorOf(m_activeElement.get())) {
+            for (Ref activeElement : composedTreeLineage(*m_activeElement)) {
+                activeElement->setActive(false);
+                m_userActionElements.setInActiveChain(activeElement, false);
+                if (activeElement.ptr() == element)
+                    break;
+            }
+            m_activeElement = element;
+            elementInActiveChainDidDetach(*element);
+        }
+    }
 
     for (Ref nodeIterator : m_nodeIterators)
         nodeIterator->nodeWillBeRemoved(node);
@@ -10443,12 +10510,10 @@ EditingBehavior Document::editingBehavior() const
     return EditingBehavior { settings().editingBehaviorType() };
 }
 
-float Document::deviceScaleFactor() const
+void Document::updateDeviceScaleFactor()
 {
-    float deviceScaleFactor = 1.0;
-    if (auto* documentPage = page())
-        deviceScaleFactor = documentPage->deviceScaleFactor();
-    return deviceScaleFactor;
+    RefPtr page = this->page();
+    m_deviceScaleFactor = page ? page->deviceScaleFactor() : 1;
 }
 
 float Document::pixelSnappingScaleFactor() const
@@ -10524,13 +10589,13 @@ bool Document::useElevatedUserInterfaceLevel() const
     return false;
 }
 
-#if !ENABLE(AX_CUSTOM_COLOR_MODE)
+#if !ENABLE(ADAPTIVE_DARK_MODE)
 void Document::adjustStyleColorOptionsIfNeeded(OptionSet<StyleColorOptions>&) const
 {
 }
 #endif
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 
 bool Document::isAXCustomColorModeActive() const
 {
@@ -10549,7 +10614,7 @@ bool Document::isAXCustomColorModeActive() const
     return true;
 }
 
-#endif // ENABLE(AX_CUSTOM_COLOR_MODE)
+#endif // ENABLE(ADAPTIVE_DARK_MODE)
 
 OptionSet<StyleColorOptions> Document::styleColorOptions(const Style::ComputedStyle* style, StyleColorOptionsPurpose purpose) const
 {
@@ -12154,6 +12219,7 @@ const FixedVector<CSSPropertyID>& Document::exposedComputedCSSPropertyIDs()
 void Document::detachFromFrame()
 {
     observeFrame(nullptr);
+    updateDeviceScaleFactor();
 }
 
 void Document::willBeDisconnectedFromFrame(Document& parentDocument)

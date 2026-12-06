@@ -31,6 +31,8 @@
 #include "StyleAdjuster.h"
 
 #include "CSSFontSelector.h"
+#include "CSSParserContext.h"
+#include "CSSPropertyParser.h"
 #include "ContainerNodeInlines.h"
 #include "DocumentPage.h"
 #include "DocumentQuirks.h"
@@ -69,6 +71,8 @@
 #include "SelectPopoverElement.h"
 #include "Settings.h"
 #include "ShadowRoot.h"
+#include "StyleBuilder.h"
+#include "StyleBuilderState.h"
 #include "StyleableInlines.h"
 #include "StyleContainmentCheckerInlines.h"
 #include "StyleComputedStyle+GettersInlines.h"
@@ -116,8 +120,8 @@ static bool parentIsMathMLRowOrToken(const Element& element)
 }
 #endif
 
-Adjuster::Adjuster(const Document& document, const Style::ComputedStyle& parentStyle, const Style::ComputedStyle* parentBoxStyle, Element* element)
-    : m_document(document)
+Adjuster::Adjuster(CheckedRef<const Document>&& document, const Style::ComputedStyle& parentStyle, const Style::ComputedStyle* parentBoxStyle, Element* element)
+    : m_document(WTF::move(document))
     , m_parentStyle(parentStyle)
     , m_parentBoxStyle(parentBoxStyle ? *parentBoxStyle : m_parentStyle)
     , m_element(element)
@@ -735,7 +739,7 @@ void Adjuster::adjust(Style::ComputedStyle& style) const
         }
 
         if (m_element->visibilityAdjustment().contains(VisibilityAdjustment::Subtree)) [[unlikely]]
-            style.setIsForceHidden();
+            style.setIsHiddenByVisibilityAdjustment();
 
         if (m_element->invokedPopover())
             style.setIsPopoverInvoker();
@@ -919,7 +923,7 @@ void Adjuster::adjust(Style::ComputedStyle& style) const
         style.setContainIntrinsicHeight(style.containIntrinsicHeight().addingAuto());
     }
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     adjustForAXCustomColorMode(style);
 #endif
 
@@ -1182,17 +1186,6 @@ void Adjuster::adjustForSiteSpecificQuirks(Style::ComputedStyle& style) const
 
     CheckedRef parentStyle = m_parentStyle;
 
-    if (documentQuirks.needsBodyScrollbarWidthNoneDisabledQuirk() && is<HTMLBodyElement>(*m_element)) {
-        if (style.scrollbarWidth() == ScrollbarWidth::None)
-            style.setScrollbarWidth(ScrollbarWidth::Auto);
-    }
-
-    if (documentQuirks.needsYouTubeOverflowScrollQuirk()) {
-        // This turns sidebar scrollable without hover.
-        static MainThreadNeverDestroyed<const AtomString> idValue("guide-inner-content"_s);
-        if (style.overflowY() == Overflow::Hidden && m_element->idForStyleResolution() == idValue)
-            style.setOverflowY(Overflow::Auto);
-    }
     if (documentQuirks.needsGMailOverflowScrollQuirk()) {
         // This turns sidebar scrollable without mouse move event.
         static MainThreadNeverDestroyed<const AtomString> roleValue("navigation"_s);
@@ -1246,14 +1239,6 @@ void Adjuster::adjustForSiteSpecificQuirks(Style::ComputedStyle& style) const
             }
         }
     }
-#if ENABLE(FULLSCREEN_API)
-    if (RefPtr documentFullscreen = m_document->fullscreenIfExists(); documentFullscreen && documentQuirks.needsFullscreenObjectFitQuirk()) {
-        static MainThreadNeverDestroyed<const AtomString> playerClassName("top-player-video-element"_s);
-        bool isFullscreen = documentFullscreen->isFullscreen();
-        if (is<HTMLVideoElement>(*m_element) && isFullscreen && m_element->hasClassName(playerClassName) && style.objectFit() == ObjectFit::Fill)
-            style.setObjectFit(ObjectFit::Contain);
-    }
-#endif
 #endif
 
 #if PLATFORM(IOS_FAMILY)
@@ -1278,15 +1263,8 @@ void Adjuster::adjustForSiteSpecificQuirks(Style::ComputedStyle& style) const
     }
 #endif
 
-#if PLATFORM(MAC)
-    if (documentQuirks.needsZomatoEmailLoginLabelQuirk()) {
-        static MainThreadNeverDestroyed<const AtomString> class1("eNjKGZ"_s);
-        if (is<HTMLLabelElement>(*m_element)
-            && m_element->hasClassName(class1)
-            && style.backgroundColorResolvingCurrentColor() == WebCore::Color::white)
-            style.setBackgroundColor({ WebCore::Color::transparentBlack });
-    }
-#endif
+    for (auto& [propertyID, value] : documentQuirks.computedStyleOverrides(*m_element, style))
+        Builder::applyQuirkOverride(style, { .document = m_document, .parentStyle = &m_parentStyle, .element = m_element }, propertyID, value);
 
     if (documentQuirks.needsInstagramResizingReelsQuirk(protect(*m_element), style, parentStyle))
         style.setFlexGrow(1);
@@ -1502,7 +1480,7 @@ void Adjuster::adjustVisibilityForPseudoElement(Style::ComputedStyle& style, con
 {
     if ((style.pseudoElementType() == PseudoElementType::After && host.visibilityAdjustment().contains(VisibilityAdjustment::AfterPseudo))
         || (style.pseudoElementType() == PseudoElementType::Before && host.visibilityAdjustment().contains(VisibilityAdjustment::BeforePseudo)))
-        style.setIsForceHidden();
+        style.setIsHiddenByVisibilityAdjustment();
 }
 
 void Adjuster::adjustAnimations(Style::ComputedStyle& style)

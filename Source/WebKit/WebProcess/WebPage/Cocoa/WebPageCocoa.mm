@@ -572,7 +572,7 @@ void WebPage::clearDictationAlternatives(Vector<DictationContext>&& contexts)
 
     HashSet<DictationContext> setOfContextsToRemove;
     setOfContextsToRemove.reserveInitialCapacity(contexts.size());
-    for (auto context : contexts)
+    for (auto context : borrow(contexts))
         setOfContextsToRemove.add(context);
 
     auto documentRange = makeRangeSelectingNodeContents(*document);
@@ -683,7 +683,7 @@ void WebPage::bindRemoteAccessibilityFrames(int processIdentifier, WebCore::Fram
 #endif
 }
 
-void WebPage::resolveAccessibilityHitTestForTesting(WebCore::FrameIdentifier frameID, const WebCore::IntPoint& point, CompletionHandler<void(String)>&& completionHandler)
+void WebPage::resolveAccessibilityHitTestForTesting(WebCore::FrameIdentifier frameID, const WebCore::IntPoint& point, CompletionHandler<void(String&&)>&& completionHandler)
 {
     RefPtr webFrame = WebProcess::singleton().webFrame(frameID);
     if (!webFrame)
@@ -1686,10 +1686,13 @@ static void drawPDFPage(PDFDocument *pdfDocument, CFIndex pageIndex, CGContextRe
 
     RetainPtr<PDFPage> pdfPage = [pdfDocument pageAtIndex:pageIndex];
     NSRect cropBox = [pdfPage boundsForBox:kPDFDisplayBoxCropBox];
-    if (NSIsEmptyRect(cropBox))
+    if (CGRectIsEmpty(cropBox))
         cropBox = [pdfPage boundsForBox:kPDFDisplayBoxMediaBox];
-    else
-        cropBox = NSIntersectionRect(cropBox, [pdfPage boundsForBox:kPDFDisplayBoxMediaBox]);
+    else {
+        cropBox = CGRectIntersection(cropBox, [pdfPage boundsForBox:kPDFDisplayBoxMediaBox]);
+        if (CGRectIsNull(cropBox))
+            cropBox = CGRectZero;
+    }
 
     // Always auto-rotate PDF content regardless of the paper orientation.
     NSInteger rotation = [pdfPage rotation];
@@ -4265,7 +4268,24 @@ std::optional<float> WebPage::scaleFromUIProcess(const VisibleContentRectUpdateI
         scaleFromUIProcess = currentScale;
     }
 
-    scaleFromUIProcess = std::min<float>(maximumPageScaleFactorForUIProcessScale(), std::max<float>(minimumPageScaleFactorForUIProcessScale(), scaleFromUIProcess));
+    double minimumScale = minimumPageScaleFactorForUIProcessScale();
+    double maximumScale = maximumPageScaleFactorForUIProcessScale();
+
+#if PLATFORM(MAC)
+    if (m_page->delegatesScaling()) {
+        // Every update from the UI process carries the scale it is currently showing, even when only scrolling.
+        // That scale may be outside the clamp range below, for example when a link preview shrinks the page to fit.
+        // Clamping an unchanged scale would undo it, so only clamp a scale that actually changes.
+        if (scaleFromUIProcess == currentScale)
+            return std::nullopt;
+
+        // The scale from the UI process includes the view scale, but the clamp range is in page scale.
+        minimumScale *= viewScaleFactor();
+        maximumScale *= viewScaleFactor();
+    }
+#endif
+
+    scaleFromUIProcess = std::min<float>(maximumScale, std::max<float>(minimumScale, scaleFromUIProcess));
     if (scalesAreEssentiallyEqual(currentScale, scaleFromUIProcess)) {
         // The epsilon filter is what we want mid-gesture, but not at the hand-off, where dropping the final
         // scale would leave the visual transform and the tile rasterization permanently disagreeing.
@@ -4280,7 +4300,7 @@ std::optional<float> WebPage::scaleFromUIProcess(const VisibleContentRectUpdateI
 
     // The UI process terminates us for an invalid scale, which the clamp above does not rule out.
     if (!isValidScaleFactor(scaleFromUIProcess)) [[unlikely]] {
-        WEBPAGE_RELEASE_LOG_ERROR(ViewState, "scaleFromUIProcess: ignoring out-of-range scale factor %f (clamp range [%f, %f])", scaleFromUIProcess, minimumPageScaleFactorForUIProcessScale(), maximumPageScaleFactorForUIProcessScale());
+        WEBPAGE_RELEASE_LOG_ERROR(ViewState, "scaleFromUIProcess: ignoring out-of-range scale factor %f (clamp range [%f, %f])", scaleFromUIProcess, minimumScale, maximumScale);
         return std::nullopt;
     }
 
@@ -4462,8 +4482,9 @@ void WebPage::updateVisibleContentRects(const VisibleContentRectUpdateInfo& visi
             send(Messages::WebPageProxy::DidSetPageScaleFactor(scaleFromUIProcess.value()));
         }
 
+        // scrollPosition would scroll the page to it, stopping a rubber band; applyScrollUpdate() below applies it instead.
         if (!hasSetPageScale && m_isInStableState && shouldSetCorePageScale)
-            setCorePageScaleFactor(scaleToUse, scrollPosition, true);
+            setCorePageScaleFactor(scaleToUse, frameView->scrollPosition(), true);
     }
 
     if (scrollPosition != frameView->scrollPosition())

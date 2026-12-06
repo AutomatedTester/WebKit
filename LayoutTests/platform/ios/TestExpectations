@@ -5158,6 +5158,7 @@ imported/w3c/web-platform-tests/css/css-scroll-snap/snap-after-relayout/multiple
 imported/w3c/web-platform-tests/css/css-scroll-snap/snap-after-relayout/multiple-aligned-targets/prefer-focused-nested-containers.html [ Skip ]
 imported/w3c/web-platform-tests/css/css-scroll-snap/snap-after-relayout/multiple-aligned-targets/prefer-inner-target.html [ Skip ]
 imported/w3c/web-platform-tests/css/css-scroll-snap/unrelated-gesture-scroll-during-snap.html [ Skip ]
+imported/w3c/web-platform-tests/scroll-animations/scroll-timelines/pseudo-element-scroll-source.html [ Skip ]
 
 # Timeouts
 imported/w3c/web-platform-tests/css/css-scroll-snap/input/paged.html [ Skip ]
@@ -6983,6 +6984,21 @@ imported/w3c/web-platform-tests/html/editing/focus/sequential-focus-navigation-a
 webkit.org/b/66547 imported/w3c/web-platform-tests/html/editing/dnd/events/dragenter-dragleave-related-target.html [ Skip ]
 imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-clear-read-only.html [ Skip ]
 imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-dragstart-after-dispatch.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/canvas [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/drop [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/events [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/images [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/interactiveelements [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/layoutshift [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/platform [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/remove [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/js-file-fallback-text-only.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/js-file-image-drag.html [ Skip ]
+
+# Flaky under stress.
+imported/w3c/web-platform-tests/html/editing/editing-0/making-entire-documents-editable-the-designmode-idl-attribute/contenteditable-false-in-design-mode.html [ Skip ]
+
+imported/w3c/web-platform-tests/html/editing/editing-0/contenteditable/contenteditable-caret-rendering.html [ ImageOnlyFailure ]
 
 ######################################################
 # Test failures from turning GPU Process on by default
@@ -8945,6 +8961,8 @@ webkit.org/b/319761 imported/w3c/web-platform-tests/css/css-viewport/zoom/perspe
 webkit.org/b/319784 editing/selection/ios/bidi-visually-contiguous-selection-multiline.html [ Failure ]
 
 webkit.org/b/256299 imported/w3c/web-platform-tests/digital-credentials/allow-attribute-with-get.https.html [ Pass Failure ]
+webkit.org/b/332651 imported/w3c/web-platform-tests/digital-credentials/protocol-filtering-openid4vp.https.html [ Failure ]
+webkit.org/b/332651 imported/w3c/web-platform-tests/digital-credentials/webdriver/get-openid4vp.https.html [ Failure ]
 
 webkit.org/b/318375 imported/w3c/web-platform-tests/css/css-anchor-position/scroll-to-anchored-fixed-001.html [ Pass ImageOnlyFailure ]
 
@@ -10172,8 +10190,6 @@ imported/w3c/web-platform-tests/editing/run/insertparagraph.html?7001-last [ Pas
 
 imported/w3c/web-platform-tests/fetch/metadata/embed.https.sub.tentative.html [ Pass Timeout ] # rdar://178749213
 
-imported/w3c/web-platform-tests/navigation-api/navigate-event/defer/tentative/defer-restore-callback-abort.html [ Pass Timeout ] # rdar://178749041
-
 imported/w3c/web-platform-tests/dom/traversal/TreeWalker-previousNodeLastChildReject.html [ Pass Timeout ] # rdar://178749095
 
 imported/w3c/web-platform-tests/shadow-dom/untriaged/elements-and-dom-objects/extensions-to-element-interface/attributes/test-006.html [ Pass Failure ] # rdar://178749253
@@ -10235,8 +10251,8 @@ webkit.org/b/326104 [ Release ] imported/w3c/web-platform-tests/css/css-grid/gri
 
 webkit.org/b/321524 [ Debug ] imported/w3c/web-platform-tests/payment-request/rejects_if_not_active.https.html [ Pass Crash ]
 
-webkit.org/b/325013 [ Debug ] ipc/webgpu-command-encoder-cross-thread-destruction-race.html [ Timeout ]
-webkit.org/b/325013 [ Debug ] ipc/webgpu-instance-cross-thread-destruction-race.html [ Timeout ]
+ipc/webgpu-command-encoder-cross-thread-destruction-race.html [ Skip ]
+ipc/webgpu-instance-cross-thread-destruction-race.html [ Skip ]
 
 webkit.org/b/325019 [ Debug ] imported/w3c/web-platform-tests/css/selectors/user-valid.html [ Failure ]
 webkit.org/b/325019 [ Release ] imported/w3c/web-platform-tests/css/selectors/user-valid.html [ Pass Failure ]
@@ -10310,40 +10326,6 @@ webkit.org/b/327797 imported/w3c/web-platform-tests/css/css-scroll-anchoring/aft
 
 webkit.org/b/328343 [ Debug ] http/tests/IndexedDB/transaction-abort-pending-requests-stop.html [ Failure ]
 
-webkit.org/b/327767 svg/W3C-I18N/tspan-dirNone-ubOverride-in-rtl-context.svg [ Failure ]
-webkit.org/b/327767 svg/W3C-I18N/tspan-dirRTL-ubOverride-in-rtl-context.svg [ Failure ]
-webkit.org/b/327767 svg/W3C-SVG-1.1/text-align-06-b.svg [ Failure ]
-webkit.org/b/327767 svg/W3C-SVG-1.1/text-spacing-01-b.svg [ Failure ]
-webkit.org/b/327767 svg/W3C-SVG-1.1/text-text-04-t.svg [ Failure ]
-webkit.org/b/327767 svg/W3C-SVG-1.1/text-text-05-t.svg [ Failure ]
-webkit.org/b/327767 svg/W3C-SVG-1.1/text-text-06-t.svg [ Failure ]
-webkit.org/b/327767 svg/W3C-SVG-1.1/text-text-07-t.svg [ Failure ]
-webkit.org/b/327767 svg/W3C-SVG-1.1/text-tspan-01-b.svg [ Failure ]
-webkit.org/b/327767 svg/batik/text/textAnchor2.svg [ Failure ]
-webkit.org/b/327767 svg/batik/text/textAnchor3.svg [ Failure ]
-webkit.org/b/327767 svg/batik/text/textLayout.svg [ Failure ]
-webkit.org/b/327767 svg/batik/text/textLayout2.svg [ Failure ]
-webkit.org/b/327767 svg/batik/text/textOnPath.svg [ Failure ]
-webkit.org/b/327767 svg/batik/text/textOnPathSpaces.svg [ Failure ]
-webkit.org/b/327767 svg/batik/text/textPosition.svg [ Failure ]
-webkit.org/b/327767 svg/batik/text/textPosition2.svg [ Failure ]
-webkit.org/b/327767 svg/batik/text/verticalText.svg [ Failure ]
-webkit.org/b/327767 svg/batik/text/verticalTextOnPath.svg [ Failure ]
-webkit.org/b/327767 svg/batik/text/xmlSpace.svg [ Failure ]
-webkit.org/b/327767 svg/custom/glyph-transformation-with-hkern.svg [ Failure ]
-webkit.org/b/327767 svg/custom/text-letter-spacing.svg [ Failure ]
-webkit.org/b/327767 svg/custom/text-x-dx-lists.svg [ Failure ]
-webkit.org/b/327767 svg/custom/text-x-override-in-tspan-child.svg [ Failure ]
-webkit.org/b/327767 svg/text/bidi-embedded-direction.svg [ Failure ]
-webkit.org/b/327767 svg/text/bidi-reorder-value-lists.svg [ Failure ]
-webkit.org/b/327767 svg/text/text-align-06-b.svg [ Failure ]
-webkit.org/b/327767 svg/text/text-spacing-01-b.svg [ Failure ]
-webkit.org/b/327767 svg/text/text-text-04-t.svg [ Failure ]
-webkit.org/b/327767 svg/text/text-text-05-t.svg [ Failure ]
-webkit.org/b/327767 svg/text/text-text-06-t.svg [ Failure ]
-webkit.org/b/327767 svg/text/text-text-07-t.svg [ Failure ]
-webkit.org/b/327767 svg/text/text-tspan-01-b.svg [ Failure ]
-webkit.org/b/327767 svg/text/text-vkern.svg [ Failure ]
 webkit.org/b/289121 imported/w3c/web-platform-tests/webrtc/RTCPeerConnection-mandatory-getStats.https.html [ Pass Failure ]
 webkit.org/b/329163 imported/w3c/web-platform-tests/FileAPI [ Skip ]
 

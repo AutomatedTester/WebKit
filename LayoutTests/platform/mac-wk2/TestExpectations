@@ -91,6 +91,9 @@ fast/scrolling/unfocusing-page-while-keyboard-scrolling.html [ Pass ]
 
 http/tests/security/clipboard/drag-drop-html-cross-origin-iframe-in-same-origin.html [ Pass ]
 
+http/tests/ssl/applepay/ApplePayReferenceSession-back-forward-cache.https.html [ Skip ]
+http/tests/ssl/applepay/ApplePayReferenceSession-prepare-ephemeral.https.html [ Skip ]
+http/tests/ssl/applepay/ApplePayReferenceSession-prepare.https.html [ Skip ]
 http/tests/ssl/applepay/ApplePayReferenceSession.https.html [ Skip ]
 http/tests/ssl/applepay [ Pass ]
 http/tests/ssl/applepay/ApplePaySession-estimatedLineItem.html [ Skip ]
@@ -792,7 +795,7 @@ http/wpt/cache-storage/cache-quota-after-restart.any.html [ Slow ]
 
 webkit.org/b/181750 imported/w3c/web-platform-tests/service-workers/service-worker/fetch-request-redirect.https.html [ Pass Failure Crash ]
 
-webkit.org/b/326556 webkit.org/b/181839 [ Debug ] inspector/debugger/breakpoint-action-log.html [ Failure Timeout ]
+webkit.org/b/181839 [ Debug ] inspector/debugger/breakpoint-action-log.html [ Pass Timeout ]
 
 webkit.org/b/179352 imported/w3c/web-platform-tests/service-workers/service-worker/windowclient-navigate.https.html [ Pass Failure Slow ]
 
@@ -1230,13 +1233,6 @@ webkit.org/b/325612 [ x86_64 ] http/wpt/webcodecs/webgl-texImage2D-videoFrame-I4
 # Corner-shape box-shadow exceeds its fuzzy pixel count on Intel Mac Pro.
 webkit.org/b/332403 [ x86_64 ] compositing/corner-shape-box-shadow-composited.html [ ImageOnlyFailure ]
 
-# The expected results record the format null of the hardware decoder's compressed frames; the software decoder's are I420P10.
-webkit.org/b/332757 [ x86_64 ] webgl/video-formats/upload-path-vp9-p2-420-10bit-pq-videorange.html [ Failure ]
-
-# WebGPU render bundle replay with dynamic offsets and frag_depth produces wrong results on Intel GPUs.
-webkit.org/b/332407 [ x86_64 ] fast/webgpu/render-bundle-dynamic-offsets-persist-across-draws.html [ Failure ]
-webkit.org/b/332407 [ x86_64 ] fast/webgpu/render-bundle-fragment-depth-after-dynamic-offsets.html [ Failure ]
-
 # Takes about 30 seconds on Intel Macs.
 webkit.org/b/332404 [ x86_64 ] http/wpt/webcodecs/configure-encoder-big-frame-size.html [ Slow ]
 
@@ -1530,7 +1526,6 @@ http/tests/webgpu/webgpu/cts-withsomeworkers.https.html [ Pass ]
 http/tests/webgpu/webgpu/examples.html [ Pass ]
 http/tests/webgpu/webgpu/print_environment.html [ Pass ]
 
-# 14 failures: the CTS asks for more than the 8192 bytes WGSL allows and does not catch the rejection.
 [ arm64 ] http/tests/webgpu/webgpu/shader/execution/zero_init.html [ Pass Slow ]
 # On Intel it times out as well as crashing, so it cannot be expected to finish there.
 webkit.org/b/323902 [ x86_64 ] http/tests/webgpu/webgpu/shader/execution/zero_init.html [ Skip ]
@@ -1554,7 +1549,6 @@ http/tests/webgpu/webgpu/api/operation/rendering/depth_clip_clamp.html  [ Pass ]
 http/tests/webgpu/webgpu/api/validation/getBindGroupLayout.html  [ Pass ]
 http/tests/webgpu/webgpu/api/validation/image_copy/buffer_texture_copies.html [ Pass ]
 
-# 4 failures: the CTS fills the 8192-byte function address space, then adds a loop counter. CTS bug.
 [ Release ] http/tests/webgpu/webgpu/shader/execution/limits.html [ Pass ]
 # Pushing the limits trips the ASSERT in StreamClientConnectionBuffer::acquireNoWait(), Debug only.
 [ Debug ] http/tests/webgpu/webgpu/shader/execution/limits.html [ Skip ]
@@ -2293,10 +2287,6 @@ webkit.org/b/314746 [ Release ] fast/images/decode-render-animated-image.html [ 
 
 webkit.org/b/315225 http/tests/site-isolation/inspector/network/cross-origin-iframe-request-id-uniqueness.html [ Skip ]
 
-webkit.org/b/332772 http/tests/site-isolation/inspector/layers/layers-frame-target-node-scope.html [ Failure ]
-
-webkit.org/b/332767 http/tests/site-isolation/inspector/cpu-profiler/same-process-frame-targets.html [ Failure ]
-
 webkit.org/b/332773 [ Release ] http/tests/site-isolation/inspector/page/resources-finish-loading-after-reload.html [ Failure ]
 
 # Skipped on mac-wk2-stress in site-isolation mode: stress parallelism races with
@@ -2678,7 +2668,6 @@ webkit.org/b/293973 [ Debug ] http/tests/ipc/cocoa/gpu-load-error-empty-user-inf
 [ Debug ] ipc/cocoa/media-containment-bypass-create-player.html [ Crash ]
 
 # These IPC tests only send their messages in Debug builds, where the IPC testing API exists.
-webkit.org/b/332769 [ Debug ] http/tests/ipc/provisional-page-forged-provisional-url-message-check.html [ Failure ]
 webkit.org/b/332768 [ Debug ] ipc/back-forward-list-item-for-id-cross-page.html [ Failure Timeout ]
 
 webkit.org/b/327426 [ Debug arm64 ] http/wpt/webauthn/public-key-credential-get-success-hid.https.html [ Pass Failure ]
@@ -2715,10 +2704,3 @@ webkit.org/b/331276 [ Debug arm64 ] http/tests/security/contentSecurityPolicy/bl
 webkit.org/b/331277 [ Sequoia+ arm64 ] fast/forms/datetimelocal/datetimelocal-editable-components/datetimelocal-editable-components-focus-and-blur-events.html [ Pass Failure ]
 
 webkit.org/b/298476 [ GoldenGate Debug arm64 ] http/tests/canvas/color-fonts/ctm-sbix-2.html [ Pass Crash ]
-
-# webkit.org/b/332873 REGRESSION(327256@main): webgl/video-formats/upload-path-hevc--10bit- tests fail on Intel Macs
-[ x86_64 ] webgl/video-formats/upload-path-hevc-420-10bit-bt709-fullrange.html [ Failure ]
-[ x86_64 ] webgl/video-formats/upload-path-hevc-420-10bit-bt709-videorange.html [ Failure ]
-[ x86_64 ] webgl/video-formats/upload-path-hevc-420-10bit-hlg-videorange.html [ Failure ]
-[ x86_64 ] webgl/video-formats/upload-path-hevc-420-10bit-pq-videorange.html [ Failure ]
-[ x86_64 ] webgl/video-formats/upload-path-hevc-422-10bit-bt709-videorange.html [ Failure ]

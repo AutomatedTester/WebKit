@@ -28,7 +28,7 @@
 #include "RenderTable.h"
 
 #include "AutoTableLayout.h"
-#include "BorderShape.h"
+#include "BorderShapePainter.h"
 #include "CollapsedBorderValue.h"
 #include "Document.h"
 #include "FixedTableLayout.h"
@@ -845,16 +845,6 @@ void RenderTable::addOverflowFromInFlowChildren(OptionSet<ComputeOverflowOptions
         addOverflowFromContainedBox(*section);
 }
 
-void RenderTable::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-{
-    Paint::TablePainter::paint(*this, paintInfo, paintOffset);
-}
-
-void RenderTable::paintObject(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-{
-    Paint::TablePainter::paintObject(*this, paintInfo, paintOffset);
-}
-
 void RenderTable::adjustBorderBoxRectForPainting(LayoutRect& rect)
 {
     for (auto& caption : m_captions) {
@@ -1241,7 +1231,7 @@ LayoutUnit RenderTable::borderStart() const
     const BorderValue& tableStartBorder = style().borderStart();
     if (tableStartBorder.hasHiddenStyle())
         return 0;
-    auto deviceScaleFactor = style().deviceScaleFactor();
+    auto deviceScaleFactor = document().deviceScaleFactor();
     if (tableStartBorder.hasVisibleStyle())
         borderWidth = Style::evaluate<float>(tableStartBorder.width, style().usedZoomForLength(), deviceScaleFactor);
 
@@ -1297,7 +1287,7 @@ LayoutUnit RenderTable::borderEnd() const
     const BorderValue& tableEndBorder = style().borderEnd();
     if (tableEndBorder.hasHiddenStyle())
         return 0;
-    auto deviceScaleFactor = style().deviceScaleFactor();
+    auto deviceScaleFactor = document().deviceScaleFactor();
     if (tableEndBorder.hasVisibleStyle())
         borderWidth = Style::evaluate<float>(tableEndBorder.width, style().usedZoomForLength(), deviceScaleFactor);
 
@@ -1378,7 +1368,7 @@ LayoutUnit RenderTable::outerBorderBefore() const
     if (tb.hasHiddenStyle())
         return 0;
     if (tb.hasVisibleStyle()) {
-        auto deviceScaleFactor = style().deviceScaleFactor();
+        auto deviceScaleFactor = document().deviceScaleFactor();
         LayoutUnit collapsedBorderWidth = std::max(borderWidth, LayoutUnit(Style::evaluate<float>(tb.width, style().usedZoomForLength(), deviceScaleFactor) / 2));
         borderWidth = floorToDevicePixel(collapsedBorderWidth, deviceScaleFactor);
     }
@@ -1401,7 +1391,7 @@ LayoutUnit RenderTable::outerBorderAfter() const
     if (tb.hasHiddenStyle())
         return 0;
     if (tb.hasVisibleStyle()) {
-        auto deviceScaleFactor = style().deviceScaleFactor();
+        auto deviceScaleFactor = document().deviceScaleFactor();
         LayoutUnit collapsedBorderWidth = std::max(borderWidth, LayoutUnit((Style::evaluate<float>(tb.width, style().usedZoomForLength(), deviceScaleFactor) + (1 / deviceScaleFactor)) / 2));
         borderWidth = floorToDevicePixel(collapsedBorderWidth, deviceScaleFactor);
     }
@@ -1417,7 +1407,7 @@ LayoutUnit RenderTable::outerBorderStart() const
     if (tb.hasHiddenStyle())
         return 0;
     if (tb.hasVisibleStyle()) {
-        auto deviceScaleFactor = style().deviceScaleFactor();
+        auto deviceScaleFactor = document().deviceScaleFactor();
         return CollapsedBorderValue::adjustedCollapsedBorderWidth(Style::evaluate<float>(tb.width, style().usedZoomForLength(), deviceScaleFactor), deviceScaleFactor, writingMode().isInlineFlipped());
     }
 
@@ -1446,7 +1436,7 @@ LayoutUnit RenderTable::outerBorderEnd() const
     if (tb.hasHiddenStyle())
         return 0;
     if (tb.hasVisibleStyle()) {
-        auto deviceScaleFactor = style().deviceScaleFactor();
+        auto deviceScaleFactor = document().deviceScaleFactor();
         return CollapsedBorderValue::adjustedCollapsedBorderWidth(Style::evaluate<float>(tb.width, style().usedZoomForLength(), deviceScaleFactor), deviceScaleFactor, !writingMode().isInlineFlipped());
     }
 
@@ -1654,11 +1644,6 @@ LayoutRect RenderTable::overflowClipRect(const LayoutPoint& location, OverlayScr
     }
 
     return rect;
-}
-
-bool RenderTable::nodeAtPoint(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction action)
-{
-    return Paint::TableHitTester::hitTest(*this, request, result, locationInContainer, accumulatedOffset, action);
 }
 
 void RenderTable::markForPaginationRelayoutIfNeeded()

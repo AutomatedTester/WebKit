@@ -179,6 +179,7 @@
 #include <wtf/SystemTracing.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/URL.h>
+#include <wtf/UniqueRef.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/WTFString.h>
 
@@ -308,7 +309,7 @@ bool LocalDOMWindow::dispatchAllPendingBeforeUnloadEvents()
         return *entry.key;
     });
 
-    for (auto& window : windows) {
+    for (auto& window : borrow(windows)) {
         if (!set.contains(window.ptr()))
             continue;
 
@@ -347,7 +348,7 @@ void LocalDOMWindow::dispatchAllPendingUnloadEvents()
     });
 
     auto& eventNames = WebCore::eventNames();
-    for (auto& window : windows) {
+    for (auto& window : borrow(windows)) {
         if (!set.contains(window.ptr()))
             continue;
 
@@ -1135,15 +1136,7 @@ HTMLFrameOwnerElement* LocalDOMWindow::frameElement() const
 
 void LocalDOMWindow::focus(LocalDOMWindow& incumbentWindow)
 {
-    RefPtr frame = this->frame();
-    RefPtr openerFrame = frame ? frame->opener() : nullptr;
-    focus([&] {
-        if (!openerFrame || openerFrame == frame || incumbentWindow.frame() != openerFrame)
-            return false;
-
-        auto* page = openerFrame->page();
-        return page && page->isVisibleAndActive();
-    }());
+    focus(isWindowFocusAllowed(incumbentWindow));
 }
 
 void LocalDOMWindow::focus(bool allowFocus)
@@ -1827,7 +1820,7 @@ RefPtr<CSSRuleList> LocalDOMWindow::getMatchedCSSRules(Element* element, const S
     bool allowCrossOrigin = document->settings().crossOriginCheckInGetMatchedCSSRulesDisabled();
 
     auto ruleList = StaticCSSRuleList::create();
-    for (auto& rule : matchedRules) {
+    for (auto& rule : borrow(matchedRules)) {
         if (!allowCrossOrigin && !rule->hasDocumentSecurityOrigin())
             continue;
         ruleList->rules().append(rule->createCSSOMWrapper());
@@ -2630,7 +2623,7 @@ void LocalDOMWindow::dispatchEventWithoutDebuggerDeferral(Event& event, EventTar
     else
         event.setTarget(Ref { *this });
 
-    EventPath eventPath { *this };
+    auto eventPath = makeUniqueRef<EventPath>(*this);
     event.setCurrentTarget(this);
     event.setEventPhase(Event::AT_TARGET);
     event.resetBeforeDispatch();

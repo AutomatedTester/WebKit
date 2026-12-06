@@ -189,6 +189,13 @@ private:
     void didUpdateBoundingBox(ModelPlayer&, NodeIdentifier, const FloatPoint3D&, const FloatPoint3D&) final { }
 #endif
 
+    Document* modelPlayerDocument() const final
+    {
+        CheckedPtr controller { m_controller };
+        RefPtr portalElement = controller ? controller->portalElement() : nullptr;
+        return portalElement ? &portalElement->document() : nullptr;
+    }
+
     RefPtr<GraphicsLayer> graphicsLayer() const final
     {
         CheckedPtr controller = m_controller.get();
@@ -360,7 +367,7 @@ void SpatialPortalController::unregisterChildModel(HTMLModelElement& model)
 void SpatialPortalController::registerChildModel(HTMLModelElement& model)
 {
     m_hostedModels.ensure(model.nodeIdentifier(), [&] {
-        return HostedModel { model, nullptr };
+        return HostedModel { .element = model };
     });
 
     observePortalVisibility();

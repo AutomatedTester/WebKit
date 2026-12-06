@@ -272,11 +272,6 @@ protected:
     std::pair<LayoutUnit, LayoutUnit> intrinsicLogicalMarginStartAndEnd(const RenderBox&) const;
     inline LayoutUnit marginIntrinsicLogicalWidthForChild(const RenderBox&) const;
 
-    void paint(PaintInfo&, const LayoutPoint&) override;
-    void paintObject(PaintInfo&, const LayoutPoint&) override;
-
-    bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction) override;
-
     std::pair<LayoutUnit, LayoutUnit> computeIntrinsicLogicalWidths() const override;
     std::pair<LayoutUnit, LayoutUnit> computeIntrinsicLogicalWidthContributions() override;
     std::optional<LayoutUnit> fixedLogicalWidthContribution(const Style::PreferredSize&) const;

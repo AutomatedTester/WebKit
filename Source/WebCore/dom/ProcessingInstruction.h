@@ -37,8 +37,8 @@ class ProcessingInstruction final : public CharacterData, private CachedStyleShe
 public:
     USING_CAN_MAKE_WEAKPTR(CharacterData);
 
-    static ExceptionOr<Ref<ProcessingInstruction>> create(Document&, AtomString target, String data);
-    static Ref<ProcessingInstruction> createWithoutValidation(Document&, AtomString target, String data);
+    static ExceptionOr<Ref<ProcessingInstruction>> create(Document&, AtomString&& target, String&& data);
+    static Ref<ProcessingInstruction> createWithoutValidation(Document&, AtomString&& target, String&& data);
     virtual ~ProcessingInstruction();
 
     // CachedResourceClient.
@@ -60,7 +60,7 @@ public:
     bool hasAttribute(const AtomString&);
 
     const String& localHref() const LIFETIME_BOUND { return m_localHref; }
-    StyleSheet* sheet() const { return m_sheet.get(); }
+    StyleSheet* sheet() const LIFETIME_BOUND { return m_sheet.get(); }
 
     bool isCSS() const { return m_isCSS; }
 #if ENABLE(XSLT)
@@ -69,7 +69,7 @@ public:
 
 private:
     friend class CharacterData;
-    ProcessingInstruction(Document&, AtomString target, String data);
+    ProcessingInstruction(Document&, AtomString&& target, String&& data);
 
     String nodeName() const override;
     Ref<Node> cloneNodeInternal(Document&, CloningOperation, CustomElementRegistry*) const override;

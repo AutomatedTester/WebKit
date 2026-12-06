@@ -960,8 +960,10 @@ MediaUsageManager& WebPageProxy::mediaUsageManager()
     return *m_mediaUsageManager;
 }
 
-void WebPageProxy::addMediaUsageManagerSession(WebCore::MediaSessionIdentifier identifier, const String& bundleIdentifier, const URL& pageURL)
+void WebPageProxy::addMediaUsageManagerSession(WebCore::MediaSessionIdentifier identifier, const String& bundleIdentifier, IPC::Untrusted<URL>&& untrustedPageURL)
 {
+    auto pageURL = WTF::move(untrustedPageURL).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::NeedsReview);
+
     mediaUsageManager().addMediaSession(identifier, bundleIdentifier, pageURL);
 }
 
@@ -1187,8 +1189,10 @@ void WebPageProxy::didCompleteApplePayPayment()
 
 #if ENABLE(APPLE_PAY_AMS_UI)
 
-void WebPageProxy::startApplePayAMSUISession(URL&& originatingURL, ApplePayAMSUIRequest&& request, CompletionHandler<void(std::optional<bool>&&)>&& completionHandler)
+void WebPageProxy::startApplePayAMSUISession(IPC::Untrusted<URL>&& untrustedOriginatingURL, ApplePayAMSUIRequest&& request, CompletionHandler<void(std::optional<bool>&&)>&& completionHandler)
 {
+    auto originatingURL = WTF::move(untrustedOriginatingURL).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::NeedsReview);
+
     if (!AppleMediaServicesUILibrary()) {
         completionHandler(std::nullopt);
         return;
@@ -2220,7 +2224,7 @@ static bool validateFrameIdentifiersForAttributedStringCollection(FrameIdentifie
         return false;
     };
 
-    for (auto identifier : frameIdentifiers) {
+    for (auto identifier : borrow(frameIdentifiers)) {
         if (identifier == rootFrameIdentifier)
             continue;
 
@@ -2252,7 +2256,7 @@ void WebPageProxy::getAttributedStringsForRemoteFrames(IPC::Connection& connecti
     HashMap<Ref<WebProcessProxy>, Vector<FrameIdentifier>> processFrames;
     HashSet<FrameIdentifier> expandedSubframes;
     HashSet<FrameIdentifier> collectedFrames;
-    for (auto frameIdentifier : frameIdentifiers) {
+    for (auto frameIdentifier : borrow(frameIdentifiers)) {
         RefPtr selectedSubframe = WebFrameProxy::webFrame(frameIdentifier);
         if (!selectedSubframe || selectedSubframe->page() != this)
             continue;

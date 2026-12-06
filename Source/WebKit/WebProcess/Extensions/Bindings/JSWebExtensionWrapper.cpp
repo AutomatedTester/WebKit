@@ -274,7 +274,7 @@ JSValueRef toJSValueRef(JSContextRef context, const String& string, NullOrEmptyS
     }
 }
 
-JSValueRef toJSValueRef(JSContextRef context, URL url, NullOrEmptyString nullOrEmptyString)
+JSValueRef toJSValueRef(JSContextRef context, const URL& url, NullOrEmptyString nullOrEmptyString)
 {
     ASSERT(context);
 
@@ -623,6 +623,16 @@ String toJSONString(JSContextRef context, JSValueRef value)
         return nullString();
 
     return serializeJSObject(context, value, nullptr);
+}
+
+String toSortedJSONString(JSContextRef context, JSValueRef value)
+{
+    String data = toJSONString(context, value);
+    RefPtr<JSON::Value> json = JSON::Value::parseJSON(data);
+    if (!json)
+        return nullString();
+
+    return json->toJSONString(JSON::Value::KeyOrder::Sorted);
 }
 
 bool isFunction(JSContextRef context, JSValueRef value)

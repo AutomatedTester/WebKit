@@ -411,8 +411,15 @@ WI.HARBuilder = class HARBuilder
     static date(date)
     {
         // ISO 8601
-        if (!date)
+        if (!date || isNaN(date.getTime()))
             return "";
+
+        // HAR 1.2 dates cannot have a negative or 5-digit year.
+        const minTime = Date.parse("0000-01-01T00:00:00.000Z");
+        const maxTime = Date.UTC(9999, 11, 31, 23, 59, 59, 999);
+        let time = date.getTime();
+        if (time < minTime || time > maxTime)
+            return new Date(Math.min(Math.max(time, minTime), maxTime)).toISOString();
 
         return date.toISOString();
     }
@@ -431,8 +438,7 @@ WI.HARBuilder = class HARBuilder
         case WI.Resource.ResponseSource.InspectorOverride:
             return "Inspector Override";
         }
-
-        console.assert();
+        console.assert(false, responseSource);
         return undefined;
     }
 
@@ -446,8 +452,7 @@ WI.HARBuilder = class HARBuilder
         case WI.Resource.NetworkPriority.High:
             return "high";
         }
-
-        console.assert();
+        console.assert(false, priority);
         return undefined;
     }
 
@@ -475,8 +480,7 @@ WI.HARBuilder = class HARBuilder
             return "spdy/3.1";
         }
 
-        if (protocol)
-            console.warn("Unknown HAR protocol value", protocol);
+        console.assert(!protocol, protocol);
         return null;
     }
 
@@ -495,8 +499,7 @@ WI.HARBuilder = class HARBuilder
             return WI.Resource.ResponseSource.InspectorOverride;
         }
 
-        if (fetchType)
-            console.warn("Unknown HAR _fetchType value", fetchType);
+        console.assert(!fetchType, fetchType);
         return WI.Resource.ResponseSource.Other;
     }
 
@@ -511,8 +514,7 @@ WI.HARBuilder = class HARBuilder
             return WI.Resource.NetworkPriority.High;
         }
 
-        if (priority)
-            console.warn("Unknown HAR priority value", priority);
+        console.assert(!priority, priority);
         return WI.Resource.NetworkPriority.Unknown;
     }
 };

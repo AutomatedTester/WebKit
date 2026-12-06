@@ -1783,22 +1783,25 @@ void WebPageProxy::willOpenAppLink()
     });
 }
 
-void WebPageProxy::processWillBecomeSuspended()
+void WebPageProxy::processWillBecomeSuspended(WebProcessProxy& process)
 {
     if (!hasRunningProcess())
         return;
 
-    m_hasNetworkRequestsOnSuspended = pageLoadState().networkRequestsInProgress();
-    if (m_hasNetworkRequestsOnSuspended)
-        setNetworkRequestsInProgress(false);
+    // m_hasNetworkRequestsInProgress only tracks the main frame process.
+    if (&process == &siteIsolatedProcess()) {
+        m_hasNetworkRequestsOnSuspended = m_hasNetworkRequestsInProgress;
+        if (m_hasNetworkRequestsOnSuspended)
+            setNetworkRequestsInProgress(false);
+    }
 }
 
-void WebPageProxy::processWillBecomeForeground()
+void WebPageProxy::processWillBecomeForeground(WebProcessProxy& process)
 {
     if (!hasRunningProcess())
         return;
 
-    if (m_hasNetworkRequestsOnSuspended) {
+    if (&process == &siteIsolatedProcess() && m_hasNetworkRequestsOnSuspended) {
         setNetworkRequestsInProgress(true);
         m_hasNetworkRequestsOnSuspended = false;
     }
@@ -1879,7 +1882,7 @@ Color WebPageProxy::platformUnderPageBackgroundColor() const
     if (!pageClient)
         return WebCore::Color::white;
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     if (auto color = axCustomColorModeUnderPageBackgroundColor(); color.isValid())
         return color;
 #endif
@@ -1988,7 +1991,7 @@ void WebPageProxy::setInitialPDFDisplayMode(PDFPluginDisplayMode mode)
 
 #if ENABLE(DRAG_SUPPORT)
 
-void WebPageProxy::setPromisedDataForImage(IPC::Connection&, const String&, SharedMemory::Handle&&, const String&, const String&, const String&, const String&, const String&, SharedMemory::Handle&&, const String&)
+void WebPageProxy::setPromisedDataForImage(IPC::Connection&, const String&, Ref<WebCore::SharedBuffer>&&, const String&, RefPtr<WebCore::SharedBuffer>&&, const String&, const String&, const String&, const String&, const String&, RefPtr<WebCore::SharedBuffer>&&, const String&)
 {
     notImplemented();
 }

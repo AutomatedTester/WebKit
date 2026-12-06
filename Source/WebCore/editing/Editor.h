@@ -213,12 +213,12 @@ public:
     NODELETE WEBCORE_EXPORT EditorClient* client() const;
     WEBCORE_EXPORT TextCheckerClient* textChecker() const;
 
-    CompositeEditCommand* lastEditCommand() { return m_lastEditCommand.get(); }
+    CompositeEditCommand* lastEditCommand() LIFETIME_BOUND { return m_lastEditCommand.get(); }
 
     NODELETE Document& document() const;
 
-    NODELETE WEBCORE_EXPORT void ref() const;
-    WEBCORE_EXPORT void deref() const;
+    SWIFT_UNSAFE NODELETE WEBCORE_EXPORT void ref() const;
+    SWIFT_UNSAFE WEBCORE_EXPORT void deref() const;
 
     void handleKeyboardEvent(KeyboardEvent&);
     void handleInputMethodKeydown(KeyboardEvent&);
@@ -448,7 +448,7 @@ public:
     bool hasDeadKeyComposition() const;
 
     // getting international text input composition state (for use by text painting)
-    Text* compositionNode() const { return m_compositionNode.get(); }
+    Text* compositionNode() const LIFETIME_BOUND { return m_compositionNode.get(); }
     unsigned compositionStart() const { return m_compositionStart; }
     unsigned compositionEnd() const { return m_compositionEnd; }
     bool compositionUsesCustomUnderlines() const { return !m_customCompositionUnderlines.isEmpty(); }
@@ -473,7 +473,7 @@ public:
     VisibleSelection selectionForCommand(Event*);
 
     PAL::KillRing& killRing() const LIFETIME_BOUND { return m_killRing; }
-    SpellChecker& spellChecker() const { return m_spellChecker; }
+    SpellChecker& spellChecker() const LIFETIME_BOUND { return m_spellChecker; }
 
     NODELETE EditingBehavior behavior() const;
 
@@ -799,7 +799,7 @@ private:
     HashSet<Ref<HTMLImageElement>> m_imageElementsToLoadBeforeRevealingSelection;
 
     std::unique_ptr<CachedMatchFinder> m_matchFinder;
-};
+} SWIFT_SHARED_REFERENCE(.ref, .deref) SWIFT_RETURNED_AS_UNRETAINED_BY_DEFAULT;
 
 inline void Editor::setStartNewKillRingSequence(bool flag)
 {

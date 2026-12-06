@@ -49,9 +49,12 @@ public:
     static Ref<PlaceholderLayerContents> create() { return adoptRef(*new PlaceholderLayerContents); }
 
     // Shows the frame unless a newer one is already shown. On any thread.
-    void copyFrame(ImageBuffer&, bool opaque, PlaceholderFrameIdentifier);
+    void copyFrame(ImageBuffer&, bool opaque, PlaceholderFrameIdentifier, const std::optional<IntRect>& dirtyRect);
 #if PLATFORM(COCOA)
     bool displaySurface(const MachSendRight&, ContentsFormat, bool opaque, PlaceholderFrameIdentifier);
+#elif USE(COORDINATED_GRAPHICS)
+    bool displayBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&, PlaceholderFrameIdentifier);
+    void prepareContentsDisplayDelegate(GraphicsLayerContentsDisplayDelegate&);
 #endif
     NODELETE bool needsFrameBuffers() const;
     void requestFrameBuffers();
@@ -81,9 +84,13 @@ class LocalPlaceholderRenderingContextSource final : public PlaceholderRendering
 public:
     NODELETE static Ref<LocalPlaceholderRenderingContextSource> create(PlaceholderRenderingContext&);
 
-    void setPlaceholderBuffer(ImageBuffer&, bool originClean, bool opaque) final;
+    void setPlaceholderBuffer(ImageBuffer&, bool originClean, bool opaque, const std::optional<IntRect>& dirtyRect) final;
 #if PLATFORM(COCOA)
     bool setPlaceholderSurface(const MachSendRight&, ContentsFormat, const IntSize&, bool originClean, bool opaque) final;
+#elif USE(COORDINATED_GRAPHICS)
+    void prepareContentsDisplayDelegate(GraphicsLayerContentsDisplayDelegate&) final;
+    bool acceptsDisplayBuffer() const final;
+    bool setPlaceholderDisplayBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&, const IntSize&, bool originClean, bool opaque) final;
 #endif
     void setRecommitHandler(Function<void()>&&) final;
 
@@ -113,7 +120,7 @@ public:
     void setPlaceholderFrameWithoutBuffer(const IntSize&, PlaceholderFrameIdentifier, bool originClean, bool opaque);
 
     PlaceholderRenderingContextIdentifier identifier() const { return m_identifier; }
-    PlaceholderLayerContents& layerContents() const { return m_layerContents; }
+    PlaceholderLayerContents& layerContents() const LIFETIME_BOUND { return m_layerContents; }
 
     RefPtr<ImageBuffer> surfaceBufferToImageBuffer(SurfaceBuffer) final;
     RefPtr<NativeImage> surfaceBufferToNativeImage(SurfaceBuffer) final;

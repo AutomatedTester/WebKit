@@ -38,6 +38,7 @@
 
 #if ENABLE(WEBDRIVER_BIDI)
 #include "WebSocketServer.h"
+#include <span>
 #endif
 
 namespace WebDriver {
@@ -142,6 +143,7 @@ private:
 
 #if ENABLE(WEBDRIVER_BIDI)
     void bidiSessionStatus(unsigned id, RefPtr<JSON::Object>&&, Function<void (WebSocketMessageHandler::Message&&)>&&);
+    void bidiSessionEnd(unsigned id, RefPtr<JSON::Object>&&, Function<void (WebSocketMessageHandler::Message&&)>&&);
 #endif
 
     static Capabilities platformCapabilities();
@@ -158,6 +160,7 @@ private:
     void connectToBrowser(Vector<Capabilities>&&, Function<void (CommandResult&&)>&&);
     void createSession(Vector<Capabilities>&&, Ref<SessionHost>&&, Function<void (CommandResult&&)>&&);
     bool findSessionOrCompleteWithError(JSON::Object&, Function<void (CommandResult&&)>&);
+    RefPtr<Session> takeSession();
     void discardSessionIfDisconnected();
 
     void handleRequest(HTTPRequestHandler::Request&&, Function<void (HTTPRequestHandler::Response&&)>&& replyHandler) override;
@@ -174,13 +177,14 @@ private:
 
     void onBrowserTerminated(const String& sessionId);
 
-    typedef void (WebDriverService::*StaticBidiCommandHandler)(unsigned id, RefPtr<JSON::Object>&&, Function<void (WebSocketMessageHandler::Message&&)>&&);
-    struct StaticBidiCommand {
+    typedef void (WebDriverService::*BidiCommandHandler)(unsigned id, RefPtr<JSON::Object>&&, Function<void (WebSocketMessageHandler::Message&&)>&&);
+    struct BidiCommand {
         ASCIILiteral method;
-        StaticBidiCommandHandler handler;
+        BidiCommandHandler handler;
     };
-    static const StaticBidiCommand s_staticBidiCommands[];
-    static const StaticBidiCommand* findStaticBidiCommand(const String& method);
+    static const BidiCommand s_staticBidiCommands[];
+    static const BidiCommand s_sessionBoundBidiCommands[];
+    static const BidiCommand* findBidiCommand(std::span<const BidiCommand>, const String& method);
 #endif // ENABLE(WEBDRIVER_BIDI)
 
     HTTPServer m_server;

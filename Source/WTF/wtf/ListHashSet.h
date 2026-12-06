@@ -26,27 +26,47 @@
 #include <wtf/HashSet.h>
 
 #if CHECK_HASHTABLE_ITERATORS
-#include <wtf/WeakPtr.h>
+#include <wtf/Ref.h>
+#include <wtf/RefPtr.h>
+#include <wtf/ThreadSafeRefCounted.h>
 #endif
 
 namespace WTF {
-template<typename Value, typename HashFunctions> class ListHashSet;
-struct ListHashSetLink;
-template<typename ValueArg, typename HashArg> class ListHashSetConstIterator;
-}
 
-namespace WTF {
-template<typename T> struct IsDeprecatedWeakRefSmartPointerException;
-template<typename Value, typename HashFunctions> struct IsDeprecatedWeakRefSmartPointerException<WTF::ListHashSet<Value, HashFunctions>> : std::true_type { };
-template<> struct IsDeprecatedWeakRefSmartPointerException<WTF::ListHashSetLink> : std::true_type { };
-template<typename ValueArg, typename HashArg> struct IsDeprecatedWeakRefSmartPointerException<WTF::ListHashSetConstIterator<ValueArg, HashArg>> : std::true_type { };
-}
+#if CHECK_HASHTABLE_ITERATORS
+// Debug-only helpers used by ListHashSet iterators to detect that the set, or the
+// node they point to, has been destroyed. Unlike WeakPtr, the token never hands out
+// a pointer to its owner; it can only be queried for liveness.
+class ListHashSetLivenessToken final : public ThreadSafeRefCounted<ListHashSetLivenessToken> {
+public:
+    static Ref<ListHashSetLivenessToken> create() { return adoptRef(*new ListHashSetLivenessToken); }
 
-namespace WTF {
+    bool isAlive() const { return m_isAlive; }
+    void invalidate() { m_isAlive = false; }
+
+private:
+    ListHashSetLivenessToken() = default;
+
+    bool m_isAlive { true };
+};
+
+class ListHashSetLivenessTracker {
+public:
+    ListHashSetLivenessTracker() = default;
+    ListHashSetLivenessTracker(const ListHashSetLivenessTracker&) { }
+    ListHashSetLivenessTracker& operator=(const ListHashSetLivenessTracker&) { return *this; }
+    ~ListHashSetLivenessTracker() { m_livenessToken->invalidate(); }
+
+    ListHashSetLivenessToken& livenessToken() const LIFETIME_BOUND { return m_livenessToken.get(); }
+
+private:
+    const Ref<ListHashSetLivenessToken> m_livenessToken { ListHashSetLivenessToken::create() };
+};
+#endif
 
 struct ListHashSetLink
 #if CHECK_HASHTABLE_ITERATORS
-    : CanMakeWeakPtr<ListHashSetLink, WeakPtrFactoryInitialization::Eager>
+    : ListHashSetLivenessTracker
 #endif
 {
     ~ListHashSetLink();
@@ -58,16 +78,6 @@ struct ListHashSetLink
     ListHashSetLink* m_next { this };
 };
 
-// ListHashSet: Just like HashSet, this class provides a Set
-// interface - a collection of unique objects with O(1) insertion,
-// removal and test for containership. However, it also has an
-// order - iterating it will always give back values in the order
-// in which they are added.
-
-// Unlike iteration of most WTF Hash data structures, iteration is
-// guaranteed safe against mutation of the ListHashSet, except for
-// removal of the item currently pointed to by a given iterator.
-
 template<typename Value, typename HashFunctions> class ListHashSet;
 
 template<typename ValueArg, typename HashArg> class ListHashSetIterator;
@@ -78,9 +88,28 @@ template<typename ValueArg> struct ListHashSetNode;
 template<typename HashArg> struct ListHashSetNodeHashFunctions;
 template<typename HashArg> struct ListHashSetTranslator;
 
+/**
+ * @brief ListHashSet is a hash set that iterates in insertion order and supports reordering.
+ *
+ * Just like HashSet, it provides O(1) insertion, removal and lookup of unique values.
+ * Each value lives in its own heap-allocated node, linked into a doubly linked list
+ * that defines the iteration order. As a result:
+ * - Values have stable addresses for as long as they are in the set.
+ * - The order can be changed via appendOrMoveToLast(), prependOrMoveToFirst() and
+ *   insertBefore(), and values can be taken from either end via takeFirst() / takeLast().
+ * - Unlike most WTF hash data structures, iteration is safe against mutation of the
+ *   set, except for removal of the value currently pointed to by a given iterator.
+ *
+ * The cost is one allocation per value, extra memory for the links, and poor
+ * locality when iterating.
+ *
+ * @note If you only need deterministic insertion-order iteration, prefer
+ * OrderedHashSet, which is faster and more compact. Use ListHashSet when you need
+ * reordering, positional insertion, removal while iterating, or stable value addresses.
+ */
 template<typename ValueArg, typename HashArg> class ListHashSet final
 #if CHECK_HASHTABLE_ITERATORS
-    : public CanMakeWeakPtr<ListHashSet<ValueArg, HashArg>, WeakPtrFactoryInitialization::Eager>
+    : public ListHashSetLivenessTracker
 #endif
 {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(ListHashSet);
@@ -364,8 +393,8 @@ private:
         : m_position(position)
         , m_sentinel(sentinel)
 #if CHECK_HASHTABLE_ITERATORS
-        , m_weakSet(set, EnableWeakPtrThreadingAssertions::No)
-        , m_weakPosition(position, EnableWeakPtrThreadingAssertions::No)
+        , m_setLiveness(set ? &set->livenessToken() : nullptr)
+        , m_positionLiveness(&position->livenessToken())
 #endif
     {
         UNUSED_PARAM(set);
@@ -386,7 +415,7 @@ public:
     const ValueType* get() const
     {
 #if CHECK_HASHTABLE_ITERATORS
-        ASSERT(m_weakPosition);
+        ASSERT(isAlive(m_positionLiveness));
 #endif
         return std::addressof(node()->m_value);
     }
@@ -397,12 +426,12 @@ public:
     const_iterator& operator++()
     {
 #if CHECK_HASHTABLE_ITERATORS
-        ASSERT(m_weakSet);
-        ASSERT(m_weakPosition);
+        ASSERT(isAlive(m_setLiveness));
+        ASSERT(isAlive(m_positionLiveness));
 #endif
         m_position = m_position->m_next;
 #if CHECK_HASHTABLE_ITERATORS
-        m_weakPosition = m_position;
+        m_positionLiveness = &m_position->livenessToken();
 #endif
         skipEmptyBuckets();
         return *this;
@@ -418,12 +447,12 @@ public:
     const_iterator& operator--()
     {
 #if CHECK_HASHTABLE_ITERATORS
-        ASSERT(m_weakSet);
-        ASSERT(m_weakPosition);
+        ASSERT(isAlive(m_setLiveness));
+        ASSERT(isAlive(m_positionLiveness));
 #endif
         m_position = m_position->m_prev;
 #if CHECK_HASHTABLE_ITERATORS
-        m_weakPosition = m_position;
+        m_positionLiveness = &m_position->livenessToken();
 #endif
         skipEmptyBucketsBackwards();
         return *this;
@@ -448,7 +477,7 @@ private:
         while (m_position != m_sentinel && isHashTraitsWeakNullValue<ValueTraits>(node()->m_value)) {
             m_position = m_position->m_next;
 #if CHECK_HASHTABLE_ITERATORS
-            m_weakPosition = m_position;
+            m_positionLiveness = &m_position->livenessToken();
 #endif
         }
     }
@@ -458,7 +487,7 @@ private:
         while (m_position != m_sentinel && isHashTraitsWeakNullValue<ValueTraits>(node()->m_value)) {
             m_position = m_position->m_prev;
 #if CHECK_HASHTABLE_ITERATORS
-            m_weakPosition = m_position;
+            m_positionLiveness = &m_position->livenessToken();
 #endif
         }
     }
@@ -466,8 +495,8 @@ private:
     const Node* node() const
     {
 #if CHECK_HASHTABLE_ITERATORS
-        ASSERT(m_weakSet);
-        ASSERT(m_weakPosition);
+        ASSERT(isAlive(m_setLiveness));
+        ASSERT(isAlive(m_positionLiveness));
         ASSERT(m_position != m_sentinel);
 #endif
         return static_cast<const Node*>(m_position);
@@ -476,8 +505,8 @@ private:
     const Link* link() const
     {
 #if CHECK_HASHTABLE_ITERATORS
-        ASSERT(m_weakSet);
-        ASSERT(m_weakPosition);
+        ASSERT(isAlive(m_setLiveness));
+        ASSERT(isAlive(m_positionLiveness));
 #endif
         return m_position;
     }
@@ -485,8 +514,10 @@ private:
     const Link* m_position { nullptr };
     const Link* m_sentinel { nullptr };
 #if CHECK_HASHTABLE_ITERATORS
-    WeakPtr<const ListHashSetType> m_weakSet;
-    WeakPtr<Link> m_weakPosition;
+    static bool isAlive(const RefPtr<ListHashSetLivenessToken>& token) { return token && token->isAlive(); }
+
+    RefPtr<ListHashSetLivenessToken> m_setLiveness;
+    RefPtr<ListHashSetLivenessToken> m_positionLiveness;
 #endif
 };
 

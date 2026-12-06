@@ -188,6 +188,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         message = WI.UIString("HAR Import Error: %s").format(message);
 
         if (window.InspectorTest) {
+            // eslint-disable-next-line no-console
             console.error(message);
             return;
         }
@@ -220,6 +221,10 @@ WI.NetworkManager = class NetworkManager extends WI.Object
             if (target.hasCommand("Page.setBootstrapScript") && this._bootstrapScript && this._bootstrapScriptEnabledSetting.value)
                 target.PageAgent.setBootstrapScript(this._bootstrapScript.content);
         }
+
+        // COMPATIBILITY (macOS X.Y, iOS X.Y): Worker.setBootstrapScript did not exist yet.
+        if (target.hasCommand("Worker.setBootstrapScript") && this._bootstrapScript && this._bootstrapScriptEnabledSetting.value)
+            target.WorkerAgent.setBootstrapScript(this._bootstrapScript.content);
 
         if (target.hasDomain("ServiceWorker"))
             target.ServiceWorkerAgent.getInitializationInfo(this._processServiceWorkerConfiguration.bind(this));
@@ -465,10 +470,10 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         if (!source) {
             source = `
 /*
- * ${WI.UIString("The Inspector Bootstrap Script is guaranteed to be the first script evaluated in any page, as well as any sub-frames.")}
+ * ${WI.UIString("The Inspector Bootstrap Script is guaranteed to be the first script evaluated in any page, sub-frame, or dedicated worker.")}
  * ${WI.UIString("It is evaluated immediately after the global object is created, before any other content has loaded.")}
  * 
- * ${WI.UIString("Modifications made here will take effect on the next load of any page or sub-frame.")}
+ * ${WI.UIString("Modifications made here will take effect on the next load of any page or sub-frame, or the creation of any dedicated worker.")}
  * ${WI.UIString("The contents and enabled state will be preserved across Web Inspector sessions.")}
  * 
  * ${WI.UIString("Some examples of ways to use this script include (but are not limited to):")}
@@ -525,10 +530,10 @@ WI.NetworkManager = class NetworkManager extends WI.Object
 
     removeLocalResourceOverride(localResourceOverride)
     {
-        console.assert(localResourceOverride instanceof WI.LocalResourceOverride);
+        console.assert(localResourceOverride instanceof WI.LocalResourceOverride, localResourceOverride);
 
         if (!this._localResourceOverrides.remove(localResourceOverride)) {
-            console.assert(false, "Attempted to remove a local resource override that was not known.");
+            console.assert(false, localResourceOverride);
             return;
         }
 
@@ -598,7 +603,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
             return false;
         case WI.Resource.Type.WebSocket:
             // Non-HTTP traffic.
-            console.assert(false, "Scheme check above should have been sufficient.");
+            console.assert(false, resource);
             return false;
         }
 
@@ -748,6 +753,8 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         if (!frame)
             return;
 
+        frame.releaseDisplayName();
+
         if (frame.parentFrame)
             frame.parentFrame.removeChildFrame(frame);
 
@@ -797,7 +804,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
             requestSentWalltime: walltime,
             referrerPolicy: request.referrerPolicy,
             integrity: request.integrity,
-            initiatorStackTrace: this._initiatorStackTraceFromPayload(initiator),
+            initiatorStackTrace: this._initiatorStackTraceFromPayload(initiator, frameIdentifier),
             initiatorSourceCodeLocation: this._initiatorSourceCodeLocationFromPayload(initiator),
             initiatorNode: this._initiatorNodeFromPayload(initiator),
         });
@@ -826,7 +833,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         if (creationInfo.frameId) {
             frame = this.frameForIdentifier(creationInfo.frameId);
             if (!frame && creationInfo.frameId.startsWith("frame-"))
-                frame = this._createPlaceholderFrame(creationInfo.frameId);
+                frame = this._createPlaceholderFrame(creationInfo.frameId, creationInfo.loaderId);
         }
         if (!frame)
             frame = this._mainFrame;
@@ -927,7 +934,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
             requestIdentifier,
             requestMethod: WI.HTTPUtilities.RequestMethod.GET,
             requestSentTimestamp: elapsedTime,
-            initiatorStackTrace: this._initiatorStackTraceFromPayload(initiator),
+            initiatorStackTrace: this._initiatorStackTraceFromPayload(initiator, frameIdentifier),
             initiatorSourceCodeLocation: this._initiatorSourceCodeLocationFromPayload(initiator),
             initiatorNode: this._initiatorNodeFromPayload(initiator),
         });
@@ -1297,10 +1304,10 @@ WI.NetworkManager = class NetworkManager extends WI.Object
             frame.addExecutionContext(context);
     }
 
-    _createPlaceholderFrame(frameIdentifier, frameOptions = {})
+    _createPlaceholderFrame(frameIdentifier, loaderIdentifier, frameOptions = {})
     {
         let mainResource = new WI.Resource("about:blank");
-        let frame = new WI.Frame(frameIdentifier, frameOptions.name, frameOptions.securityOrigin, null, mainResource);
+        let frame = new WI.Frame(frameIdentifier, frameOptions.name, frameOptions.securityOrigin, loaderIdentifier, mainResource);
         this._frameIdentifierMap.set(frame.id, frame);
         this._associateTargetExecutionContextsWithFrame(frame);
         mainResource.markAsFinished();
@@ -1337,7 +1344,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         // A document request is the frame's own load, so it takes the new-frame path below instead.
         let isDocument = resourceOptions.type === InspectorBackend.Enum.Page.ResourceType.Document;
         if (!frame && !isDocument && frameIdentifier.startsWith("frame-"))
-            frame = this._createPlaceholderFrame(frameIdentifier, frameOptions);
+            frame = this._createPlaceholderFrame(frameIdentifier, resourceOptions.loaderIdentifier, frameOptions);
 
         if (frame) {
             if (isDocument && frame.provisionalMainResource && frame.provisionalMainResource.url === url && frame.provisionalLoaderIdentifier === resourceOptions.loaderIdentifier)
@@ -1413,7 +1420,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         target.addResource(resource);
     }
 
-    _initiatorStackTraceFromPayload(initiatorPayload)
+    _initiatorStackTraceFromPayload(initiatorPayload, frameIdentifier)
     {
         if (!initiatorPayload)
             return null;
@@ -1426,7 +1433,9 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         if (Array.isArray(stackTrace))
             stackTrace = {callFrames: stackTrace};
 
-        return WI.StackTrace.fromPayload(WI.assumingMainTarget(), stackTrace);
+        // FIXME: <https://webkit.org/b/333935> Some frames still resolve against the wrong target.
+        let target = this.frameForIdentifier(frameIdentifier)?.pageExecutionContext?.target || WI.assumingMainTarget();
+        return WI.StackTrace.fromPayload(target, stackTrace);
     }
 
     _initiatorSourceCodeLocationFromPayload(initiatorPayload)
@@ -1485,7 +1494,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         this._waitingForMainFrameResourceTreePayload = false;
 
         if (error) {
-            console.error(JSON.stringify(error));
+            WI.reportInternalError(error);
             return;
         }
 
@@ -1515,7 +1524,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         this._waitingForMainFrameResourceTreePayload = false;
 
         if (error) {
-            console.error(JSON.stringify(error));
+            WI.reportInternalError(error);
             return;
         }
 
@@ -1635,7 +1644,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
     _mergeAggregatedResourceTreePayload(error, mainFramePayload)
     {
         if (error) {
-            console.error(JSON.stringify(error));
+            WI.reportInternalError(error);
             return;
         }
 
@@ -1814,8 +1823,10 @@ WI.NetworkManager = class NetworkManager extends WI.Object
 
     _mainFrameDidChange(oldMainFrame)
     {
-        if (oldMainFrame)
+        if (oldMainFrame) {
+            oldMainFrame.releaseDisplayName();
             oldMainFrame.unmarkAsMainFrame();
+        }
         if (this._mainFrame)
             this._mainFrame.markAsMainFrame();
 
@@ -1894,6 +1905,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         this.dispatchEventToListeners(WI.NetworkManager.Event.SourceMapParseFailed, {sourceMapURL});
 
         if (window.InspectorTest) {
+            // eslint-disable-next-line no-console
             console.warn(message);
             return;
         }
@@ -1985,6 +1997,12 @@ WI.NetworkManager = class NetworkManager extends WI.Object
             // COMPATIBILITY (iOS 13.0): Page.setBootstrapScript did not exist yet.
             if (target.hasCommand("Page.setBootstrapScript"))
                 target.PageAgent.setBootstrapScript(source);
+        }
+
+        for (let target of WI.targets) {
+            // COMPATIBILITY (macOS X.Y, iOS X.Y): Worker.setBootstrapScript did not exist yet.
+            if (target.hasCommand("Worker.setBootstrapScript"))
+                target.WorkerAgent.setBootstrapScript(source);
         }
     }
 

@@ -27,7 +27,6 @@
 #include "LayoutIntegrationFormattingContextLayout.h"
 
 #include "BlockLayoutState.h"
-#include "FloatingObjects.h"
 #include "InlineLayoutState.h"
 #include "LayoutContainingBlockChainIterator.h"
 #include "LayoutIntegrationBoxGeometryUpdater.h"
@@ -81,7 +80,7 @@ static void layoutRendererAndUpdateBoxGeometry(const Layout::ElementBox& box, Re
 {
     layoutRendererWithOverridingBorderBoxSize(renderer, overridingBorderBoxLogicalWidth, overridingBorderBoxLogicalHeight);
 
-    auto updater = BoxGeometryUpdater { layoutState, rootLayoutBox(box) };
+    auto updater = BoxGeometryUpdater { layoutState, protect(rootLayoutBox(box)) };
     updater.updateBoxGeometryAfterIntegrationLayout(box, containingBlockInlineSize);
 }
 
@@ -95,7 +94,7 @@ void layoutWithFormattingContextForBox(const Layout::ElementBox& box, std::optio
 static void updateGridItemBoxGeometry(const Layout::ElementBox& box, LayoutUnit gridAreaInlineSize, Layout::LayoutState& layoutState)
 {
     ASSERT(box.isGridItem());
-    auto updater = BoxGeometryUpdater { layoutState, rootLayoutBox(box) };
+    auto updater = BoxGeometryUpdater { layoutState, protect(rootLayoutBox(box)) };
     updater.updateGridItemBoxGeometryAfterIntegrationLayout(box, gridAreaInlineSize);
 }
 
@@ -117,25 +116,6 @@ void layoutGridItemWithFormattingContext(const Layout::ElementBox& box, std::opt
     layoutRendererWithOverridingBorderBoxSize(renderer.get(), overridingBorderBoxLogicalWidth, overridingBorderBoxLogicalHeight);
     updateGridItemBoxGeometry(box, gridAreaInlineSize, layoutState);
     renderer->clearGridAreaContentSize();
-}
-
-static inline void populateRootRendererWithFloatsFromIFC(auto& rootBlockContainer, auto& placedFloats)
-{
-    auto blockFormattingContextRootWritingMode = placedFloats.blockFormattingContextRoot().style().writingMode();
-    for (auto& floatItem : placedFloats.list()) {
-        CheckedRef layoutBox = floatItem.layoutBox();
-        // A float with another containing block was placed by another block (it is inherited, or inside a block in the inline content).
-        if (&Layout::containingBlock(layoutBox) != &rootBlockContainer.layoutBox())
-            continue;
-        auto& floatingObject = rootBlockContainer.insertFloatingBox(protect(downcast<RenderBox>(*layoutBox->rendererForIntegration())));
-        if (floatingObject.isPlaced()) {
-            // We have already inserted this float when laying out a previous middle-block.
-            continue;
-        }
-
-        auto [marginBoxVisualRect, borderBoxVisualRect] = Layout::IntegrationUtils::toMarginAndBorderBoxVisualRect(floatItem.boxGeometry(), rootBlockContainer.borderBoxSize(), blockFormattingContextRootWritingMode);
-        rootBlockContainer.placeFloatingBox(floatingObject, marginBoxVisualRect, { borderBoxVisualRect.x() - marginBoxVisualRect.x(), borderBoxVisualRect.y() - marginBoxVisualRect.y() });
-    }
 }
 
 NODELETE static inline size_t remainingLinesForLineClamp(auto& inlineLayoutState)
@@ -194,16 +174,11 @@ NODELETE static inline void updateIFCLineClampAfterLayout(auto& inlineLayoutStat
 void layoutWithFormattingContextForBlockInInline(const Layout::ElementBox& block, LayoutPoint blockLineLogicalTopLeft, Layout::InlineLayoutState& inlineLayoutState, Layout::LayoutState& layoutState)
 {
     auto& parentBlockLayoutState = inlineLayoutState.parentBlockLayoutState();
-    auto& placedFloats = parentBlockLayoutState.placedFloats();
     CheckedRef blockRenderer = downcast<RenderBox>(*block.rendererForIntegration());
     CheckedRef rootBlockContainer = downcast<RenderBlockFlow>(*rootLayoutBox(block).rendererForIntegration());
     auto& renderTreeLayoutState = *rootBlockContainer->view().frameView().layoutContext().layoutState();
 
-    auto updateRenderTreeBeforeLayout = [&] {
-        populateRootRendererWithFloatsFromIFC(rootBlockContainer.get(), placedFloats);
-        updateRenderTreeLineClampBeforeLayout(inlineLayoutState, renderTreeLayoutState);
-    };
-    updateRenderTreeBeforeLayout();
+    updateRenderTreeLineClampBeforeLayout(inlineLayoutState, renderTreeLayoutState);
 
     auto positionAndMargin = RenderBlockFlow::BlockPositionAndMargin { };
     auto layoutBlockRenderer = [&] {
@@ -218,7 +193,7 @@ void layoutWithFormattingContextForBlockInInline(const Layout::ElementBox& block
     ASSERT(!blockRenderer->needsLayout());
 
     auto updateIFCAfterLayout = [&] {
-        auto updater = BoxGeometryUpdater { layoutState, rootLayoutBox(block) };
+        auto updater = BoxGeometryUpdater { layoutState, protect(rootLayoutBox(block)) };
         updater.updateBoxGeometryAfterIntegrationLayout(block, rootBlockContainer->contentBoxLogicalWidth());
 
         auto& blockGeometry = layoutState.ensureGeometryForBox(block);

@@ -103,7 +103,7 @@ void WebExtensionCommand::dispatchChangedEventSoonIfNeeded()
     }).get());
 }
 
-bool WebExtensionCommand::setActivationKey(String activationKey, SuppressEvents suppressEvents)
+bool WebExtensionCommand::setActivationKey(const String& activationKey, SuppressEvents suppressEvents)
 {
     if (activationKey.isEmpty()) {
         m_activationKey = nullString();
@@ -225,7 +225,9 @@ String WebExtensionCommand::userVisibleShortcut() const
 #if HAVE(NSKEYBOARDSHORTCUT_MODIFIER_FLAGS)
     NSKeyboardShortcut *shortcut = [NSKeyboardShortcut shortcutWithKeyEquivalent:key.createNSString().get() modifierFlags:flags.toRaw()];
 #else
+ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     NSKeyboardShortcut *shortcut = [NSKeyboardShortcut shortcutWithKeyEquivalent:key.createNSString().get() modifierMask:flags.toRaw()];
+ALLOW_DEPRECATED_DECLARATIONS_END
 #endif
     return shortcut.localizedDisplayName ?: @"";
 #else

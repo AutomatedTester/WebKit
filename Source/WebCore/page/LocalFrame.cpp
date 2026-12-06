@@ -135,6 +135,7 @@
 #include <JavaScriptCore/APICast.h>
 #include <JavaScriptCore/JSGlobalObject.h>
 #include <JavaScriptCore/RegularExpression.h>
+#include <wtf/Borrow.h>
 #include <wtf/HexNumber.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/SystemTracing.h>
@@ -475,8 +476,9 @@ static JSC::Yarr::RegularExpression createRegExpForLabels(const Vector<String>& 
     static NeverDestroyed<JSC::Yarr::RegularExpression> wordRegExp("\\w"_s);
     StringBuilder pattern;
     pattern.append('(');
+    Borrow borrowedLabels = labels;
     for (unsigned i = 0, numLabels = labels.size(); i < numLabels; i++) {
-        auto& label = labels[i];
+        auto& label = borrowedLabels[i];
 
         bool startsWithWordCharacter = false;
         bool endsWithWordCharacter = false;
@@ -1234,6 +1236,9 @@ void LocalFrame::deviceOrPageScaleFactorChanged()
         if (auto* localFrame = dynamicDowncast<LocalFrame>(child))
             localFrame->deviceOrPageScaleFactorChanged();
     }
+
+    if (RefPtr document = this->document())
+        document->updateDeviceScaleFactor();
 
     if (CheckedPtr root = contentRenderer())
         protect(root->compositor())->deviceOrPageScaleFactorChanged();

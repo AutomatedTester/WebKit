@@ -128,10 +128,10 @@ void ComputedStyleBase::setCustomPropertyValue(Ref<const CustomProperty>&& value
     auto& name = value->name();
     if (isInherited) {
         if (RefPtr existingValue = m_inheritedRareData->customProperties->get(name); !existingValue || *existingValue != value.get())
-            m_inheritedRareData.access().customProperties.access().set(name, WTF::move(value));
+            protect(m_inheritedRareData.access().customProperties.access())->set(name, WTF::move(value));
     } else {
         if (RefPtr existingValue = m_nonInheritedData->rareData->customProperties->get(name); !existingValue || *existingValue != value.get())
-            m_nonInheritedData.access().rareData.access().customProperties.access().set(name, WTF::move(value));
+            protect(m_nonInheritedData.access().rareData.access().customProperties.access())->set(name, WTF::move(value));
     }
 }
 
@@ -194,8 +194,7 @@ void ComputedStyleBase::setFontCascade(FontCascade&& fontCascade)
     if (fontCascade == this->fontCascade())
         return;
 
-    CheckedRef cascade = m_inheritedData.access().fontData.access().fontCascade;
-    cascade.get() = fontCascade;
+    m_inheritedData.access().fontData.access().fontCascade = fontCascade;
 }
 
 // MARK: - FontCascadeDescription support.
@@ -215,8 +214,8 @@ void ComputedStyleBase::setFontDescription(FontCascadeDescription&& description)
     if (fontDescription() == description)
         return;
 
-    CheckedRef existingFontCascade = this->fontCascade();
-    RefPtr fontSelector = existingFontCascade->fontSelector();
+    auto& existingFontCascade = this->fontCascade();
+    RefPtr fontSelector = existingFontCascade.fontSelector();
 
     auto newCascade = FontCascade { WTF::move(description), existingFontCascade };
     newCascade.update(WTF::move(fontSelector));
@@ -228,18 +227,22 @@ bool ComputedStyleBase::setFontDescriptionWithoutUpdate(FontCascadeDescription&&
     if (fontDescription() == description)
         return false;
 
-    CheckedRef cascade = m_inheritedData.access().fontData.access().fontCascade;
-    cascade.get() = FontCascade { WTF::move(description), cascade };
+    auto& cascade = m_inheritedData.access().fontData.access().fontCascade;
+    cascade = FontCascade { WTF::move(description), cascade };
     return true;
 }
 
 const Font& ComputedStyleBase::primaryFont() const
 {
+    if (m_inheritedData->fontData->fontCascade.cachedPrimaryFont()) [[likely]]
+        return *m_inheritedData->fontData->fontCascade.cachedPrimaryFont();
     return m_inheritedData->fontData->fontCascade.primaryFont();
 }
 
 const FontMetrics& ComputedStyleBase::metricsOfPrimaryFont() const
 {
+    if (m_inheritedData->fontData->fontCascade.cachedPrimaryFont()) [[likely]]
+        return m_inheritedData->fontData->fontCascade.cachedPrimaryFont()->fontMetrics();
     return m_inheritedData->fontData->fontCascade.metricsOfPrimaryFont();
 }
 

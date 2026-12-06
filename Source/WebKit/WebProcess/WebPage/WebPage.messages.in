@@ -182,6 +182,7 @@ messages -> WebPage WantsAsyncDispatchMessage {
     SetControlledByAutomation(bool controlled)
     SetNetworkInterception(Inspector::NetworkInterception configuration) -> ()
     ResolveNetworkInterception(WebCore::ResourceLoaderIdentifier identifier, Inspector::NetworkInterceptOwner owner, Inspector::NetworkInterceptionPhase phase, Inspector::NetworkInterceptionResolution resolution)
+    SetResourceCachingDisabledByAutomation(bool disabled)
 
     ConnectInspector(Inspector::FrontendChannel::ConnectionType connectionType)
     DisconnectInspector()
@@ -686,8 +687,8 @@ messages -> WebPage WantsAsyncDispatchMessage {
 
     GetSamplingProfilerOutput() -> (String string)
     
-    TakeSnapshot(WebCore::IntRect snapshotRect, WebCore::IntSize bitmapSize, OptionSet<WebKit::SnapshotOption> options) -> (std::optional<WebKit::ImageBufferBackendHandle> image, struct WebCore::Headroom headroom)
-    TakeRemoteSnapshot(WebCore::IntRect snapshotRect, WebCore::IntSize bitmapSize, OptionSet<WebKit::SnapshotOption> options, WebKit::RemoteSnapshotIdentifier snapshotIdentifier) -> (bool success)
+    TakeSnapshot(std::optional<WebCore::FrameIdentifier> rootFrameID, WebCore::IntRect snapshotRect, WebCore::IntSize bitmapSize, OptionSet<WebKit::SnapshotOption> options) -> (std::optional<WebKit::ImageBufferBackendHandle> image, struct WebCore::Headroom headroom)
+    TakeRemoteSnapshot(std::optional<WebCore::FrameIdentifier> rootFrameID, WebCore::IntRect snapshotRect, WebCore::IntSize bitmapSize, OptionSet<WebKit::SnapshotOption> options, WebKit::RemoteSnapshotIdentifier snapshotIdentifier) -> (bool success)
 
 #if PLATFORM(MAC)
     PerformImmediateActionHitTestAtLocation(WebCore::FrameIdentifier frameID, WebCore::FloatPoint location) -> (Variant<WebKit::WebHitTestResultData, WebCore::RemoteUserInputEventData> result, bool contentPreventsDefault, WebKit::UserData userData) ReplyCanDispatchOutOfOrder
@@ -991,8 +992,8 @@ messages -> WebPage WantsAsyncDispatchMessage {
 
     TakeSnapshotForTargetedElement(WebCore::NodeIdentifier nodeID, WebCore::ScriptExecutionContextIdentifier documentID) -> (std::optional<WebCore::ShareableBitmapHandle> image)
     [EnabledBy=RemoteSnapshottingEnabled] TakeRemoteSnapshotForTargetedElement(WebCore::NodeIdentifier nodeID, WebCore::ScriptExecutionContextIdentifier documentID, WebKit::RemoteSnapshotIdentifier snapshotIdentifier) -> (bool success)
-    SnapshotCSSPageBoxesForTesting(WebCore::IntSize defaultPageBoxSize, int defaultPageMargin) -> (std::optional<WebCore::ShareableBitmapHandle> image)
-    [EnabledBy=RemoteSnapshottingEnabled] RemoteSnapshotCSSPageBoxesForTesting(WebCore::IntSize defaultPageBoxSize, int defaultPageMargin, WebKit::RemoteSnapshotIdentifier snapshotIdentifier) -> (bool success)
+    SnapshotCSSPageBoxesForTesting(WebCore::IntSize defaultPageBoxSize, int defaultPageMargin, Vector<std::pair<unsigned, unsigned>> pageRanges) -> (std::optional<WebCore::ShareableBitmapHandle> image)
+    [EnabledBy=RemoteSnapshottingEnabled] RemoteSnapshotCSSPageBoxesForTesting(WebCore::IntSize defaultPageBoxSize, int defaultPageMargin, Vector<std::pair<unsigned, unsigned>> pageRanges, WebKit::RemoteSnapshotIdentifier snapshotIdentifier) -> (bool success)
     ResetVisibilityAdjustmentsForTargetedElements(Vector<std::pair<WebCore::NodeIdentifier, WebCore::ScriptExecutionContextIdentifier>> identifiers) -> (bool success)
     AdjustVisibilityForTargetedElements(Vector<WebCore::TargetedElementAdjustment> adjustments) -> (bool success)
     NumberOfVisibilityAdjustmentRects() -> (uint64_t count)

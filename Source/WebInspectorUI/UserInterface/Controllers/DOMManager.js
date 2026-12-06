@@ -113,7 +113,7 @@ WI.DOMManager = class DOMManager extends WI.Object
                 return;
 
             if (error) {
-                console.warn("FrameDOMAgent.getDocument failed:", error);
+                console.assert(target.isDestroyed, error);
                 return;
             }
 
@@ -581,7 +581,7 @@ WI.DOMManager = class DOMManager extends WI.Object
         try {
             return (await this._pageTreeNodeForFrameTargetNode(node)) || node;
         } catch (error) {
-            console.error(error);
+            WI.reportInternalError(error);
             return node;
         }
     }
@@ -900,7 +900,7 @@ WI.DOMManager = class DOMManager extends WI.Object
 
         return function(error, result) {
             if (error)
-                console.error("Error during DOMAgent operation: " + error);
+                WI.reportInternalError(error);
             callback(error ? null : result);
         };
     }
@@ -1426,7 +1426,7 @@ WI.DOMManager = class DOMManager extends WI.Object
         function callback(nodeId, error, attributes)
         {
             if (error) {
-                console.error("Error during DOMAgent operation: " + error);
+                WI.reportInternalError(error);
                 return;
             }
             var node = this._idToDOMNode[nodeId];
@@ -1691,28 +1691,24 @@ WI.DOMManager = class DOMManager extends WI.Object
         });
     }
 
-    inspectNodeObject(remoteObject)
+    async inspectNodeObject(remoteObject)
     {
         this._restoreSelectedNodeIsAllowed = false;
 
-        function nodeAvailable(nodeId)
-        {
-            remoteObject.release();
+        let nodeId = await new Promise((resolve) => {
+            remoteObject.pushNodeToFrontend(resolve);
+        });
+        console.assert(nodeId);
+        if (!nodeId)
+            return;
 
-            console.assert(nodeId);
-            if (!nodeId)
-                return;
+        this.inspectElement(nodeId);
 
-            this.inspectElement(nodeId);
-
-            // Re-resolve the node in the console's object group when adding to the console.
-            let domNode = this.nodeForId(nodeId);
-            WI.RemoteObject.resolveNode(domNode, WI.RuntimeManager.ConsoleObjectGroup).then((remoteObject) => {
-                WI.consoleLogViewController.appendImmediateExecutionWithResult(WI.UIString("Selected Element"), remoteObject, {addSpecialUserLogClass: true});
-            });
-        }
-
-        remoteObject.pushNodeToFrontend(nodeAvailable.bind(this));
+        // Re-resolve the node in the console's object group when adding to the console.
+        let domNode = this.nodeForId(nodeId);
+        WI.RemoteObject.resolveNode(domNode, WI.RuntimeManager.ConsoleObjectGroup).then((remoteObject) => {
+            WI.consoleLogViewController.appendImmediateExecutionWithResult(WI.UIString("Selected Element"), remoteObject, {addSpecialUserLogClass: true});
+        });
     }
 
     highlightDOMNodeList(nodes, mode)
@@ -1946,9 +1942,6 @@ WI.DOMManager = class DOMManager extends WI.Object
 
         let eventListener = breakpoint.eventListener;
         console.assert(eventListener);
-
-            if (!WI.debuggerManager.breakpointsDisabledTemporarily)
-                WI.debuggerManager.breakpointsEnabled = true;
 
         target.DOMAgent.setBreakpointForEventListener.invoke({
             eventListenerId: eventListener.eventListenerId,

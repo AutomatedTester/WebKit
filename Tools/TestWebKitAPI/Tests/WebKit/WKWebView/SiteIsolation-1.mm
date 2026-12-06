@@ -102,10 +102,9 @@
 #import <WebCore/LegacyNSPasteboardTypes.h>
 #import <WebCore/WebAVPlayerLayer.h>
 #import <WebKit/_WKHitTestResult.h>
-#import <pal/spi/mac/NSApplicationSPI.h>
-#import <pal/cocoa/TranslationUIServicesSoftLink.h>
 #import <pal/spi/mac/NSImmediateActionGestureRecognizerSPI.h>
 #import <pal/spi/mac/NSSpellCheckerSPI.h>
+#import <pal/cocoa/TranslationUIServicesSoftLink.h>
 
 // Stands in for the font panel's attribute converter, and always adds a single underline.
 @interface SiteIsolationUnderlineAttributeConverter : NSObject
@@ -131,11 +130,6 @@
     if (_mouseDidMoveOverElement)
         _mouseDidMoveOverElement(hitTestResult, flags);
 }
-@end
-
-@interface WKWebView ()
-- (BOOL)isAutomaticQuoteSubstitutionEnabled;
-- (void)setAutomaticQuoteSubstitutionEnabled:(BOOL)flag;
 @end
 #endif // PLATFORM(MAC)
 
@@ -1328,6 +1322,45 @@ TEST(SiteIsolation, ToggleSmartInsertDeleteInCrossOriginIframe)
     EXPECT_WK_STREQ(selectionAfterDoubleClick(childFrameWord, childFrame.get()), mainFrameSelectionAfterToggle);
 
     [webView performSelector:@selector(toggleSmartInsertDelete:) withObject:nil];
+}
+
+TEST(SiteIsolation, KeyboardActivatedClickScreenPositionInCrossOriginIframe)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { "<body>"
+            "<iframe id='iframe' style='position: absolute; left: 400px; top: 100px; width: 300px; height: 200px; border: none;' src='https://webkit.org/iframe'></iframe>"
+            "<iframe style='position: absolute; left: 50px; top: 100px; width: 300px; height: 200px; border: none;' src='https://example.com/iframe'></iframe>"
+            "</body>"_s } },
+        { "/iframe"_s, { "<body style='margin: 0'><button style='position: absolute; left: 10px; top: 10px; width: 50px; height: 20px'>button</button>"
+            "<script>var clickScreenOffset; document.querySelector('button').addEventListener('click', event => clickScreenOffset = [event.screenX - event.clientX, event.screenY - event.clientY]);</script></body>"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    auto activateButtonWithSpaceBar = [](TestWKWebView *webView, WKFrameInfo *frame) {
+        [webView objectByEvaluatingJavaScriptWithUserGesture:@"document.querySelector('button').focus()" inFrame:frame];
+        [webView typeCharacter:' '];
+        RetainPtr<NSArray<NSNumber *>> offset;
+        EXPECT_TRUE(Util::waitFor([&] {
+            id result = [webView objectByEvaluatingJavaScript:@"clickScreenOffset ?? null" inFrame:frame];
+            offset = [result isKindOfClass:NSArray.class] ? result : nil;
+            return !!offset;
+        }));
+        return offset;
+    };
+
+    auto [webView, navigationDelegate, crossOriginFrame] = webViewWithFocusedCrossOriginIframe(server);
+    RetainPtr crossOriginOffset = activateButtonWithSpaceBar(webView.get(), crossOriginFrame.get());
+    ASSERT_NOT_NULL(crossOriginOffset.get());
+
+    RetainPtr<WKFrameInfo> sameOriginFrame = [webView mainFrame].childFrames[1].info;
+    [webView objectByEvaluatingJavaScript:@"document.querySelector('button').focus()" inFrame:sameOriginFrame.get()];
+    EXPECT_TRUE(Util::waitFor([&] {
+        return ![[webView firstChildFrame] _isFocused];
+    }));
+    RetainPtr sameOriginOffset = activateButtonWithSpaceBar(webView.get(), sameOriginFrame.get());
+    ASSERT_NOT_NULL(sameOriginOffset.get());
+
+    EXPECT_EQ([crossOriginOffset objectAtIndex:0].intValue - [sameOriginOffset objectAtIndex:0].intValue, 350);
+    EXPECT_EQ([crossOriginOffset objectAtIndex:1].intValue, [sameOriginOffset objectAtIndex:1].intValue);
 }
 
 TEST(SiteIsolation, AlwaysShowsVerticalScrollerInCrossOriginIframe)
@@ -2670,6 +2703,29 @@ TEST(SiteIsolation, DocumentEditingContextForTextInputOutsideFocusedCrossOriginI
 
 #endif // PLATFORM(IOS_FAMILY)
 
+TEST(SiteIsolation, CORSDisablingPatternsApplyInCrossOriginIframe)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { mainFrameTextWithCrossOriginIframe } },
+        { "/iframe"_s, { "<body>subframe text</body>"_s } },
+        { "/resource"_s, { "hello"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server, CGRectMake(0, 0, 800, 600));
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    RetainPtr childFrame = [webView firstChildFrame];
+    [webView _setCORSDisablingPatterns:@[ @"*://apple.com/*" ]];
+
+    [webView objectByEvaluatingJavaScript:@"window.fetchResult = 'pending';"
+        "fetch('https://apple.com/resource').then(response => response.text()).then(() => { window.fetchResult = 'ok'; }, () => { window.fetchResult = 'fail'; }); true" inFrame:childFrame.get()];
+
+    EXPECT_TRUE(Util::waitFor([&] {
+        return [[webView objectByEvaluatingJavaScript:@"window.fetchResult" inFrame:childFrame.get()] isEqualToString:@"ok"];
+    }));
+}
+
 // Point-based selection. The UI process hands these messages a point in web-view coordinates. The iOS
 // selection gestures hit-test it and re-dispatch into the cross-origin iframe under it, so they work whether
 // or not that iframe is focused; `CharacterIndexForPointAsync` resolves it in the focused frame's process.
@@ -3809,6 +3865,55 @@ TEST(SiteIsolation, ProofreadingDetailsPopoverInFrameNestedInScrolledCrossOrigin
     checkProofreadingDetailsPopoverInFrameNestedInCrossOriginIframe(100, 30);
 }
 
+TEST(SiteIsolation, WritingToolsAvailabilitySentToProcessCreatedAfterAvailabilityChange)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { "<body><iframe src='https://webkit.org/textarea'></iframe></body>"_s } },
+        { "/textarea"_s, { "<body><textarea>Hello</textarea></body>"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    RetainPtr configuration = configurationWithInternals(server);
+    setFeatureEnabled(configuration.get(), @"SiteIsolationSharedProcessEnabled", false);
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration, CGRectMake(0, 0, 800, 600));
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+    [webView waitForNextPresentationUpdate];
+#if PLATFORM(IOS_FAMILY)
+    [webView focusInWindow];
+#endif
+
+    auto writingToolsAvailable = [&](WKFrameInfo *frame) {
+        return [[webView objectByEvaluatingJavaScript:@"internals.writingToolsAvailable()" inFrame:frame] boolValue];
+    };
+
+    RetainPtr focusedFrame = [webView firstChildFrame];
+    [webView objectByEvaluatingJavaScriptWithUserGesture:@"document.querySelector('textarea').focus()" inFrame:focusedFrame.get()];
+    ASSERT_TRUE(Util::waitFor([&] {
+        focusedFrame = [webView firstChildFrame];
+        return [focusedFrame _isFocused];
+    }));
+    ASSERT_TRUE(Util::waitFor([&] {
+        return writingToolsAvailable(focusedFrame.get());
+    }));
+
+    [webView objectByEvaluatingJavaScript:@"(() => {"
+        "const iframe = document.createElement('iframe');"
+        "iframe.src = 'https://apple.com/textarea';"
+        "document.body.appendChild(iframe);"
+        "})()"];
+
+    RetainPtr<WKFrameInfo> lateFrame;
+    ASSERT_TRUE(Util::waitFor([&] {
+        if ([webView mainFrame].childFrames.count < 2)
+            return false;
+        lateFrame = [webView secondChildFrame];
+        return [[lateFrame securityOrigin].host isEqualToString:@"apple.com"]
+            && [[webView stringByEvaluatingJavaScript:@"document.readyState" inFrame:lateFrame.get()] isEqualToString:@"complete"];
+    }));
+
+    EXPECT_TRUE(writingToolsAvailable(lateFrame.get()));
+}
+
 #endif // ENABLE(WRITING_TOOLS)
 
 TEST(SiteIsolation, HitTestResultAPI)
@@ -4557,164 +4662,6 @@ TEST(SiteIsolation, TranslatePopoverInCrossOriginIframe)
     EXPECT_TRUE(NSPointInRect(pointInWebView, popoverRect));
     EXPECT_TRUE(NSContainsRect(iframeFrame, popoverRect));
     EXPECT_EQ(popoverEdge, NSRectEdgeMaxX);
-}
-
-#if ENABLE(IPC_TESTING_API)
-
-TEST(SiteIsolation, ContextMenuRequestForFrameInAnotherProcessIsIgnored)
-{
-    HTTPServer server({
-        { "/mainframe"_s, { "<body style='margin: 0; font-size: 40px'><div>main frame text</div><iframe src='https://webkit.org/iframe'></iframe></body>"_s } },
-        { "/iframe"_s, { "<body>iframe</body>"_s } },
-    }, HTTPServer::Protocol::HttpsProxy);
-
-    RetainPtr configuration { server.httpsProxyConfiguration() };
-    setFeatureEnabled(configuration.get(), @"IPCTestingAPIEnabled", true);
-    setFeatureEnabled(configuration.get(), @"IgnoreInvalidMessageWhenIPCTestingAPIEnabled", true);
-    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration, CGRectMake(0, 0, 800, 600));
-
-    unsigned menuCount { 0 };
-    RetainPtr uiDelegate { adoptNS([TestUIDelegate new]) };
-    [uiDelegate setGetContextMenuFromProposedMenu:makeBlockPtr([&menuCount](NSMenu *, _WKContextMenuElementInfo *, id<NSSecureCoding>, void (^completion)(NSMenu *)) {
-        ++menuCount;
-        completion(nil);
-    }).get()];
-    [webView setUIDelegate:uiDelegate.get()];
-
-    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
-    [navigationDelegate waitForDidFinishNavigation];
-    RetainPtr frame { [webView firstChildFrame] };
-    EXPECT_NE(frame.get()._processIdentifier, [webView _webProcessIdentifier]);
-
-    [webView objectByEvaluatingJavaScript:@"window.capturedMessage = null;"
-        "IPC.addOutgoingMessageListener('UI', message => {"
-        "    if (!window.capturedMessage && message.name === IPC.messages.WebPageProxy_ShowContextMenuFromFrame.name)"
-        "        window.capturedMessage = new Uint8Array(message.buffer).slice(16);"
-        "}); true"];
-    [webView rightClickAtPoint:NSMakePoint(20, 600 - 20)];
-    EXPECT_TRUE(Util::waitFor([&] {
-        return menuCount == 1 && [[webView objectByEvaluatingJavaScript:@"!!window.capturedMessage"] boolValue];
-    }));
-
-    RetainPtr<NSArray> bytes { [webView objectByEvaluatingJavaScript:@"Array.from(window.capturedMessage)"] };
-    RetainPtr bytesJSON { adoptNS([[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:bytes.get() options:0 error:nil] encoding:NSUTF8StringEncoding]) };
-    auto replay = [&](WKFrameInfo *sender) -> RetainPtr<NSString> {
-        return [webView stringByEvaluatingJavaScript:[NSString stringWithFormat:@"(() => {"
-            "IPC.sendMessage('UI', IPC.pageID, IPC.messages.WebPageProxy_ShowContextMenuFromFrame.name, new Uint8Array(%@));"
-            "const reply = IPC.sendSyncMessage('UI', 0, IPC.messages.WebProcessProxy_TakeInvalidMessageStringForTesting.name, 1000, []);"
-            "return reply && reply.arguments && reply.arguments[0] ? reply.arguments[0].value : '';"
-            "})()", bytesJSON.get()] inFrame:sender];
-    };
-
-    EXPECT_WK_STREQ(@"", replay(frame.get()).get());
-    EXPECT_EQ(menuCount, 1u);
-
-    EXPECT_WK_STREQ(@"", replay(nil).get());
-    EXPECT_TRUE(Util::waitFor([&] {
-        return menuCount >= 2;
-    }));
-    [webView waitForNextPresentationUpdate];
-    EXPECT_EQ(menuCount, 2u);
-}
-
-#endif // ENABLE(IPC_TESTING_API)
-
-static void selectActiveContextMenuItem(TestWKWebView *webView, NSString *title)
-{
-    Function<NSMenuItem *(NSMenu *)> find { [&](NSMenu *menu) -> NSMenuItem * {
-        for (NSMenuItem *item in menu.itemArray) {
-            if ([item.title isEqualToString:title])
-                return item;
-            if (NSMenuItem *found = item.hasSubmenu ? find(item.submenu) : nil)
-                return found;
-        }
-        return nil;
-    } };
-    NSMenuItem *item { find([webView _activeMenu]) };
-    ASSERT_NOT_NULL(item);
-    [item.menu performActionForItemAtIndex:[item.menu indexOfItem:item]];
-}
-
-TEST(SiteIsolation, ContextMenuItemIsDroppedAfterFrameMovesToAnotherProcess)
-{
-    HTTPServer server({
-        { "/example"_s, { "<body style='margin: 0'><iframe id='frame' src='https://webkit.org/iframe' style='display: block; width: 300px; height: 150px; border: none'></iframe><input id='input'></body>"_s } },
-        { "/iframe"_s, { "<body style='margin: 0; font-size: 60px' onmousedown='event.preventDefault()'>subframe</body>"_s } },
-        { "/navigated"_s, { "<body style='margin: 0; font-size: 60px' onmousedown='event.preventDefault()'>navigated</body><script>onload = () => alert('navigated')</script>"_s } },
-    }, HTTPServer::Protocol::HttpsProxy);
-
-    __block bool didSpeak { false };
-    __block RetainPtr<NSString> spokenString;
-    InstanceMethodSwizzler speakStringSwizzler { NSApplication.class, @selector(speakString:), imp_implementationWithBlock(^(id, NSString *string) {
-        spokenString = string;
-        didSpeak = true;
-    }) };
-    __block bool didShowMenu { false };
-    InstanceMethodSwizzler popUpSwizzler { NSMenu.class, NSSelectorFromString(@"_popUpContextMenu:withEvent:forView:"), imp_implementationWithBlock(^(id, NSMenu *, NSEvent *, NSView *) {
-        didShowMenu = true;
-    }) };
-
-    auto [webView, delegate] = siteIsolatedViewAndDelegate(server, CGRectMake(0, 0, 400, 400));
-    [webView loadURL:[NSURL URLWithString:@"https://example.com/example"]];
-    [delegate waitForDidFinishNavigation];
-    [webView stringByEvaluatingJavaScript:@"document.getElementById('input').focus()"];
-    pid_t initialProcess { [webView firstChildFrame]._processIdentifier };
-
-    [webView rightClickAtPoint:NSMakePoint(50, 350)];
-    Util::run(&didShowMenu);
-
-    [webView evaluateJavaScript:@"document.getElementById('frame').src = 'https://example.com/navigated'" completionHandler:nil];
-    EXPECT_WK_STREQ("navigated", [webView _test_waitForAlert]);
-    EXPECT_NE([webView firstChildFrame]._processIdentifier, initialProcess);
-
-    selectActiveContextMenuItem(webView.get(), @"Start Speaking");
-    if (HasFatalFailure())
-        return;
-    [webView objectByEvaluatingJavaScript:@"true" inFrame:[webView firstChildFrame]];
-    [webView waitForNextPresentationUpdate];
-    EXPECT_FALSE(didSpeak) << [spokenString UTF8String];
-
-    didShowMenu = false;
-    [webView rightClickAtPoint:NSMakePoint(50, 350)];
-    Util::run(&didShowMenu);
-    selectActiveContextMenuItem(webView.get(), @"Start Speaking");
-    if (HasFatalFailure())
-        return;
-    EXPECT_TRUE(Util::runFor(&didSpeak, 5_s));
-    EXPECT_WK_STREQ("navigated", spokenString.get());
-}
-
-TEST(SiteIsolation, ContextMenuSettingAppliesAfterFrameMovesToAnotherProcess)
-{
-    HTTPServer server({
-        { "/example"_s, { "<body style='margin: 0'><iframe id='frame' src='https://webkit.org/iframe' style='display: block; width: 300px; height: 150px; border: none'></iframe></body>"_s } },
-        { "/iframe"_s, { "<body contenteditable style='margin: 0; font-size: 60px'>subframe</body>"_s } },
-        { "/navigated"_s, { "<body contenteditable style='margin: 0; font-size: 60px'>navigated</body><script>onload = () => alert('navigated')</script>"_s } },
-    }, HTTPServer::Protocol::HttpsProxy);
-
-    __block bool didShowMenu { false };
-    InstanceMethodSwizzler popUpSwizzler { NSMenu.class, NSSelectorFromString(@"_popUpContextMenu:withEvent:forView:"), imp_implementationWithBlock(^(id, NSMenu *, NSEvent *, NSView *) {
-        didShowMenu = true;
-    }) };
-
-    auto [webView, delegate] = siteIsolatedViewAndDelegate(server, CGRectMake(0, 0, 400, 400));
-    [webView loadURL:[NSURL URLWithString:@"https://example.com/example"]];
-    [delegate waitForDidFinishNavigation];
-    pid_t initialProcess { [webView firstChildFrame]._processIdentifier };
-    BOOL wasEnabled { [webView isAutomaticQuoteSubstitutionEnabled] };
-
-    [webView rightClickAtPoint:NSMakePoint(50, 350)];
-    Util::run(&didShowMenu);
-
-    [webView evaluateJavaScript:@"document.getElementById('frame').src = 'https://example.com/navigated'" completionHandler:nil];
-    EXPECT_WK_STREQ("navigated", [webView _test_waitForAlert]);
-    EXPECT_NE([webView firstChildFrame]._processIdentifier, initialProcess);
-
-    selectActiveContextMenuItem(webView.get(), @"Smart Quotes");
-    if (HasFatalFailure())
-        return;
-    EXPECT_NE([webView isAutomaticQuoteSubstitutionEnabled], wasEnabled);
-    [webView setAutomaticQuoteSubstitutionEnabled:wasEnabled];
 }
 
 #endif // PLATFORM(MAC)
@@ -5485,5 +5432,53 @@ TEST(SiteIsolation, PageScaleReachesCrossOriginIframesAfterZooming)
 }
 
 #endif // PLATFORM(IOS_FAMILY)
+
+#if ENABLE(GPU_PROCESS_MODEL)
+
+TEST(SiteIsolation, ModelElementLoadsInCrossOriginIframe)
+{
+    RetainPtr cube = [NSData dataWithContentsOfURL:[NSBundle.test_resourcesBundle URLForResource:@"cube" withExtension:@"usdz"]];
+    ASSERT_TRUE(cube);
+    HTTPResponse modelResponse { cube.get() };
+    modelResponse.setHeaderField("Content-Type"_s, "model/vnd.usdz+zip"_s);
+
+    HTTPServer server({
+        { "/mainframe"_s, { { { "Content-Type"_s, "text/html"_s } }, "<iframe width=400 height=400 src='https://webkit.org/iframe'></iframe>"_s } },
+        { "/iframe"_s, { { { "Content-Type"_s, "text/html"_s } }, "<script>window.internals?.disableModelLoadDelaysForTesting();</script>"
+            "<model style='width: 300px; height: 300px'><source src='/cube.usdz'></model>"
+            "<script>"
+            "document.querySelector('model').ready.then(() => { window.modelState = 'ready'; }, (error) => { window.modelState = 'failed: ' + error; });"
+            "</script>"_s } },
+        { "/cube.usdz"_s, modelResponse },
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    RetainPtr configuration = configurationWithInternals(server);
+    setFeatureEnabled(configuration.get(), @"ModelElementEnabled", true);
+    setFeatureEnabled(configuration.get(), @"WebGPUEnabled", true);
+
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration, CGRectMake(0, 0, 800, 600));
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    RetainPtr childFrame = [webView firstChildFrame];
+    ASSERT_TRUE(childFrame);
+    EXPECT_NE([webView mainFrame].info._processIdentifier, [childFrame _processIdentifier]);
+
+    EXPECT_TRUE(Util::waitFor([&] {
+        return [[webView stringByEvaluatingJavaScript:@"window.modelState ?? ''" inFrame:childFrame.get()] length] > 0;
+    }));
+    EXPECT_WK_STREQ("ready", [webView stringByEvaluatingJavaScript:@"window.modelState ?? ''" inFrame:childFrame.get()]);
+
+    double initialScale = [[webView objectByEvaluatingJavaScript:@"document.querySelector('model').entityTransform.m11" inFrame:childFrame.get()] doubleValue];
+    EXPECT_GT(initialScale, 0);
+
+    [webView objectByEvaluatingJavaScript:@"const model = document.querySelector('model'); model.style.width = '150px'; model.style.height = '150px'; true" inFrame:childFrame.get()];
+    EXPECT_TRUE(Util::waitFor([&] {
+        double scale = [[webView objectByEvaluatingJavaScript:@"document.querySelector('model').entityTransform.m11" inFrame:childFrame.get()] doubleValue];
+        return std::abs(scale - initialScale * 0.5) < 0.001;
+    }));
+}
+
+#endif // ENABLE(GPU_PROCESS_MODEL)
 
 } // namespace TestWebKitAPI

@@ -64,13 +64,17 @@ public:
     size_t pageCount() const { return m_pageRects.size(); }
     const IntRect& pageRect(size_t pageNumber) const LIFETIME_BOUND { return m_pageRects[pageNumber]; }
     const Vector<IntRect>& pageRects() const LIFETIME_BOUND { return m_pageRects; }
-    WEBCORE_EXPORT FloatBoxExtent computedPageMargin(FloatBoxExtent printMargin);
+    // In points for a page box of pageBoxSize points. Auto sides keep printMargin.
+    WEBCORE_EXPORT FloatBoxExtent computedPageMargin(FloatSize pageBoxSize, const FloatBoxExtent& printMargin);
 
     WEBCORE_EXPORT float computeAutomaticScaleFactor(const FloatSize& availablePaperSize);
 
     // Enter print mode, updating layout for new page size.
     // This function can be called multiple times to apply new print options without going back to screen mode.
     WEBCORE_EXPORT void begin(float width, float height = 0);
+    // Lays out at exactly the given page size, letting content that is wider than the page
+    // shrink by up to maximumShrinkRatio before it is clipped. A ratio of 1 never shrinks.
+    WEBCORE_EXPORT void begin(FloatSize pageSize, float maximumShrinkRatio);
 
     // FIXME: eliminate width argument.
     WEBCORE_EXPORT void spoolPage(GraphicsContext& ctx, int pageNumber, float width);
@@ -87,7 +91,7 @@ public:
     WEBCORE_EXPORT static String pageSizeAndMarginsInPixels(LocalFrame*, int pageNumber, int width, int height, int marginTop, int marginRight, int marginBottom, int marginLeft);
     WEBCORE_EXPORT static int numberOfPages(LocalFrame&, const FloatSize& pageSizeInPixels);
     // Used by print reftests.
-    WEBCORE_EXPORT IntSize beginCSSPageBoxes(const IntSize& defaultPageBoxSize, const IntBoxExtent& defaultPageMargin);
+    WEBCORE_EXPORT IntSize beginCSSPageBoxes(const IntSize& defaultPageBoxSize, const IntBoxExtent& defaultPageMargin, const Vector<std::pair<unsigned, unsigned>>& pageRanges);
     WEBCORE_EXPORT void spoolCSSPageBoxes(GraphicsContext&);
     // Draw all pages into a graphics context with lines which mean page boundaries.
     // The height of the graphics context should be
@@ -112,7 +116,7 @@ private:
     struct PrintBox {
         IntSize pageAreaSize;
         IntBoxExtent margin;
-        unsigned pageCount { 0 };
+        Vector<unsigned> pageIndexes { };
 
         IntSize pageSize() const;
         IntSize totalSize() const;

@@ -28,8 +28,8 @@
 #include <WebCore/LayoutBoxGeometry.h>
 #include <WebCore/LayoutElementBox.h>
 #include <WebCore/LayoutShape.h>
-#include <wtf/EnumSet.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/WeakHashSet.h>
 #include <wtf/WeakPtr.h>
 
 namespace WebCore {
@@ -97,12 +97,16 @@ public:
 
     void add(Item);
     bool remove(const Box&);
+    bool contains(const Box&) const;
     void moveOnBlockAxis(size_t index, LayoutUnit offset);
     void clear();
 
     bool isEmpty() const { return list().isEmpty(); }
     bool hasStartPositioned() const;
     bool hasEndPositioned() const;
+
+    // Continues from m_lastConstraintsPosition (or starts over when blockAxisPosition is above it), then makes blockAxisPosition the last one.
+    size_t firstFloatToCheckFromLastConstraintsPosition(AxisPosition<ParentFormattingContextRoot> blockAxisPosition) const;
 
     NODELETE std::optional<AxisPosition<ParentFormattingContextRoot>> highestPositionOnBlockAxis() const;
     NODELETE std::optional<AxisPosition<ParentFormattingContextRoot>> lowestPositionOnBlockAxis(Clear = Clear::Both) const;
@@ -114,41 +118,35 @@ public:
 private:
     void computeLowestPositionsOnBlockAxis();
     void computeLowestTopPositionOnBlockAxis();
+    // A float was inserted, removed or moved at floatIndex, so the floats from there on may no longer end above the last constraints position.
+    void invalidateLastConstraintsPositionFrom(size_t floatIndex);
 
     CheckedRef<const ElementBox> m_blockFormattingContextRoot;
     List m_list;
-    enum class PositionType : bool {
-        Start,
-        End
-    };
-    EnumSet<PositionType> m_positionTypes;
+    // The floats in the list, to find one without going through the list.
+    SingleThreadWeakHashSet<const RenderElement> m_floatRenderers;
     // The lowest margin box bottom of the start and of the end positioned floats.
     std::optional<AxisPosition<ParentFormattingContextRoot>> m_lowestStartPositionOnBlockAxis;
     std::optional<AxisPosition<ParentFormattingContextRoot>> m_lowestEndPositionOnBlockAxis;
     std::optional<AxisPosition<ParentFormattingContextRoot>> m_lowestTopPositionOnBlockAxis;
+    // FloatingContext::constraints() is mostly asked about non-decreasing positions (line after line), so each call continues from the last one.
+    struct LastConstraintsPosition {
+        AxisPosition<ParentFormattingContextRoot> blockAxisPosition;
+        // m_list[0, firstFloatToCheck) all end above blockAxisPosition, so they can't constrain a line at or below it.
+        size_t firstFloatToCheck { 0 };
+    };
+    mutable std::optional<LastConstraintsPosition> m_lastConstraintsPosition;
     WritingMode m_writingMode;
 };
 
-inline bool PlacedFloats::remove(const Box& floatBox)
-{
-    auto removed = m_list.removeFirstMatching([&floatBox](auto& placedFloatItem) {
-        return &placedFloatItem.layoutBox() == &floatBox;
-    });
-    if (removed) {
-        computeLowestPositionsOnBlockAxis();
-        computeLowestTopPositionOnBlockAxis();
-    }
-    return removed;
-}
-
 inline bool PlacedFloats::hasStartPositioned() const
 {
-    return m_positionTypes.contains(PositionType::Start);
+    return !!m_lowestStartPositionOnBlockAxis;
 }
 
 inline bool PlacedFloats::hasEndPositioned() const
 {
-    return m_positionTypes.contains(PositionType::End);
+    return !!m_lowestEndPositionOnBlockAxis;
 }
 
 }

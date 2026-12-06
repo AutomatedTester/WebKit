@@ -35,9 +35,10 @@
 #include "B3SwitchValue.h"
 #include "B3UseCounts.h"
 #include "B3ValueInlines.h"
+#include <wtf/Borrow.h>
 #include <wtf/ListDump.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 namespace {
 
@@ -243,7 +244,7 @@ private:
                 ", branch = ", pointerDump(branch),
                 ", extra = ", pointerDump(extra),
                 ", source = ", pointerDump(source),
-                ", cases = ", listDump(cases),
+                ", cases = ", listDump(borrow(cases)),
                 ", fallThrough = ", fallThrough, "}");
         }
 
@@ -332,7 +333,7 @@ bool inferSwitches(Procedure& proc)
     return inferSwitches.run();
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)
 

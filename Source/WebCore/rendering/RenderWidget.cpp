@@ -273,6 +273,18 @@ void RenderWidget::styleDidChange(Style::Difference diff, const Style::ComputedS
         if (RefPtr frameView = dynamicDowncast<LocalFrameView>(m_widget))
             protect(frameView->frame())->frameOwnerZoomDidChange();
     }
+
+    // This is a subset of RenderElement::visibleToHitTesting(), only considering styles. Keep in sync.
+    auto isStyleVisibleToHitTesting = [](const Style::ComputedStyle& style) {
+        return style.visibility() == Visibility::Visible && !style.isForceHidden() && style.usedPointerEvents() != PointerEvents::None;
+    };
+
+    // If this is a frame and its own or an ancestor's visibility to hit testing changes, the
+    // iframe needs to check if it becomes scrollable.
+    if (oldStyle && isStyleVisibleToHitTesting(*oldStyle) != isStyleVisibleToHitTesting(style())) {
+        if (RefPtr frameView = dynamicDowncast<LocalFrameView>(m_widget))
+            frameView->frameOwnerVisibleToHitTestingDidChange();
+    }
 }
 
 void RenderWidget::paintContents(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
@@ -404,49 +416,6 @@ void RenderWidget::setSelectionState(HighlightState state)
 RenderWidget* RenderWidget::find(const Widget& widget)
 {
     return widgetRendererMap().get(&widget);
-}
-
-bool RenderWidget::nodeAtPoint(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction action)
-{
-    auto shouldHitTestChildFrameContent = request.allowsChildFrameContent() || (request.allowsVisibleChildFrameContent() && visibleToHitTesting(request));
-    RefPtr childFrameView = dynamicDowncast<LocalFrameView>(widget());
-    auto visibleWidgetRect = intersection(replacedContentPaintRect(), contentBoxRect());
-    auto childFrameContentIsVisibleAtLocation = [&] {
-        if (request.ignoreClipping())
-            return true;
-        auto rect = visibleWidgetRect;
-        rect.moveBy(accumulatedOffset + location());
-        return locationInContainer.intersects(rect);
-    };
-    if (shouldHitTestChildFrameContent && childFrameView && childFrameView->renderView() && childFrameContentIsVisibleAtLocation()) {
-        LayoutPoint adjustedLocation = accumulatedOffset + location();
-        LayoutPoint contentOffset = widgetContentLocation() - toIntSize(childFrameView->scrollPosition());
-        HitTestLocation newHitTestLocation(locationInContainer, -adjustedLocation - contentOffset);
-        HitTestRequest newHitTestRequest(request.type() | HitTestRequest::Type::ChildFrameHitTest);
-        HitTestResult childFrameResult(newHitTestLocation);
-
-        RefPtr document = childFrameView->frame().document();
-        if (!document)
-            return false;
-        bool isInsideChildFrame = document->hitTest(newHitTestRequest, newHitTestLocation, childFrameResult);
-
-        if (request.resultIsElementList())
-            result.append(childFrameResult, request);
-        else if (isInsideChildFrame)
-            result = childFrameResult;
-
-        if (isInsideChildFrame)
-            return true;
-    }
-
-    bool hadResult = result.innerNode();
-    bool inside = RenderReplaced::nodeAtPoint(request, result, locationInContainer, accumulatedOffset, action);
-
-    // Check to see if we are really over the widget itself (and not just in the border/padding area or the part of
-    // the content box that 'object-fit' and 'object-position' leave uncovered).
-    if ((inside || result.isRectBasedTest()) && !hadResult && result.innerNode() == &frameOwnerElement())
-        result.setIsOverWidget(visibleWidgetRect.contains(result.localPoint()));
-    return inside;
 }
 
 bool RenderWidget::requiresLayer() const

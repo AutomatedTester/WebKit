@@ -117,7 +117,7 @@ public:
     virtual AffineTransform* supplementalTransform() const { return nullptr; }
 
     inline void setAnimatedSVGAttributesAreDirty();
-    inline void setPresentationalHintStyleIsDirty();
+    void invalidateStyleForPresentationAttributeChangedWithoutNotification();
     void updateSVGRendererForElementChange(Style::SVGRendererUpdateType = Style::SVGRendererUpdateType { });
 
     // The instances of an element are clones made in shadow trees to implement <use>.
@@ -191,7 +191,7 @@ public:
 
     // These are needed for the RenderTree, animation and DOM.
     inline AtomString className() const; // Defined in SVGElementInlines.h
-    SVGAnimatedString& classNameAnimated() { return m_className; }
+    SVGAnimatedString& classNameAnimated() LIFETIME_BOUND { return m_className; }
 
     SVGConditionalProcessingAttributes& conditionalProcessingAttributes();
     NODELETE SVGConditionalProcessingAttributes* conditionalProcessingAttributesIfExists() const;
@@ -215,6 +215,7 @@ protected:
     CSSPropertyID cssPropertyIdForSVGAttributeName(const QualifiedName&) const;
 
     bool hasPresentationalHintsForAttribute(const QualifiedName&) const override;
+    bool hasIndependentPresentationalHintForAttribute(const QualifiedName&) const override;
     void collectPresentationalHintsForAttribute(const QualifiedName&, const AtomString&, MutableStyleProperties&) override;
     NeedsPostConnectionSteps insertionSteps(InsertionType, ContainerNode&) override;
     void postConnectionSteps() override;

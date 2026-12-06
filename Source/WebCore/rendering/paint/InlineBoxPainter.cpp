@@ -84,7 +84,7 @@ void InlineBoxPainter::paint()
         return;
     }
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     if (m_paintInfo.phase == PaintPhase::AXCustomColorCollectBackgrounds) {
         if (!m_isRootInlineBox && renderer().hasVisibleBoxDecorations()) {
             auto localRect = LayoutRect { m_inlineBox.physicalRect() };
@@ -115,7 +115,7 @@ static LayoutRect clipRectForNinePieceImageStrip(const InlineIterator::InlineBox
 {
     LayoutRect clipRect(paintRect);
     CheckedRef style = box.renderer().style();
-    LayoutBoxExtent outsets = style->imageOutsets(image, style->deviceScaleFactor());
+    LayoutBoxExtent outsets = style->imageOutsets(image, box.renderer().document().deviceScaleFactor());
     auto closedEdges = box.closedEdges();
     if (box.isHorizontal()) {
         clipRect.setY(paintRect.y() - outsets.top());

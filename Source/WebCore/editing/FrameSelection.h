@@ -184,6 +184,7 @@ public:
 
     enum class RevealSelectionAfterUpdate : bool { NotForced, Forced };
     void setNeedsSelectionUpdate(RevealSelectionAfterUpdate = RevealSelectionAfterUpdate::NotForced);
+    void cancelPendingSelectionReveal() { m_selectionRevealMode = SelectionRevealMode::DoNotReveal; }
 
     WEBCORE_EXPORT bool contains(const LayoutPoint&) const;
 
@@ -275,7 +276,7 @@ public:
     enum class EndPointsAdjustmentMode : bool { DoNotAdjust, AdjustAtBidiBoundary };
     void setSelectionByMouseIfDifferent(const VisibleSelection&, TextGranularity, EndPointsAdjustmentMode = EndPointsAdjustmentMode::DoNotAdjust);
 
-    EditingStyle* typingStyle() const;
+    EditingStyle* typingStyle() const LIFETIME_BOUND;
     WEBCORE_EXPORT RefPtr<MutableStyleProperties> copyTypingStyle() const;
     WEBCORE_EXPORT void setTypingStyle(RefPtr<EditingStyle>&&);
     WEBCORE_EXPORT void clearTypingStyle();
@@ -303,9 +304,9 @@ public:
     void updateFromAssociatedLiveRange(OptionSet<SetSelectionOption> = { });
     void updateOrDisassociateLiveRange(bool shouldMaintainLiveRange);
 
-    CaretAnimator& caretAnimator() { return m_caretAnimator.get(); }
+    CaretAnimator& caretAnimator() LIFETIME_BOUND { return m_caretAnimator.get(); }
 
-    const CaretAnimator& caretAnimator() const { return m_caretAnimator.get(); }
+    const CaretAnimator& caretAnimator() const LIFETIME_BOUND { return m_caretAnimator.get(); }
 #if PLATFORM(MAC)
     WEBCORE_EXPORT void caretAnimatorInvalidated(CaretAnimatorType);
 #endif

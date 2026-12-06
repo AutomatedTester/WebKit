@@ -38,6 +38,7 @@
 #include "RenderView.h"
 #include "RenderedDocumentMarker.h"
 #include "StyleComputedStyle+GettersInlines.h"
+#include <algorithm>
 
 namespace WebCore {
 
@@ -105,18 +106,18 @@ static StyledMarkedText resolveStyleForMarkedText(const MarkedText& markedText, 
     case MarkedText::Type::Unmarked:
         break;
     case MarkedText::Type::GrammarError: {
-        auto* renderStyle = renderer.grammarErrorPseudoStyle();
-        computeStyleForPseudoElementStyle(style, renderStyle, viewportSize, paintInfo);
+        CheckedPtr renderStyle = renderer.grammarErrorPseudoStyle();
+        computeStyleForPseudoElementStyle(style, renderStyle.get(), viewportSize, paintInfo);
         break;
     }
     case MarkedText::Type::Highlight: {
-        auto* renderStyle = renderer.lazyPseudoElementStyle({ PseudoElementType::Highlight, markedText.highlightName });
-        computeStyleForPseudoElementStyle(style, renderStyle, viewportSize, paintInfo);
+        CheckedPtr renderStyle = renderer.lazyPseudoElementStyle({ PseudoElementType::Highlight, markedText.highlightName });
+        computeStyleForPseudoElementStyle(style, renderStyle.get(), viewportSize, paintInfo);
         break;
     }
     case MarkedText::Type::SpellingError: {
-        auto* renderStyle = renderer.spellingErrorPseudoStyle();
-        computeStyleForPseudoElementStyle(style, renderStyle, viewportSize, paintInfo);
+        CheckedPtr renderStyle = renderer.spellingErrorPseudoStyle();
+        computeStyleForPseudoElementStyle(style, renderStyle.get(), viewportSize, paintInfo);
         break;
     }
     case MarkedText::Type::FragmentHighlight: {
@@ -150,7 +151,7 @@ static StyledMarkedText resolveStyleForMarkedText(const MarkedText& markedText, 
         style.alpha = 0.0;
         break;
     case MarkedText::Type::DictationStreamingOpacity:
-        if (auto* marker = markedText.marker)
+        if (CheckedPtr marker = markedText.marker)
             style.alpha = std::get<DocumentMarker::DictationStreamingOpacityData>(marker->data()).opacity;
         break;
     case MarkedText::Type::Selection: {
@@ -275,18 +276,19 @@ static void orderHighlights(const OrderedHashSet<AtomString>& markedTextsNames, 
         index++;
     }
 
-    index = 0;
-    while (index < static_cast<int>(markedTexts.size() - 1)) {
-        // If two adjacent highlights with same ranges are not in correct priority order, swap them and move on.
-        if (!markedTexts[index].highlightName.isNull()
-            && !markedTexts[index + 1].highlightName.isNull()
-            && markedTextsNamesPriority.get(markedTexts[index].highlightName) > markedTextsNamesPriority.get(markedTexts[index + 1].highlightName)
-            && markedTexts[index].startOffset == markedTexts[index + 1].startOffset
-            && markedTexts[index].endOffset == markedTexts[index + 1].endOffset) {
-            std::swap(markedTexts[index], markedTexts[index + 1]);
-        }
-        ++index;
-    }
+    auto highlightOrder = [&](const MarkedText& markedText) {
+        return markedText.highlightName.isNull() ? -1 : markedTextsNamesPriority.get(markedText.highlightName);
+    };
+
+    // MarkedText::subdivide() sorts by (startOffset, type) with an unstable sort, so highlights sharing a range
+    // may be in any order. Re-sort, breaking ties by highlight priority, then registration order.
+    std::ranges::stable_sort(markedTexts, [&](const MarkedText& a, const MarkedText& b) {
+        if (a.startOffset != b.startOffset)
+            return a.startOffset < b.startOffset;
+        if (a.type != b.type)
+            return a.type < b.type;
+        return highlightOrder(a) < highlightOrder(b);
+    });
 }
 
 Vector<StyledMarkedText> StyledMarkedText::subdivideAndResolve(const Vector<MarkedText>& textsToSubdivide, const RenderText& renderer, bool isFirstLine, const PaintInfo& paintInfo)
@@ -301,7 +303,7 @@ Vector<StyledMarkedText> StyledMarkedText::subdivideAndResolve(const Vector<Mark
             markedTextsNames.add(markedText.highlightName);
     }
 
-    auto& lineStyle = isFirstLine ? renderer.firstLineStyle() : renderer.style();
+    CheckedRef lineStyle = isFirstLine ? renderer.firstLineStyle() : renderer.style();
     auto baseStyle = computeStyleForUnmarkedMarkedText(renderer, lineStyle, isFirstLine, paintInfo);
 
     if (textsToSubdivide.size() == 1 && textsToSubdivide[0].type == MarkedText::Type::Unmarked) {

@@ -156,7 +156,7 @@ WI.Script = class Script extends WI.SourceCode
         }
 
         if (this._url && !this._dynamicallyAddedScriptElement)
-            return WI.displayNameForURL(this._url, this.urlComponents);
+            return this.displayNameWithAffix();
 
         if (isWebInspectorConsoleEvaluationScript(this._sourceURL)) {
             console.assert(this._uniqueDisplayNameNumber);
@@ -258,7 +258,11 @@ WI.Script = class Script extends WI.SourceCode
             return Promise.reject(new Error("There is no identifier to request content with."));
         }
 
-        return this._target.DebuggerAgent.getScriptSource(this._id);
+        return this._target.DebuggerAgent.getScriptSource(this._id).catch((error) => {
+            if (!this._target.isDestroyed)
+                throw error;
+            return {error: error.message, scriptSource: ""};
+        });
     }
 
     createSourceCodeLocationForBytecodeOffset(bytecodeOffset)
@@ -347,7 +351,7 @@ WI.Script = class Script extends WI.SourceCode
         return locations.map((location) => {
             console.assert(location.scriptId === this._id, location);
             let sourceCode = this._resource || this;
-            return sourceCode.createLazySourceCodeLocation(location.lineNumber, location.columnNumber);
+            return sourceCode.createSourceCodeLocation(location.lineNumber, location.columnNumber);
         });
     }
 
