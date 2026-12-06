@@ -62,6 +62,7 @@
 #include "SVGViewElement.h"
 #include "SVGViewSpec.h"
 #include "Settings.h"
+#include "SpatialMediaFragment.h"
 #include "StaticNodeList.h"
 #include "TransformState.h"
 #include "TreeScopeInlines.h"
@@ -700,8 +701,11 @@ bool SVGSVGElement::hasSynthesizedViewBoxForSVGImage() const
 {
     // An SVG document embedded through SVGImage is resized to the container size chosen by the
     // embedder. Without an explicit viewBox the content has to stretch to that size, which is
-    // modeled by synthesizing a viewBox from the intrinsic size, see currentViewBoxRect().
-    return !m_useCurrentView && viewBox().isEmpty() && isEmbeddedThroughSVGImage(*this);
+    // modeled by synthesizing a viewBox from the width and height, see synthesizedViewBoxForSVGImage().
+    // A view that sets no viewBox of its own keeps the synthesized one.
+    if (m_useCurrentView && m_viewSpec && m_viewSpec->hasValidViewBox())
+        return false;
+    return viewBox().isEmpty() && isEmbeddedThroughSVGImage(*this);
 }
 
 bool SVGSVGElement::viewBoxDisablesPainting() const
@@ -714,13 +718,9 @@ bool SVGSVGElement::viewBoxDisablesPainting() const
 FloatRect SVGSVGElement::currentViewBoxRect() const
 {
     if (m_useCurrentView) {
-        if (auto* viewSpec = m_viewSpec.get())
+        if (auto* viewSpec = m_viewSpec.get(); viewSpec && viewSpec->hasValidViewBox())
             return viewSpec->viewBox();
-        return { };
-    }
-
-    auto viewBox = this->viewBox();
-    if (!viewBox.isEmpty())
+    } else if (auto viewBox = this->viewBox(); !viewBox.isEmpty())
         return viewBox;
 
     if (!hasSynthesizedViewBoxForSVGImage())
@@ -729,6 +729,21 @@ FloatRect SVGSVGElement::currentViewBoxRect() const
     // If no viewBox is specified but non-relative width/height values, then we
     // should always synthesize a viewBox if we're embedded through a SVGImage.
     return { 0, 0, intrinsicWidth(), intrinsicHeight() };
+}
+
+FloatRect SVGSVGElement::synthesizedViewBoxForSVGImage(float viewWidth, float viewHeight) const
+{
+    ASSERT(hasSynthesizedViewBoxForSVGImage());
+
+    // Unlike currentViewBoxRect(), which feeds intrinsic sizing, this depends on the viewport.
+    auto synthesizeAxis = [&](const SVGLengthValue& length, float viewportLength) -> float {
+        if (length.lengthType() == SVGLengthType::Percentage)
+            return viewportLength * length.valueInSpecifiedUnits() / 100;
+        SVGLengthContext lengthContext(this);
+        return length.value(lengthContext);
+    };
+
+    return { 0, 0, synthesizeAxis(width(), viewWidth), synthesizeAxis(height(), viewHeight) };
 }
 
 FloatSize SVGSVGElement::currentViewportSizeExcludingZoom() const
@@ -746,6 +761,11 @@ FloatSize SVGSVGElement::currentViewportSizeExcludingZoom() const
 FloatSize SVGSVGElement::viewportSizeForLengthResolution() const
 {
     auto compute = [&]() -> FloatSize {
+        if (hasSynthesizedViewBoxForSVGImage()) {
+            auto viewportSize = currentViewportSizeExcludingZoom();
+            auto viewBoxSize = synthesizedViewBoxForSVGImage(viewportSize.width(), viewportSize.height()).size();
+            return viewBoxSize.isEmpty() ? viewportSize : viewBoxSize;
+        }
         auto viewBoxSize = currentViewBoxRect().size();
         return viewBoxSize.isEmpty() ? currentViewportSizeExcludingZoom() : viewBoxSize;
     };
@@ -845,18 +865,24 @@ AffineTransform SVGSVGElement::viewBoxToViewTransform(float viewWidth, float vie
     SVGPreserveAspectRatioValue none { SVGPreserveAspectRatioValue::SVG_PRESERVEASPECTRATIO_NONE, SVGPreserveAspectRatioValue::SVG_MEETORSLICE_MEET };
 
     if (!m_useCurrentView || !m_viewSpec) {
-        auto currentViewBox = currentViewBoxRect();
-
         // If we synthesized a viewBox (no explicit viewBox but embedded through SVGImage),
         // we should also synthesize preserveAspectRatio="none" to allow stretching.
-        if (hasSynthesizedViewBoxForSVGImage() || m_ignoresPreserveAspectRatioForSVGImage)
+        if (hasSynthesizedViewBoxForSVGImage())
+            return SVGFitToViewBox::viewBoxToViewTransform(synthesizedViewBoxForSVGImage(viewWidth, viewHeight), none, viewWidth, viewHeight);
+
+        auto currentViewBox = currentViewBoxRect();
+        if (m_ignoresPreserveAspectRatioForSVGImage)
             return SVGFitToViewBox::viewBoxToViewTransform(currentViewBox, none, viewWidth, viewHeight);
 
         return SVGFitToViewBox::viewBoxToViewTransform(currentViewBox, preserveAspectRatio(), viewWidth, viewHeight);
     }
 
     RefPtr viewSpec = m_viewSpec;
-    AffineTransform transform = SVGFitToViewBox::viewBoxToViewTransform(currentViewBoxRect(), m_ignoresPreserveAspectRatioForSVGImage ? none : viewSpec->preserveAspectRatio(), viewWidth, viewHeight);
+    AffineTransform transform;
+    if (hasSynthesizedViewBoxForSVGImage())
+        transform = SVGFitToViewBox::viewBoxToViewTransform(synthesizedViewBoxForSVGImage(viewWidth, viewHeight), none, viewWidth, viewHeight);
+    else
+        transform = SVGFitToViewBox::viewBoxToViewTransform(currentViewBoxRect(), m_ignoresPreserveAspectRatioForSVGImage ? none : viewSpec->preserveAspectRatio(), viewWidth, viewHeight);
     transform *= protect(viewSpec->transform())->concatenate().value_or(identity);
     return transform;
 }
@@ -910,6 +936,8 @@ bool SVGSVGElement::setViewForFragment(StringView fragmentIdentifier)
     if (fragmentIdentifier.startsWith("svgView("_s)) {
         if (!view)
             view = currentView(); // Create the SVGViewSpec.
+        // Spec: Unspecified parameters of the svgView specification don't reset the values defined on the root 'svg' element.
+        copyViewAttributesTo(*view);
         if (view->parseViewSpec(fragmentIdentifier))
             m_useCurrentView = true;
         else
@@ -942,6 +970,21 @@ bool SVGSVGElement::setViewForFragment(StringView fragmentIdentifier)
             if (CheckedPtr renderer = rootElement->renderer())
                 invalidateCurrentView(*renderer);
             m_currentViewFragmentIdentifier = fragmentIdentifier.toString();
+            return true;
+        }
+    }
+
+    // https://w3c.github.io/svgwg/svg2-draft/linking.html#SVGFragmentIdentifiersDefinitions
+    if (document().settings().svgSpatialMediaFragmentsEnabled()) {
+        if (auto fragmentViewBox = viewBoxForSpatialMediaFragment(fragmentIdentifier, naturalDimensions())) {
+            if (!view)
+                view = currentView(); // Create the SVGViewSpec.
+            view->setViewBox(*fragmentViewBox);
+            view->setPreserveAspectRatio(preserveAspectRatio());
+            view->setZoomAndPan(zoomAndPan());
+            m_useCurrentView = true;
+            if (renderer)
+                invalidateCurrentView(*renderer);
             return true;
         }
     }
@@ -983,27 +1026,31 @@ void SVGSVGElement::resetViewToDefault()
     LegacyRenderSVGResource::markForLayoutAndParentResourceInvalidation(*renderer);
 }
 
+void SVGSVGElement::copyViewAttributesTo(SVGViewSpec& view) const
+{
+    if (hasValidViewBox())
+        view.setViewBox(viewBox());
+    else
+        view.resetViewBox();
+    view.setPreserveAspectRatio(preserveAspectRatio());
+    view.setZoomAndPan(zoomAndPan());
+}
+
 void SVGSVGElement::inheritViewAttributes(const SVGViewElement& viewElement)
 {
     Ref view = currentView();
     m_useCurrentView = true;
 
+    copyViewAttributesTo(view);
+
     if (viewElement.hasValidViewBox())
         view->setViewBox(viewElement.viewBox());
-    else if (hasValidViewBox())
-        view->setViewBox(viewBox());
-    else
-        view->resetViewBox();
 
     if (viewElement.hasAttribute(SVGNames::preserveAspectRatioAttr))
         view->setPreserveAspectRatio(viewElement.preserveAspectRatio());
-    else
-        view->setPreserveAspectRatio(preserveAspectRatio());
 
     if (viewElement.hasAttribute(SVGNames::zoomAndPanAttr))
         view->setZoomAndPan(viewElement.zoomAndPan());
-    else
-        view->setZoomAndPan(zoomAndPan());
 }
 
 void SVGSVGElement::prepareForDocumentSuspension()

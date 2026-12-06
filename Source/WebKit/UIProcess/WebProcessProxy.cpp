@@ -508,7 +508,8 @@ WebProcessProxy::WebProcessProxy(WebProcessPool& processPool, WebsiteDataStore* 
     : AuxiliaryProcessProxy("WebProcess"_s, processPool.shouldTakeUIBackgroundAssertion() ? ShouldTakeUIBackgroundAssertion::Yes : ShouldTakeUIBackgroundAssertion::No
     , processPool.alwaysRunsAtBackgroundPriority() ? AlwaysRunsAtBackgroundPriority::Yes : AlwaysRunsAtBackgroundPriority::No)
     , m_backgroundResponsivenessTimer(makeUniqueRef<BackgroundProcessResponsivenessTimer>(*this))
-    , m_processPool(processPool, isPrewarmed == IsPrewarmed::Yes ? IsWeak::Yes : IsWeak::No)
+    , m_processPool(processPool)
+    , m_processPoolKeepAlive(isPrewarmed == IsPrewarmed::Yes ? nullptr : &processPool)
 #if HAVE(DISPLAY_LINK)
     , m_displayLinkClient(makeUniqueRef<DisplayLinkProcessProxyClient>())
 #endif
@@ -700,7 +701,7 @@ void WebProcessProxy::setIsInProcessCache(bool value, WillShutDown willShutDown)
     if (m_isInProcessCache) {
         // WebProcessProxy objects normally keep the process pool alive but we do not want this to be the case
         // for cached processes or it would leak the pool.
-        m_processPool.setIsWeak(IsWeak::Yes);
+        m_processPoolKeepAlive = nullptr;
 #if ENABLE(WEBASSEMBLY_DEBUGGER) && ENABLE(REMOTE_INSPECTOR)
         // Destroy the debuggable so LLDB detaches cleanly. It will be recreated when the
         // process exits cache via wasmDebugServerReady(). Also send ResetServer to the
@@ -712,7 +713,7 @@ void WebProcessProxy::setIsInProcessCache(bool value, WillShutDown willShutDown)
 #endif
     } else {
         RELEASE_ASSERT(m_processPool);
-        m_processPool.setIsWeak(IsWeak::No);
+        m_processPoolKeepAlive = m_processPool.get();
     }
 
     updateRuntimeStatistics();
@@ -852,8 +853,8 @@ void WebProcessProxy::getLaunchOptions(ProcessLauncher::LaunchOptions& launchOpt
         launchOptions.extraInitializationData.add<HashTranslatorASCIILiteral>("is-prewarmed"_s, "1"_s);
 
 #if PLATFORM(PLAYSTATION)
-    launchOptions.processPath = m_processPool->webProcessPath();
-    launchOptions.userId = m_processPool->userId();
+    launchOptions.processPath = processPool().webProcessPath();
+    launchOptions.userId = processPool().userId();
 #endif
 
     if (processPool().shouldMakeNextWebProcessLaunchFailForTesting()) {
@@ -1201,7 +1202,7 @@ void WebProcessProxy::markIsNoLongerInPrewarmedPool()
 
     m_isPrewarmed = false;
     RELEASE_ASSERT(m_processPool);
-    m_processPool.setIsWeak(IsWeak::No);
+    m_processPoolKeepAlive = m_processPool.get();
 
 #if PLATFORM(MAC) && USE(RUNNINGBOARD)
     setJetsamBoostEnabled(true);
@@ -1392,7 +1393,7 @@ void WebProcessProxy::assumeReadAccessToBaseURL(WebPageProxy& page, const String
     // Get url's base URL to add to m_localPathsWithAssumedReadAccess.
     auto baseURL = url.truncatedForUseAsBase();
     auto path = baseURL.fileSystemPath();
-    WEBPROCESSPROXY_RELEASE_LOG(Sandbox, "assumeReadAccessToBaseURL(%u): path = %" PRIVATE_LOG_STRING, baseURL.isValid() ? WTF::URLHash::hash(baseURL) : 0, path.utf8());
+    WEBPROCESSPROXY_RELEASE_LOG(Sandbox, "assumeReadAccessToBaseURL(%u): path = %" PRIVATE_LOG_STRING, baseURL.isValid() ? WTF::URLHash::hash(baseURL) : 0, makeUTF8CString(path));
     if (path.isNull())
         return completionHandler();
 
@@ -2949,6 +2950,11 @@ void WebProcessProxy::activePagesDomainsForTesting(CompletionHandler<void(Vector
     sendWithAsyncReply(Messages::WebProcess::GetActivePagesOriginsForTesting(), WTF::move(completionHandler));
 }
 
+void WebProcessProxy::unhandledMessagesForTesting(CompletionHandler<void(std::optional<uint64_t>, Vector<String>&&)>&& completionHandler)
+{
+    sendWithAsyncReply(Messages::WebProcess::GetUnhandledMessagesForTesting(), WTF::move(completionHandler));
+}
+
 #if ENABLE(NOTIFY_BLOCKING)
 void WebProcessProxy::getNotifyStateForTesting(const String& name, CompletionHandler<void(std::optional<uint64_t>)>&& completionHandler)
 {
@@ -3953,13 +3959,13 @@ void WebProcessProxy::setResourceMonitorRuleLists(RefPtr<WebCompiledContentRuleL
 std::optional<SandboxExtension::Handle> WebProcessProxy::sandboxExtensionForFile(const String& fileName) const
 {
     auto handle = m_fileSandboxExtensions.getOptional(fileName);
-    WEBPROCESSPROXY_RELEASE_LOG(Sandbox, "sandboxExtensionForFile: %" PRIVATE_LOG_STRING ", has cached extension: %d", fileName.utf8(), !!handle);
+    WEBPROCESSPROXY_RELEASE_LOG(Sandbox, "sandboxExtensionForFile: %" PRIVATE_LOG_STRING ", has cached extension: %d", makeUTF8CString(fileName), !!handle);
     return handle;
 }
 
 void WebProcessProxy::addSandboxExtensionForFile(const String& fileName, SandboxExtension::Handle handle)
 {
-    WEBPROCESSPROXY_RELEASE_LOG(Sandbox, "addSandboxExtensionForFile: %" PRIVATE_LOG_STRING, fileName.utf8());
+    WEBPROCESSPROXY_RELEASE_LOG(Sandbox, "addSandboxExtensionForFile: %" PRIVATE_LOG_STRING, makeUTF8CString(fileName));
     m_fileSandboxExtensions.add(fileName, handle);
 }
 

@@ -29,9 +29,11 @@
 #if ENABLE(MEDIA_STREAM) && USE(AVFOUNDATION)
 
 #import "Color.h"
+#import "FourCC.h"
 #import "IntSize.h"
 #import "Logging.h"
 #import "MediaUtilities.h"
+#import "PixelBufferConverterCV.h"
 #import "VideoFrame.h"
 #import "VideoFrameMetadata.h"
 #import <AVFoundation/AVSampleBufferDisplayLayer.h>
@@ -442,7 +444,14 @@ void LocalSampleBufferDisplayLayer::enqueueBufferInternal(CVPixelBufferRef pixel
 {
     assertIsCurrent(workQueue());
 
-    auto sampleBuffer = createVideoSampleBuffer(pixelBuffer, PAL::toCMTime(presentationTime));
+    auto pixelFormat = CVPixelBufferGetPixelFormatType(pixelBuffer);
+    RetainPtr displayedBuffer = m_converter.convert(pixelBuffer, PixelBufferConverter::nearestCVPixelFormat(pixelFormat));
+    if (!displayedBuffer) {
+        RELEASE_LOG_ERROR(WebRTC, "LocalSampleBufferDisplayLayer::enqueueBufferInternal (%llu) converting %" PUBLIC_LOG_STRING " failed", m_logIdentifier, FourCC(pixelFormat).string().data());
+        return;
+    }
+
+    auto sampleBuffer = createVideoSampleBuffer(displayedBuffer, PAL::toCMTime(presentationTime));
     auto now = MediaTime::createWithDouble(MonotonicTime::now().secondsSinceEpoch().value() + rendererLatency);
     if (m_renderPolicy == RenderPolicy::Immediately || now >= presentationTime)
         setSampleBufferAsDisplayImmediately(sampleBuffer.get());

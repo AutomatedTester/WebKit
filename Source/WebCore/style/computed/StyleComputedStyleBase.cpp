@@ -53,8 +53,7 @@
             group.access().parentVariable.access().variable = value; \
     } while (0)
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 static_assert(ComputedStyleBase::PublicPseudoIDBits == allPublicPseudoElementTypes.size());
 static_assert(!(static_cast<unsigned>(maxTextTransformValue) >> ComputedStyleBase::TextTransformBits));
@@ -195,7 +194,8 @@ void ComputedStyleBase::setFontCascade(FontCascade&& fontCascade)
     if (fontCascade == this->fontCascade())
         return;
 
-    m_inheritedData.access().fontData.access().fontCascade = fontCascade;
+    CheckedRef cascade = m_inheritedData.access().fontData.access().fontCascade;
+    cascade.get() = fontCascade;
 }
 
 // MARK: - FontCascadeDescription support.
@@ -215,8 +215,8 @@ void ComputedStyleBase::setFontDescription(FontCascadeDescription&& description)
     if (fontDescription() == description)
         return;
 
-    auto existingFontCascade = this->fontCascade();
-    RefPtr fontSelector = existingFontCascade.fontSelector();
+    CheckedRef existingFontCascade = this->fontCascade();
+    RefPtr fontSelector = existingFontCascade->fontSelector();
 
     auto newCascade = FontCascade { WTF::move(description), existingFontCascade };
     newCascade.update(WTF::move(fontSelector));
@@ -228,8 +228,8 @@ bool ComputedStyleBase::setFontDescriptionWithoutUpdate(FontCascadeDescription&&
     if (fontDescription() == description)
         return false;
 
-    auto& cascade = m_inheritedData.access().fontData.access().fontCascade;
-    cascade = { WTF::move(description), cascade };
+    CheckedRef cascade = m_inheritedData.access().fontData.access().fontCascade;
+    cascade.get() = FontCascade { WTF::move(description), cascade };
     return true;
 }
 
@@ -474,6 +474,7 @@ void ComputedStyleBase::NonInheritedFlags::dumpDifferences(TextStream& ts, const
     LOG_IF_DIFFERENT(disallowsFastPathInheritance);
     LOG_IF_DIFFERENT(hasZeroEffectiveBorderWidths);
     LOG_IF_DIFFERENT(hasZeroPadding);
+    LOG_IF_DIFFERENT_WITH_CAST(BorderRadiusPercentageBasis, borderRadiusPercentageBasis);
 
     LOG_IF_DIFFERENT(firstChildState);
     LOG_IF_DIFFERENT(lastChildState);
@@ -525,8 +526,7 @@ void ComputedStyleBase::InheritedFlags::dumpDifferences(TextStream& ts, const In
 }
 #endif
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style
 
 #undef SET_VAR
 #undef SET_NESTED_VAR

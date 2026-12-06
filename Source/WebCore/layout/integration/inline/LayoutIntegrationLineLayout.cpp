@@ -45,6 +45,7 @@
 #include "InlineItemsBuilder.h"
 #include "InlineIteratorSVGTextBox.h"
 #include "LayoutBoxGeometry.h"
+#include "LayoutContainingBlockChainIterator.h"
 #include "LayoutIntegrationInlineContentBuilder.h"
 #include "LayoutIntegrationInlineContentPainter.h"
 #include "LayoutIntegrationPagination.h"
@@ -66,7 +67,6 @@
 #include "RenderLayoutState.h"
 #include "RenderLineBreak.h"
 #include "RenderListItem.h"
-#include "RenderListOutsideMarker.h"
 #include "RenderObjectInlines.h"
 #include "RenderView.h"
 #include "SVGTextDisplayContentBuilder.h"
@@ -77,8 +77,7 @@
 #include <wtf/Assertions.h>
 #include <wtf/Range.h>
 
-namespace WebCore {
-namespace LayoutIntegration {
+namespace WebCore::LayoutIntegration {
 
 DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(LayoutIntegration_LineLayout);
 
@@ -253,10 +252,6 @@ LineLayout::~LineLayout()
     prepareAndDetachInlineContent();
     m_inlineContentCache = nullptr;
     rootRenderer->resetInlineContentCache();
-    if (m_blockFormattingState) {
-        m_blockFormattingState = nullptr;
-        protect(layoutState())->destroyBlockFormattingState(protect(rootLayoutBox()));
-    }
     m_boxGeometryUpdater.clear();
     m_lineDamage = { };
 
@@ -315,13 +310,13 @@ LineLayout* LineLayout::containing(RenderObject& renderer)
                 return parent->inlineLayout();
             return { };
         }
-        auto adjustedContainingBlock = [&]() -> RenderBlockFlow* {
+        auto adjustedContainingBlock = [&] -> CheckedPtr<RenderBlockFlow> {
             if (renderer.isOutOfFlowPositioned()) {
                 // Here we are looking for the containing block as if the out-of-flow box was inflow (for static position purpose).
                 CheckedPtr containingBlock = renderer.parent();
                 if (containingBlock && containingBlock->isInlineBox())
                     containingBlock = containingBlock->containingBlock();
-                return dynamicDowncast<RenderBlockFlow>(containingBlock.unsafeGet());
+                return dynamicDowncast<RenderBlockFlow>(WTF::move(containingBlock));
             }
             if (renderer.isFloating()) {
                 // Note that containigBlock() on boxes in top layer (i.e. dialog) may return incorrect result during style change even with not-yet-updated style.
@@ -440,7 +435,8 @@ std::optional<LayoutRect> LineLayout::updateOverflow()
 
 std::pair<LayoutUnit, LayoutUnit> LineLayout::computeIntrinsicWidthConstraints()
 {
-    auto parentBlockLayoutState = Layout::BlockLayoutState { ensureBlockFormattingState().placedFloats(), { } };
+    auto parentBlockFormattingState = Layout::BlockFormattingState { protect(flow())->placedFloats() };
+    auto parentBlockLayoutState = Layout::BlockLayoutState { parentBlockFormattingState.placedFloats(), { } };
     auto& inlineContentCache = ensureInlineContentCache();
     auto inlineFormattingContext = Layout::InlineFormattingContext { protect(rootLayoutBox()), protect(layoutState()), parentBlockLayoutState };
     if (m_lineDamage || flow().hasInvalidContentLogicalWidths()) {
@@ -518,9 +514,9 @@ static inline std::optional<Layout::BlockLayoutState::LineGrid> lineGrid(const R
     return { };
 }
 
-LineLayout::ExcludedMarkerList LineLayout::excludedMarkersForFirstFormattedLine(Layout::InlineLayoutState& layoutState)
+LineLayout::OutsideMarkerList LineLayout::outsideMarkersForFirstFormattedLine(Layout::InlineLayoutState& layoutState)
 {
-    auto listItems = RenderListItem::listItemsWithExcludedMarkerFor(protect(flow()), flow().view().frameView().layoutContext().listItemsWithExcludedMarker());
+    auto listItems = RenderListItem::listItemsWithOutsideMarkerFor(protect(flow()), flow().view().frameView().layoutContext().listItemsWithOutsideMarker());
     if (listItems.isEmpty())
         return { };
 
@@ -528,14 +524,14 @@ LineLayout::ExcludedMarkerList LineLayout::excludedMarkersForFirstFormattedLine(
     layoutBounds.reserveInitialCapacity(listItems.size());
     for (auto& listItem : listItems)
         layoutBounds.append(listItem->markerLayoutBounds());
-    layoutState.setExcludedMarkerLayoutBounds(WTF::move(layoutBounds));
+    layoutState.setOutsideMarkerLayoutBounds(WTF::move(layoutBounds));
 
     return listItems;
 }
 
-void LineLayout::setExcludedMarkerPositions(const ExcludedMarkerList& excludedMarkers)
+void LineLayout::setOutsideMarkerPositions(const Layout::BlockFormattingState& parentBlockFormattingState, const OutsideMarkerList& outsideMarkers)
 {
-    if (excludedMarkers.isEmpty() || !m_inlineContent || !m_inlineContent->hasContentfulInFlowBox())
+    if (outsideMarkers.isEmpty() || !m_inlineContent || !m_inlineContent->hasContentfulInFlowBox())
         return;
 
     // The first line with content on it: a line holding nothing but collapsible whitespace or empty inline boxes is
@@ -559,6 +555,8 @@ void LineLayout::setExcludedMarkerPositions(const ExcludedMarkerList& excludedMa
     }
 
     auto lineBoxLogicalRect = firstContentfulLine->lineBoxLogicalRect();
+    // From the block-start edge, like the marker's first baseline.
+    auto lineBaseline = rootLayoutBox().writingMode().isLineInverted() ? lineBoxLogicalRect.height() - firstContentfulLine->baseline() : firstContentfulLine->baseline();
     auto isLeftToRight = flow().writingMode().isLogicalLeftInlineStart();
     // text-indent is a margin on the line box, not content the marker hangs off.
     ASSERT(m_inlineContentConstraints);
@@ -569,45 +567,37 @@ void LineLayout::setExcludedMarkerPositions(const ExcludedMarkerList& excludedMa
         // A float of this formatting context took room from the line, but the marker hangs off where the line would
         // have started without it. One intruding from earlier content moves the marker with the line instead
         // (webkit.org/b/166528).
-        for (auto& floatItem : ensureBlockFormattingState().placedFloats().list()) {
-            if (!floatItem.isInFormattingContextOf(protect(rootLayoutBox())))
+        for (auto& floatItem : parentBlockFormattingState.placedFloats().list()) {
+            if (&Layout::containingBlock(protect(floatItem.layoutBox())) != &rootLayoutBox())
                 continue;
-            auto floatRect = floatItem.absoluteRectWithMargin();
-            if (floatRect.bottom() <= lineBoxLogicalRect.y() || floatRect.top() >= lineBoxLogicalRect.maxY())
+            // These placed floats are relative to rootLayoutBox() (see RenderBlockFlow::placedFloats()).
+            if (floatItem.marginBoxBottom().value() <= lineBoxLogicalRect.y() || floatItem.marginBoxTop().value() >= lineBoxLogicalRect.maxY())
                 continue;
-            edge += isLeftToRight ? -floatRect.width() : floatRect.width();
+            auto floatWidth = floatItem.marginBoxSize().width();
+            edge += isLeftToRight ? -floatWidth : floatWidth;
         }
         return edge;
     }();
 
-    auto contentBoxStartEdge = isLeftToRight ? 0.f : protect(flow())->contentBoxLogicalWidth().toFloat();
+    // Lines are in the border box of the root, so a line no float takes room from starts at the start edge of the content
+    // box, past the border and padding (its right edge when right to left).
+    auto contentBoxStartEdge = (isLeftToRight ? m_inlineContentConstraints->horizontal().logicalLeft : m_inlineContentConstraints->visualRight()).toFloat();
     auto isLineStartConstrainedByFloat = lineStartEdge != contentBoxStartEdge;
-    for (auto& listItem : excludedMarkers) {
-        CheckedPtr marker = listItem->markerBox();
+    for (auto& listItem : outsideMarkers) {
+        CheckedPtr marker = listItem->outsideMarker();
         if (!marker)
             continue;
-        auto markerLogicalTop = [&]() -> float {
-            if (firstContentfulLine->baselineType() == FontBaseline::Ideographic)
-                return lineBoxLogicalRect.y() + (lineBoxLogicalRect.height() - marker->logicalHeight().toFloat()) / 2;
-            auto markerAscent = [&] -> float {
-                if (marker->isImage())
-                    return marker->logicalHeight().toFloat();
-                // A marker with `content` is the box of its content, aligned by the content's first baseline.
-                if (CheckedPtr content = marker->contentContainer(); content && listMarkerHasContent(marker->style(), protect(marker->document())))
-                    return content->firstLineBaseline().value_or(content->logicalHeight()).toFloat();
-                return protect(marker->style())->metricsOfPrimaryFont().ascent(FontBaseline::Alphabetic);
-            }();
-            return lineBoxLogicalRect.y() + firstContentfulLine->baseline() - markerAscent;
-        }();
+        // The marker's first baseline goes on the line's.
+        auto markerLogicalTop = lineBoxLogicalRect.y() + lineBaseline - marker->firstLineBaseline().value_or(marker->logicalHeight()).toFloat();
         // The marker goes on the inline start side of its list item, in the list item's writing mode (css-lists-3
         // marker-side: match-self), which is the line's end side when the line runs the other way.
         auto listItemIsLeftToRight = listItem->writingMode().isLogicalLeftInlineStart();
         auto isOnLineStart = listItemIsLeftToRight == isLeftToRight;
         auto markerEdge = isOnLineStart ? lineStartEdge : listItemIsLeftToRight ? lineBoxLogicalRect.x() : lineBoxLogicalRect.maxX();
-        auto markerMarginStart = marker->marginStart(listItem->writingMode()).toFloat();
-        auto markerLogicalLeft = listItemIsLeftToRight ? markerEdge + markerMarginStart : markerEdge - markerMarginStart - marker->logicalWidth().toFloat();
+        auto markerOffsetFromLineStart = outsideMarkerOffsetFromLineStart(*marker).toFloat();
+        auto markerLogicalLeft = listItemIsLeftToRight ? markerEdge + markerOffsetFromLineStart : markerEdge - markerOffsetFromLineStart - marker->logicalWidth().toFloat();
         auto topLeft = FloatPoint { markerLogicalLeft, markerLogicalTop };
-        listItem->setExcludedMarkerPosition({ flow(), topLeft, isOnLineStart && isLineStartConstrainedByFloat });
+        listItem->setOutsideMarkerPosition({ flow(), topLeft, isOnLineStart && isLineStartConstrainedByFloat });
     }
 }
 
@@ -618,9 +608,10 @@ std::optional<LayoutRect> LineLayout::layout(RenderBlockFlow::MarginInfo& margin
     if (forcedFullLayout == ForceFullLayout::Yes && m_lineDamage)
         Layout::InlineInvalidation::resetInlineDamage(*m_lineDamage);
 
-    preparePlacedFloats();
-
+    auto parentBlockFormattingState = Layout::BlockFormattingState { protect(flow())->placedFloats() };
+    auto& placedFloats = parentBlockFormattingState.placedFloats();
     auto isPartialLayout = Layout::InlineInvalidation::mayOnlyNeedPartialLayout(m_lineDamage.get());
+    auto layoutStartLineIndex = isPartialLayout ? m_lineDamage->layoutStartPosition()->lineIndex : 0;
     if (!isPartialLayout) {
         // FIXME: Partial layout should not rely on previous inline display content.
         clearInlineContent();
@@ -628,7 +619,7 @@ std::optional<LayoutRect> LineLayout::layout(RenderBlockFlow::MarginInfo& margin
 
     ASSERT(m_inlineContentConstraints);
     auto intrusiveInitialLetterBottom = [&]() -> std::optional<LayoutUnit> {
-        if (auto lowestInitialLetterLogicalBottom = flow().lowestInitialLetterLogicalBottom())
+        if (auto lowestInitialLetterLogicalBottom = protect(flow())->lowestInitialLetterLogicalBottom())
             return { *lowestInitialLetterLogicalBottom - m_inlineContentConstraints->logicalTop() };
         return { };
     };
@@ -653,7 +644,7 @@ std::optional<LayoutRect> LineLayout::layout(RenderBlockFlow::MarginInfo& margin
         renderTreeLayoutState.setLineClamp(lineClamp);
     }
     auto parentBlockLayoutState = Layout::BlockLayoutState {
-        ensureBlockFormattingState().placedFloats(),
+        placedFloats,
         Layout::IntegrationUtils::toMarginState(marginInfo),
         lineClamp(flow()),
         textBoxTrim(flow()),
@@ -663,24 +654,26 @@ std::optional<LayoutRect> LineLayout::layout(RenderBlockFlow::MarginInfo& margin
     };
     auto inlineFormattingContext = Layout::InlineFormattingContext { protect(rootLayoutBox()), protect(layoutState()), parentBlockLayoutState };
     // Temporary, integration only.
-    auto excludedMarkers = excludedMarkersForFirstFormattedLine(inlineFormattingContext.layoutState());
+    auto outsideMarkers = outsideMarkersForFirstFormattedLine(inlineFormattingContext.layoutState());
 
     auto layoutResult = inlineFormattingContext.layout(inlineContentConstraints(), m_lineDamage.get());
 
     // No layout result with the line-clamp budget used up means all the inline content was discarded.
     auto didDiscardContent = layoutResult ? layoutResult->lineClamp.didDiscardContent : inlineFormattingContext.formattingUtils().shouldDiscardRemainingContentInBlockDirection();
-    auto repaintRect = constructContent(inlineFormattingContext.layoutState(), WTF::move(layoutResult));
+    auto repaintRect = constructContent(parentBlockFormattingState, inlineFormattingContext.layoutState(), WTF::move(layoutResult));
 
-    setExcludedMarkerPositions(excludedMarkers);
+    setOutsideMarkerPositions(parentBlockFormattingState, outsideMarkers);
 
     m_lineDamage = { };
 
-    auto adjustments = adjustContentForPagination(parentBlockLayoutState, isPartialLayout);
+    auto adjustments = adjustContentForPagination(parentBlockFormattingState, parentBlockLayoutState, isPartialLayout, layoutStartLineIndex);
 
-    updateRenderTreePositions(adjustments, inlineFormattingContext.layoutState(), didDiscardContent);
+    updateRenderTreePositions(parentBlockFormattingState, adjustments, didDiscardContent, layoutStartLineIndex);
 
     if (m_lineDamage) {
         // Pagination may require another layout pass.
+        if (auto restartPosition = m_lineDamage->layoutStartPosition())
+            removeFloatsPlacedByLines(placedFloats, restartPosition->lineIndex);
         layout(marginInfo);
 
         ASSERT(!m_lineDamage);
@@ -696,7 +689,7 @@ std::optional<LayoutRect> LineLayout::layout(RenderBlockFlow::MarginInfo& margin
     return isPartialLayout ? std::optional { LayoutRect { repaintRect } } : std::nullopt;
 }
 
-FloatRect LineLayout::constructContent(const Layout::InlineLayoutState& inlineLayoutState, std::unique_ptr<Layout::InlineLayoutResult>&& layoutResult)
+FloatRect LineLayout::constructContent(Layout::BlockFormattingState& parentBlockFormattingState, const Layout::InlineLayoutState& inlineLayoutState, std::unique_ptr<Layout::InlineLayoutResult>&& layoutResult)
 {
     ensureInlineContent().setContentMayHaveInkOverflow(inlineLayoutState.contentMayHaveInkOverflow());
     m_inlineContent->setContentFitsWithinMaximumLines(layoutResult && layoutResult->lineClamp.contentFitsWithinMaximumLines);
@@ -710,7 +703,7 @@ FloatRect LineLayout::constructContent(const Layout::InlineLayoutState& inlineLa
     m_inlineContent->shrinkToFit();
 
     ensureInlineContentCache().inlineItems().shrinkToFit();
-    ensureBlockFormattingState().shrinkToFit();
+    parentBlockFormattingState.placedFloats().shrinkToFit();
 
     // FIXME: These needs to be incorporated into the partial damage.
     auto offsetAndGaps = m_inlineContent->firstLinePaginationOffset() + m_inlineContent->clearBeforeAfterGaps();
@@ -756,13 +749,14 @@ void LineLayout::setLayoutInfoForTesting(std::unique_ptr<LayoutInfoForTesting>&&
     m_layoutInfoForTesting = WTF::move(layoutInfo);
 }
 
-void LineLayout::updateRenderTreePositions(const Vector<LineAdjustment>& lineAdjustments, const Layout::InlineLayoutState& inlineLayoutState, bool didDiscardContent)
+void LineLayout::updateRenderTreePositions(const Layout::BlockFormattingState& parentBlockFormattingState, const Vector<LineAdjustment>& lineAdjustments, bool didDiscardContent, size_t layoutStartLineIndex)
 {
     if (!m_inlineContent && !didDiscardContent)
         return;
 
     CheckedRef blockFlow = flow();
-    auto placedFloatsWritingMode = ensureBlockFormattingState().placedFloats().blockFormattingContextRoot().style().writingMode();
+    auto& placedFloats = parentBlockFormattingState.placedFloats();
+    auto placedFloatsWritingMode = placedFloats.blockFormattingContextRoot().style().writingMode();
 
     auto visualAdjustmentOffset = [&](auto lineIndex) {
         if (lineAdjustments.isEmpty())
@@ -802,16 +796,16 @@ void LineLayout::updateRenderTreePositions(const Vector<LineAdjustment>& lineAdj
         }
     }
 
-    HashMap<CheckedRef<const Layout::Box>, LayoutSize> floatPaginationOffsetMap;
+    // Pagination moved these floats with their lines (see adjustFloatPositionsForPagination()).
+    HashSet<CheckedRef<const Layout::Box>> floatsOnPaginatedLines;
     if (!lineAdjustments.isEmpty()) {
-        for (auto& floatItem : ensureBlockFormattingState().placedFloats().list()) {
-            if (!floatItem.layoutBox() || !floatItem.placedByLine())
-                continue;
-            auto adjustmentOffset = visualAdjustmentOffset(*floatItem.placedByLine());
-            floatPaginationOffsetMap.add(*floatItem.layoutBox(), adjustmentOffset);
+        for (auto& floatItem : placedFloats.list()) {
+            if (floatItem.placedByLine() && *floatItem.placedByLine() >= layoutStartLineIndex)
+                floatsOnPaginatedLines.add(floatItem.layoutBox());
         }
     }
 
+    auto hasFloats = false;
     for (CheckedRef layoutBox : formattingContextBoxes(rootLayoutBox())) {
         if (didDiscardContent) {
             CheckedRef renderer = *layoutBox->rendererForIntegration();
@@ -837,20 +831,9 @@ void LineLayout::updateRenderTreePositions(const Vector<LineAdjustment>& lineAdj
                 continue;
             }
             renderer->setIsClippedByLineClamp(LineClampUpdater::isInsideLineClampContainer(renderer));
-            auto isInitialLetter = layoutBox->style().pseudoElementType() == PseudoElementType::FirstLetter;
             auto& floatingObject = blockFlow->insertFloatingBox(renderer);
+            hasFloats = true;
             auto [marginBoxVisualRect, borderBoxVisualRect] = Layout::IntegrationUtils::toMarginAndBorderBoxVisualRect(logicalGeometry, m_inlineContentConstraints->formattingRootBorderBoxSize(), placedFloatsWritingMode);
-
-            auto paginationOffset = floatPaginationOffsetMap.getOptional(layoutBox);
-            if (paginationOffset) {
-                marginBoxVisualRect.move(*paginationOffset);
-                borderBoxVisualRect.move(*paginationOffset);
-            }
-            if (isInitialLetter) {
-                auto firstLineTrim = LayoutUnit { inlineLayoutState.firstLineStartTrimForInitialLetter() };
-                marginBoxVisualRect.move(0_lu, -firstLineTrim);
-                borderBoxVisualRect.move(0_lu, -firstLineTrim);
-            }
 
             blockFlow->placeFloatingBox(floatingObject, marginBoxVisualRect, { borderBoxVisualRect.x() - marginBoxVisualRect.x(), borderBoxVisualRect.y() - marginBoxVisualRect.y() });
 
@@ -865,7 +848,7 @@ void LineLayout::updateRenderTreePositions(const Vector<LineAdjustment>& lineAdj
                     renderer->repaint();
             }
 
-            if (paginationOffset)
+            if (floatsOnPaginatedLines.contains(layoutBox))
                 relayoutAfterPaginationOffset(renderer);
 
             continue;
@@ -875,23 +858,20 @@ void LineLayout::updateRenderTreePositions(const Vector<LineAdjustment>& lineAdj
             ASSERT(renderer->layer());
             CheckedRef layer = *renderer->layer();
             auto borderBoxLogicalTopLeft = Layout::BoxGeometry::borderBoxTopLeft(logicalGeometry);
-
-            if (layoutBox->style().originalDisplay().isInlineType()) {
-                auto previousStaticPosition = LayoutPoint { layer->staticInlinePosition(), layer->staticBlockPosition() };
-                auto delta = borderBoxLogicalTopLeft - previousStaticPosition;
-                auto isHorizontalWritingMode = blockFlow->writingMode().isHorizontal();
-                auto inlineDelta = layoutBox->style().hasStaticInlinePosition(isHorizontalWritingMode) ? delta.width() : 0_lu;
-                auto blockDelta = layoutBox->style().hasStaticBlockPosition(isHorizontalWritingMode) ? delta.height() : 0_lu;
-
-                blockFlow->setStaticInlinePositionForChild(renderer, borderBoxLogicalTopLeft.x());
-                renderer->move(isHorizontalWritingMode ? inlineDelta : blockDelta, isHorizontalWritingMode ? blockDelta : inlineDelta);
-            }
+            auto previousStaticPosition = LayoutPoint { layer->staticInlinePosition(), layer->staticBlockPosition() };
+            auto delta = borderBoxLogicalTopLeft - previousStaticPosition;
+            auto isHorizontalWritingMode = blockFlow->writingMode().isHorizontal();
+            auto inlineDelta = layoutBox->style().hasStaticInlinePosition(isHorizontalWritingMode) ? delta.width() : 0_lu;
+            auto blockDelta = layoutBox->style().hasStaticBlockPosition(isHorizontalWritingMode) ? delta.height() : 0_lu;
+            renderer->move(isHorizontalWritingMode ? inlineDelta : blockDelta, isHorizontalWritingMode ? blockDelta : inlineDelta);
 
             layer->setStaticBlockPosition(borderBoxLogicalTopLeft.y());
             layer->setStaticInlinePosition(borderBoxLogicalTopLeft.x());
             continue;
         }
     }
+    if (m_inlineContent)
+        m_inlineContent->setHasFloats(hasFloats);
 }
 
 bool LineLayout::layoutSVGText()
@@ -974,80 +954,20 @@ FloatRect LineLayout::applySVGTextFragments()
 
     popParent(nullptr);
 
-    // Move so the top-left text box is at (0, 0).
+    // Move the boxes into the local coordinate system of the RenderSVGText. In LBSE its origin is
+    // RenderSVGText::nominalSVGLayoutLocation(), the floored top-left of the text boundaries.
+    auto origin = fullBoundaries.location();
+    if (flow().settings().layerBasedSVGEngineEnabled())
+        origin = flooredLayoutPoint(origin);
     for (auto& box : boxes) {
-        box.moveHorizontally(-fullBoundaries.x());
-        box.moveVertically(-fullBoundaries.y());
+        box.moveHorizontally(-origin.x());
+        box.moveVertically(-origin.y());
     }
 
     if (lines.size())
-        lines[0].setLineBoxRectForSVGText(FloatRect { { }, fullBoundaries.size() });
+        lines[0].setLineBoxRectForSVGText(FloatRect { toFloatPoint(fullBoundaries.location() - origin), fullBoundaries.size() });
 
     return fullBoundaries;
-}
-
-void LineLayout::preparePlacedFloats()
-{
-    auto& placedFloats = ensureBlockFormattingState().placedFloats();
-    placedFloats.clear();
-
-    if (!protect(flow())->containsFloats())
-        return;
-
-    auto placedFloatsWritingMode = placedFloats.blockFormattingContextRoot().style().writingMode();
-    auto placedFloatsIsLeftToRight = placedFloatsWritingMode.isLogicalLeftInlineStart();
-    auto isHorizontalWritingMode = placedFloatsWritingMode.isHorizontal();
-    for (auto& floatingObject : *flow().floatingObjectSet()) {
-        if (!floatingObject->renderer())
-            continue;
-
-        auto& visualRect = floatingObject->frameRect();
-
-        auto usedPosition = floatingObject->renderer()->usedStyle().floating();
-        auto logicalPosition = (usedPosition == UsedFloat::Left) == placedFloatsIsLeftToRight ? Layout::PlacedFloats::Item::Position::Start : Layout::PlacedFloats::Item::Position::End;
-
-        auto boxGeometry = Layout::BoxGeometry { };
-        auto logicalRect = [&] {
-            // FIXME: We are flooring here for legacy compatibility. See FloatingObjects::intervalForFloatingObject and RenderBlockFlow::clearFloats.
-            auto logicalTop = isHorizontalWritingMode ? LayoutUnit(visualRect.y().floor()) : visualRect.x();
-            auto logicalLeft = isHorizontalWritingMode ? visualRect.x() : LayoutUnit(visualRect.y().floor());
-            auto logicalHeight = (isHorizontalWritingMode ? LayoutUnit(visualRect.maxY().floor()) : visualRect.maxX()) - logicalTop;
-            auto logicalWidth = (isHorizontalWritingMode ? visualRect.maxX() : LayoutUnit(visualRect.maxY().floor())) - logicalLeft;
-            if (!placedFloatsIsLeftToRight) {
-                auto rootBorderBoxWidth = m_inlineContentConstraints->visualLeft() + m_inlineContentConstraints->horizontal().logicalWidth + m_inlineContentConstraints->horizontal().logicalLeft;
-                logicalLeft = rootBorderBoxWidth - (logicalLeft + logicalWidth);
-            }
-            return LayoutRect { logicalLeft, logicalTop, logicalWidth, logicalHeight };
-        }();
-
-        auto logicalMargin = [&]() -> Layout::BoxGeometry::Edges {
-            auto borderBoxLogicalSize = floatingObject->renderer()->borderBoxSize();
-            if (!isHorizontalWritingMode)
-                borderBoxLogicalSize = borderBoxLogicalSize.transposedSize();
-            auto marginOffset = floatingObject->marginOffset();
-            auto marginBefore = isHorizontalWritingMode ? marginOffset.height() : marginOffset.width();
-            auto marginOnLogicalLeft = isHorizontalWritingMode ? marginOffset.width() : marginOffset.height();
-            auto marginOnLogicalRight = logicalRect.width() - marginOnLogicalLeft - borderBoxLogicalSize.width();
-            if (!placedFloatsIsLeftToRight)
-                std::swap(marginOnLogicalLeft, marginOnLogicalRight);
-            return { { marginOnLogicalLeft, marginOnLogicalRight }, { marginBefore, logicalRect.height() - marginBefore - borderBoxLogicalSize.height() } };
-        }();
-        auto borderBoxLogicalTopLeft = logicalRect.location() + LayoutSize { logicalMargin.horizontal.start, logicalMargin.vertical.before };
-
-        boxGeometry.setTopLeft(borderBoxLogicalTopLeft);
-        boxGeometry.setContentBoxWidth(logicalRect.width() - logicalMargin.width());
-        boxGeometry.setContentBoxHeight(logicalRect.height() - logicalMargin.height());
-        boxGeometry.setBorder({ });
-        boxGeometry.setPadding({ });
-        boxGeometry.setHorizontalMargin(logicalMargin.horizontal);
-        boxGeometry.setVerticalMargin(logicalMargin.vertical);
-
-        CheckedPtr floatRenderer = floatingObject->renderer();
-        auto shapeOutsideInfo = floatRenderer->shapeOutsideInfo();
-        RefPtr shape = shapeOutsideInfo ? &shapeOutsideInfo->computedShape() : nullptr;
-
-        placedFloats.add({ logicalPosition, boxGeometry, borderBoxLogicalTopLeft, WTF::move(shape) });
-    }
 }
 
 bool LineLayout::isPaginated() const
@@ -1308,7 +1228,7 @@ LayoutUnit LineLayout::baselineForLine(const InlineDisplay::Line& line) const
     }
 }
 
-Vector<LineAdjustment> LineLayout::adjustContentForPagination(const Layout::BlockLayoutState& blockLayoutState, bool isPartialLayout)
+Vector<LineAdjustment> LineLayout::adjustContentForPagination(Layout::BlockFormattingState& parentBlockFormattingState, const Layout::BlockLayoutState& blockLayoutState, bool isPartialLayout, size_t layoutStartLineIndex)
 {
     ASSERT(!m_lineDamage);
 
@@ -1320,10 +1240,11 @@ Vector<LineAdjustment> LineLayout::adjustContentForPagination(const Layout::Bloc
         return { };
 
     bool allowLayoutRestart = !isPartialLayout;
-    auto [adjustments, layoutRestartLine] = computeAdjustmentsForPagination(*m_inlineContent, ensureBlockFormattingState().placedFloats(), allowLayoutRestart, blockLayoutState, protect(flow()));
+    auto [adjustments, layoutRestartLine] = computeAdjustmentsForPagination(*m_inlineContent, parentBlockFormattingState.placedFloats(), layoutStartLineIndex, allowLayoutRestart, blockLayoutState, protect(flow()));
 
     if (!adjustments.isEmpty()) {
         adjustLinePositionsForPagination(*m_inlineContent, adjustments);
+        adjustFloatPositionsForPagination(parentBlockFormattingState.placedFloats(), protect(this->layoutState()), adjustments, layoutStartLineIndex);
         m_inlineContent->setFirstLinePaginationOffset(adjustments[0].offset);
     }
 
@@ -1334,7 +1255,7 @@ Vector<LineAdjustment> LineLayout::adjustContentForPagination(const Layout::Bloc
             m_lineDamage = { };
     }
 
-    return adjustments;
+    return WTF::move(adjustments);
 }
 
 void LineLayout::collectOverflow()
@@ -1571,7 +1492,7 @@ void LineLayout::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset, con
             return;
         if (!layerRenderer) {
             // Shortcut block-only painting.
-            Paint::BlockPainter { protect(flow()), paintInfo, paintOffset }.paintBlockLevelContentInInline();
+            Paint::BlockPainter::paintBlockLevelContentInInline(protect(flow()), paintInfo, paintOffset);
             return;
         }
     }
@@ -1694,16 +1615,16 @@ void LineLayout::shiftLinesByInBlockDirection(LayoutUnit blockShift)
     for (size_t lineIndex = 0; lineIndex < displayContent.lines.size(); ++lineIndex)
         displayContent.moveLineInBlockDirection(lineIndex, blockShift);
 
-    // An excluded marker is on one of these lines without being part of the content that moves with them, so the
-    // position it was given has to move too (see RenderListItem::placeExcludedMarker). Nested list items can have
+    // An outside marker is on one of these lines without being part of the content that moves with them, so the
+    // position it was given has to move too (see RenderListItem::placeOutsideMarker). Nested list items can have
     // their markers on the same line.
-    for (auto& listItemWithExcludedMarker : flow().view().frameView().layoutContext().listItemsWithExcludedMarker()) {
-        CheckedPtr listItem = listItemWithExcludedMarker.get();
-        auto excludedPosition = listItem->excludedMarkerPosition();
-        if (!excludedPosition || excludedPosition->firstFormattedLineRoot.get() != &flow())
+    for (auto& listItemWithOutsideMarker : flow().view().frameView().layoutContext().listItemsWithOutsideMarker()) {
+        CheckedPtr listItem = listItemWithOutsideMarker.get();
+        auto markerPosition = listItem->outsideMarkerPosition();
+        if (!markerPosition || markerPosition->firstFormattedLineRoot.get() != &flow())
             continue;
-        excludedPosition->topLeft.move(0, blockShift.toFloat());
-        listItem->setExcludedMarkerPosition(WTF::move(*excludedPosition));
+        markerPosition->topLeft.move(0, blockShift.toFloat());
+        listItem->setOutsideMarkerPosition(WTF::move(*markerPosition));
     }
 
     auto deltaX = isHorizontalWritingMode ? 0_lu : blockShift;
@@ -1898,15 +1819,6 @@ Layout::InlineDamage& LineLayout::ensureLineDamage()
     return *m_lineDamage;
 }
 
-Layout::BlockFormattingState& LineLayout::ensureBlockFormattingState()
-{
-    if (!m_blockFormattingState) {
-        CheckedRef layoutState = this->layoutState();
-        m_blockFormattingState = &layoutState->ensureBlockFormattingState(protect(rootLayoutBox()));
-    }
-    return *m_blockFormattingState;
-}
-
 Layout::InlineContentCache& LineLayout::ensureInlineContentCache()
 {
     if (!m_inlineContentCache) {
@@ -1935,6 +1847,46 @@ bool LineLayout::hasBlocks() const
     return m_inlineContent && m_inlineContent->hasBlockLevelBoxes();
 }
 
+bool LineLayout::hasFloats() const
+{
+    return m_inlineContent && m_inlineContent->hasFloats();
+}
+
+Vector<CheckedRef<RenderBox>> LineLayout::floatsAndBlockLevelBoxesInTreeOrder() const
+{
+    auto isInsideInlineBoxWithSelfPaintingLayer = [&](const Layout::Box& layoutBox) {
+        for (CheckedPtr ancestor = &layoutBox.parent(); ancestor != &rootLayoutBox(); ancestor = &ancestor->parent()) {
+            if (CheckedPtr inlineBox = dynamicDowncast<RenderLayerModelObject>(ancestor->rendererForIntegration()); inlineBox && inlineBox->hasSelfPaintingLayer())
+                return true;
+        }
+        return false;
+    };
+
+    auto isFullyTruncated = [&](const Layout::Box& layoutBox) {
+        if (!m_inlineContent)
+            return false;
+        auto* box = m_inlineContent->firstBoxForLayoutBox(layoutBox);
+        return box && box->isFullyTruncated();
+    };
+
+    // Floats have no display boxes, so their order among the block-level boxes comes from the layout tree.
+    auto boxes = Vector<CheckedRef<RenderBox>> { };
+    for (CheckedRef layoutBox : formattingContextBoxes(rootLayoutBox())) {
+        if (layoutBox->isOutOfFlowPositioned())
+            continue;
+        if (!layoutBox->isFloatingPositioned()) {
+            // Atomic inline-level boxes are painted and hit tested in the foreground phase.
+            if (!layoutBox->isBlockLevelBox())
+                continue;
+            // Like InlineContentPainter. The layer of an inline box paints and hit tests the block-level boxes inside it (see LayerPaintScope).
+            if (isInsideInlineBoxWithSelfPaintingLayer(layoutBox) || isFullyTruncated(layoutBox))
+                continue;
+        }
+        boxes.append(CheckedRef { downcast<RenderBox>(*layoutBox->rendererForIntegration()) });
+    }
+    return boxes;
+}
+
 #if ENABLE(TREE_DEBUGGING)
 void LineLayout::outputLineTree(WTF::TextStream& stream, size_t depth) const
 {
@@ -1943,5 +1895,4 @@ void LineLayout::outputLineTree(WTF::TextStream& stream, size_t depth) const
 }
 #endif
 
-}
 }

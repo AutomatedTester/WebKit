@@ -1343,7 +1343,7 @@ WebViewImpl::WebViewImpl(WKWebView *view, WebProcessPool& processPool, Ref<API::
     , m_page(processPool.createWebPage(m_pageClient, WTF::move(configuration)))
     , m_needsViewFrameInWindowCoordinates(false)
     , m_intrinsicContentSize(CGSizeMake(NSViewNoIntrinsicMetric, NSViewNoIntrinsicMetric))
-    , m_layoutStrategy([WKViewLayoutStrategy layoutStrategyWithPage:m_page.get() view:view viewImpl:*this mode:kWKLayoutModeViewSize])
+    , m_layoutStrategy(adoptNS([[WKViewLayoutStrategy alloc] initWithWebView:view mode:kWKLayoutModeViewSize]))
     , m_undoTarget(adoptNS([[WKEditorUndoTarget alloc] init]))
     , m_windowVisibilityObserver(adoptNS([[WKWindowVisibilityObserver alloc] initWithView:view impl:*this]))
     , m_accessibilitySettingsObserver(adoptNS([[WKAccessibilitySettingsObserver alloc] initWithImpl:*this]))
@@ -1788,15 +1788,11 @@ bool WebViewImpl::isFocused() const
 void WebViewImpl::viewWillStartLiveResize()
 {
     m_page->viewWillStartLiveResize();
-
-    [m_layoutStrategy willStartLiveResize];
 }
 
 void WebViewImpl::viewDidEndLiveResize()
 {
     m_page->viewWillEndLiveResize();
-
-    [m_layoutStrategy didEndLiveResize];
 }
 
 static WKPDFHUDViewAccessibilityDisplayModeState platformAccessibilityDisplayModeState(PDFAccessibilityDisplayModeState state)
@@ -1952,21 +1948,10 @@ void WebViewImpl::setFrameSize(CGSize)
 #if ENABLE(HORIZONTAL_BANNER_VIEW_OVERLAYS)
     updateWebContentDistancesFromEdges();
 #endif
-}
 
-void WebViewImpl::disableFrameSizeUpdates()
-{
-    [m_layoutStrategy disableFrameSizeUpdates];
-}
-
-void WebViewImpl::enableFrameSizeUpdates()
-{
-    [m_layoutStrategy enableFrameSizeUpdates];
-}
-
-bool WebViewImpl::frameSizeUpdatesDisabled() const
-{
-    return [m_layoutStrategy frameSizeUpdatesDisabled];
+#if HAVE(WINDOW_CAPTURE)
+    m_page->updateTabCaptureWindowSize();
+#endif
 }
 
 void WebViewImpl::setFrameAndScrollBy(CGRect frame, CGSize scrollDelta)
@@ -2256,8 +2241,12 @@ void WebViewImpl::setLayoutMode(WKLayoutMode layoutMode)
     if (layoutMode == [m_layoutStrategy layoutMode])
         return;
 
+    RetainPtr view = m_view.get();
+    if (!view)
+        return;
+
     [m_layoutStrategy willChangeLayoutStrategy];
-    m_layoutStrategy = [WKViewLayoutStrategy layoutStrategyWithPage:m_page.get() view:m_view.get().get() viewImpl:*this mode:layoutMode];
+    m_layoutStrategy = adoptNS([[WKViewLayoutStrategy alloc] initWithWebView:view.get() mode:layoutMode]);
 }
 
 bool WebViewImpl::supportsArbitraryLayoutModes() const
@@ -5610,7 +5599,7 @@ void WebViewImpl::removeTextEffectForID(NSUUID *uuid)
 
 #endif // ENABLE(WRITING_TOOLS)
 
-ViewGestureController& WebViewImpl::ensureGestureController()
+ViewGestureController& WebViewImpl::ensureGestureController() LIFETIME_BOUND
 {
     if (!m_gestureController)
         m_gestureController = ViewGestureController::create(m_page);
@@ -6137,9 +6126,9 @@ void WebViewImpl::insertText(id string, NSRange replacementRange)
         WebCore::collectDictationTextAlternatives(attributedString, dictationAlternatives);
         registerUndoGroup = WebCore::shouldRegisterInsertionUndoGroup(attributedString);
         // FIXME: We ignore most attributes from the string, so for example inserting from Character Palette loses font and glyph variation data.
-        text = [string string];
+        text = [attributedString string];
     } else
-        text = string;
+        text = checked_objc_cast<NSString>(string);
 
     m_isTextInsertionReplacingSoftSpace = false;
     if (m_softSpaceRange.location != NSNotFound && (replacementRange.location == NSMaxRange(m_softSpaceRange) || replacementRange.location == NSNotFound) && !replacementRange.length && [[NSSpellChecker sharedSpellChecker] deletesAutospaceBeforeString:text.get() language:nil]) {
@@ -6603,9 +6592,9 @@ void WebViewImpl::setMarkedText(id string, NSRange selectedRange, NSRange replac
     RetainPtr<NSString> text;
 
     if (isAttributedString) {
-        // FIXME: We ignore most attributes from the string, so an input method cannot specify e.g. a font or a glyph variation.
-        text = [string string];
         RetainPtr attributedString = checked_objc_cast<NSAttributedString>(string);
+        // FIXME: We ignore most attributes from the string, so an input method cannot specify e.g. a font or a glyph variation.
+        text = [attributedString string];
 #if HAVE(REDESIGNED_TEXT_CURSOR)
         if (shouldUseHighlightsForMarkedText(attributedString))
             highlights = compositionHighlights(attributedString);
@@ -6613,7 +6602,7 @@ void WebViewImpl::setMarkedText(id string, NSRange selectedRange, NSRange replac
 #endif
             underlines = compositionUnderlines(attributedString);
     } else {
-        text = string;
+        text = checked_objc_cast<NSString>(string);
         underlines.append(WebCore::CompositionUnderline(0, [text length], WebCore::CompositionUnderlineColor::TextColor, WebCore::Color::black, false));
     }
 
@@ -7919,7 +7908,7 @@ void WebViewImpl::endPreviewPanelControl(QLPreviewPanel *panel)
 void WebViewImpl::handleClickForDataDetectionResult(const WebCore::DataDetectorElementInfo& info, const WebCore::IntPoint& clickLocation)
 {
 #if ENABLE(REVEAL)
-    m_revealItemPresenter = adoptNS([[WKRevealItemPresenter alloc] initWithWebViewImpl:*this item:adoptNS([PAL::allocRVItemInstance() initWithDDResult:info.result.get()]).get() frame:info.elementBounds menuLocation:clickLocation]);
+    m_revealItemPresenter = adoptNS([[WKRevealItemPresenter alloc] initWithWebView:protect(view()) item:adoptNS([PAL::allocRVItemInstance() initWithDDResult:info.result.get()]).get() frame:info.elementBounds menuLocation:clickLocation]);
     [m_revealItemPresenter setShouldUseDefaultHighlight:NO];
     [protect(m_revealItemPresenter) showContextMenu];
 #else

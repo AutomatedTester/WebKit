@@ -770,7 +770,7 @@ Ref<Element> Element::cloneElementWithChildren(Document& document, CustomElement
 Ref<Element> Element::cloneElementWithoutChildren(Document& document, CustomElementRegistry* fallbackRegistry) const
 {
     RefPtr registry = CustomElementRegistry::registryForElement(*this);
-    if (!registry)
+    if (!registry && !keepsCustomElementRegistryNull())
         registry = fallbackRegistry;
     if (registry && !registry->isScoped() && registry != document.customElementRegistry())
         registry = document.effectiveGlobalCustomElementRegistry();
@@ -783,7 +783,10 @@ Ref<Element> Element::cloneElementWithoutChildren(Document& document, CustomElem
 
     clone->cloneDataFromElement(*this);
 
-    if (!registry && document.customElementRegistry())
+    if (keepsCustomElementRegistryNull()) [[unlikely]] {
+        clone->setUsesNullCustomElementRegistry();
+        clone->setKeepsCustomElementRegistryNull();
+    } else if (!registry && document.customElementRegistry())
         clone->setUsesNullCustomElementRegistry();
 
     return clone;
@@ -957,6 +960,31 @@ bool Element::hasFocusableStyle() const
     return isFocusableStyle(style.get());
 }
 
+// https://w3c.github.io/svgwg/svg2-draft/render.html#TermNeverRenderedElement
+// https://drafts.csswg.org/filter-effects-1/#FilterElement
+static bool isNeverRenderedSVGElement(const Element& element)
+{
+    switch (element.elementName()) {
+    case ElementNames::SVG::clipPath:
+    case ElementNames::SVG::defs:
+    case ElementNames::SVG::desc:
+    case ElementNames::SVG::filter:
+    case ElementNames::SVG::linearGradient:
+    case ElementNames::SVG::marker:
+    case ElementNames::SVG::mask:
+    case ElementNames::SVG::metadata:
+    case ElementNames::SVG::pattern:
+    case ElementNames::SVG::radialGradient:
+    case ElementNames::SVG::script:
+    case ElementNames::SVG::style:
+    case ElementNames::SVG::symbol:
+    case ElementNames::SVG::title:
+        return true;
+    default:
+        return false;
+    }
+}
+
 bool Element::isFocusable() const
 {
     if (!isConnected() || !supportsFocus())
@@ -970,11 +998,15 @@ bool Element::isFocusable() const
             return false;
     }
 
-    // Never-rendered SVG elements (e.g. <defs>, <clipPath>, <symbol>) and any
-    // elements inside them are never rendered and should not be focusable per
-    // the SVG spec. Walk from this element's own renderer upwards so that both
-    // a hidden container and its descendants are rejected.
     // https://w3c.github.io/svgwg/svg2-draft/render.html#Rendered-vs-NonRendered
+    if (is<SVGElement>(*this)) {
+        for (auto* ancestor = parentElementInComposedTree(); ancestor; ancestor = ancestor->parentElementInComposedTree()) {
+            if (isNeverRenderedSVGElement(*ancestor))
+                return false;
+        }
+    }
+
+    // Children of a display: none <g> keep renderers, inside a hidden container.
     for (auto* ancestor = renderer(); ancestor; ancestor = ancestor->parent()) {
         if (ancestor->isRenderSVGHiddenContainer() || ancestor->isLegacyRenderSVGHiddenContainer())
             return false;
@@ -2567,10 +2599,11 @@ void Element::attributeChanged(const QualifiedName& name, const AtomString& oldV
         break;
     }
     case AttributeNames::customelementregistryAttr:
-        if (reason == AttributeModificationReason::Parser && !isDefinedCustomElement()) {
+        if (reason == AttributeModificationReason::Parser && isHTMLElement() && !isDefinedCustomElement()) {
             if (usesScopedCustomElementRegistryMap())
                 CustomElementRegistry::removeFromScopedCustomElementRegistryMap(*this);
             setUsesNullCustomElementRegistry();
+            setKeepsCustomElementRegistryNull();
         }
         break;
     default: {
@@ -3737,10 +3770,8 @@ ShadowRoot& Element::ensureUserAgentShadowRoot()
 ShadowRoot& Element::createUserAgentShadowRoot()
 {
     ASSERT(!userAgentShadowRoot());
-    Ref newShadow = ShadowRoot::create(protect(document()), ShadowRootMode::UserAgent);
-    SUPPRESS_UNCHECKED_LOCAL auto& shadow = newShadow.unsafeGet();
-    addShadowRoot(WTF::move(newShadow));
-    return shadow;
+    addShadowRoot(ShadowRoot::create(protect(document()), ShadowRootMode::UserAgent));
+    return *userAgentShadowRoot();
 }
 
 inline void Node::setCustomElementState(CustomElementState state)
@@ -3826,12 +3857,9 @@ CustomElementRegistry* Element::customElementRegistry() const
 CustomElementDefaultARIA& Element::customElementDefaultARIA()
 {
     ASSERT(isPrecustomizedOrDefinedCustomElement());
-    CheckedPtr defaultARIA = elementRareData()->customElementDefaultARIA();
-    if (!defaultARIA) {
+    if (!elementRareData()->customElementDefaultARIA())
         elementRareData()->initializeCustomElementDefaultARIA(makeUnique<CustomElementDefaultARIA>());
-        defaultARIA = elementRareData()->customElementDefaultARIA();
-    }
-    return *defaultARIA.unsafeGet();
+    return *elementRareData()->customElementDefaultARIA();
 }
 
 CustomElementDefaultARIA* Element::customElementDefaultARIAIfExists() const
@@ -5032,10 +5060,9 @@ const Style::ComputedStyle& Element::resolvePseudoElementStyle(const Style::Pseu
         style->setPseudoElementIdentifier(pseudoElementIdentifier);
     }
 
-    CheckedPtr computedStyle = style.get();
     const_cast<Style::ComputedStyle*>(parentStyle.get())->addPseudoElementStyle(WTF::move(style));
     ASSERT(parentStyle->pseudoElementStyle(pseudoElementIdentifier));
-    return *computedStyle.unsafeGet();
+    return *parentStyle->pseudoElementStyle(pseudoElementIdentifier);
 }
 
 const Style::ComputedStyle* Element::computedStyle(const std::optional<Style::PseudoElementIdentifier>& pseudoElementIdentifier)
@@ -5049,17 +5076,19 @@ const Style::ComputedStyle* Element::computedStyle(const std::optional<Style::Ps
     }
 
     // FIXME: This should call resolveComputedStyle() unconditionally so we check if the style is valid.
+    if (!pseudoElementIdentifier) {
+        if (auto* style = existingComputedStyle())
+            return style;
+        return resolveComputedStyle();
+    }
+
     CheckedPtr style = existingComputedStyle();
     if (!style)
         style = resolveComputedStyle();
 
-    if (pseudoElementIdentifier) {
-        if (auto* cachedPseudoStyle = style->pseudoElementStyle(*pseudoElementIdentifier))
-            return cachedPseudoStyle;
-        return &resolvePseudoElementStyle(*pseudoElementIdentifier);
-    }
-
-    return style.unsafeGet();
+    if (auto* cachedPseudoStyle = style->pseudoElementStyle(*pseudoElementIdentifier))
+        return cachedPseudoStyle;
+    return &resolvePseudoElementStyle(*pseudoElementIdentifier);
 }
 
 // FIXME: The caller should be able to just use computedStyle().
@@ -5090,16 +5119,6 @@ void Element::setChildIndex(unsigned index)
 {
     ElementRareData& rareData = ensureElementRareData();
     rareData.setChildIndex(index);
-}
-
-bool Element::hasFlagsSetDuringStylingOfChildren() const
-{
-    return childrenAffectedByFirstChildRules()
-        || childrenAffectedByLastChildRules()
-        || childrenAffectedByForwardPositionalRules()
-        || descendantsAffectedByForwardPositionalRules()
-        || childrenAffectedByBackwardPositionalRules()
-        || descendantsAffectedByBackwardPositionalRules();
 }
 
 unsigned Element::rareDataChildIndex() const

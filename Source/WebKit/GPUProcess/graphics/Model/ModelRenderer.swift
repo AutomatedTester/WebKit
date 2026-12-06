@@ -52,6 +52,142 @@ final class Renderer {
 
     private var colorAdjustTilePipelineStates: [ColorAdjustTilePipelineKey: any MTLRenderPipelineState] = [:]
 
+    private var portalContentConversionPipelineState: (any MTLComputePipelineState)?
+
+    private static let portalContentConversionShaderSource = """
+        #include <metal_stdlib>
+        using namespace metal;
+
+        struct FilmicSegment {
+            float offsX, offsY, scaleX, scaleY, lnA, B;
+        };
+
+        constant float kWhitePoint = 2.01402664;
+        constant float kScaleY = 0.778939604;
+        constant float kY0 = 0.0420799 * kScaleY;
+        constant float kY1 = 0.3294559 * kScaleY;
+        constant float kHDRGain = 1.5032214035;
+
+        constant FilmicSegment kSegments[3] = {
+            { 0.0,           0.0,        1.0,  kScaleY,  1.60599995,  1.33333337 },
+            { 0.00696447864, 0.0,        1.0,  kScaleY,  0.700136005, 1.0        },
+            { 3.0,           1.16840935, -1.0, -kScaleY, -4.90600586, 4.86833191 }
+        };
+
+        static float decodeSRGB(float v)
+        {
+            return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
+        }
+
+        static float inverseFilmic(float y)
+        {
+            y = clamp(y, 0.0, 1.1683);
+            int index = (y >= kY0 ? 1 : 0) + (y >= kY1 ? 1 : 0);
+            FilmicSegment segment = kSegments[index];
+            float normalized = (y - segment.offsY) / segment.scaleY;
+            if (normalized <= 0.0)
+                return 0.0;
+            float x0 = exp((log(normalized) - segment.lnA) / segment.B);
+            return (x0 / segment.scaleX + segment.offsX) * kWhitePoint;
+        }
+
+        struct Parameters {
+            uint isHDR;
+            uint isOpaque;
+        };
+
+        kernel void convertPortalContent(texture2d<float, access::read> source [[texture(0)]],
+                                         texture2d<float, access::write> destination [[texture(1)]],
+                                         constant Parameters &parameters [[buffer(0)]],
+                                         uint2 position [[thread_position_in_grid]])
+        {
+            float4 pixel = source.read(position);
+            float alpha = parameters.isOpaque ? 1.0 : pixel.a;
+            bool isTransparent = alpha <= 0.0;
+            if (isTransparent) {
+                int2 maximum = int2(source.get_width(), source.get_height()) - 1;
+                float4 neighbors = float4(0.0);
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx)
+                        neighbors += source.read(uint2(clamp(int2(position) + int2(dx, dy), int2(0), maximum)));
+                }
+
+                if (neighbors.a <= 0.0) {
+                    destination.write(float4(0.0), position);
+                    return;
+                }
+
+                pixel = neighbors / neighbors.a;
+                alpha = 1.0;
+            }
+
+            float3 straight = saturate(pixel.rgb / alpha);
+            float3 srgb = float3(decodeSRGB(straight.r), decodeSRGB(straight.g), decodeSRGB(straight.b));
+            float3 target = float3(dot(srgb, float3(0.8224621, 0.1775380, 0.0)),
+                                   dot(srgb, float3(0.0331941, 0.9668058, 0.0)),
+                                   dot(srgb, float3(0.0170827, 0.0723974, 0.9105199)));
+            float3 premultiplied = target * alpha;
+            if (parameters.isHDR)
+                premultiplied /= kHDRGain;
+            float3 scene = float3(inverseFilmic(premultiplied.r), inverseFilmic(premultiplied.g), inverseFilmic(premultiplied.b)) / alpha;
+            destination.write(float4(scene, isTransparent ? 0.0 : alpha), position);
+        }
+        """
+
+    private var portalContentConversionParameterBuffers: [UInt32: any MTLBuffer] = [:]
+
+    private func portalContentConversionParameterBuffer(isOpaque: Bool) -> any MTLBuffer {
+        let isHDR: UInt32 = tonemapEnabled ? 0 : 1
+        let key = isHDR << 1 | (isOpaque ? 1 : 0)
+        if let buffer = portalContentConversionParameterBuffers[key] {
+            return buffer
+        }
+        let values: [UInt32] = [isHDR, isOpaque ? 1 : 0]
+        let buffer = device.makeBuffer(
+            fromSpan: values.span,
+            length: MemoryLayout<UInt32>.stride * values.count,
+            memoryOwner: memoryOwner
+        )
+        portalContentConversionParameterBuffers[key] = buffer
+        return buffer
+    }
+
+    private func portalContentConversionPipeline() throws -> any MTLComputePipelineState {
+        if let portalContentConversionPipelineState {
+            return portalContentConversionPipelineState
+        }
+        let library = try device.makeLibrary(source: Self.portalContentConversionShaderSource, options: nil)
+        guard let function = library.makeFunction(name: "convertPortalContent") else {
+            fatalError("Failed to find convertPortalContent compute function")
+        }
+        let pipelineState = try device.makeComputePipelineState(function: function)
+        portalContentConversionPipelineState = pipelineState
+        return pipelineState
+    }
+
+    func convertPortalContent(
+        source: any MTLTexture,
+        destination: any MTLTexture,
+        isOpaque: Bool,
+        commandBuffer: any MTLCommandBuffer
+    ) throws {
+        let pipelineState = try portalContentConversionPipeline()
+        guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
+            fatalError("Failed to make compute command encoder")
+        }
+
+        encoder.label = "Convert Portal Content"
+        encoder.setComputePipelineState(pipelineState)
+        encoder.setTexture(source, index: 0)
+        encoder.setTexture(destination, index: 1)
+        encoder.setBuffer(portalContentConversionParameterBuffer(isOpaque: isOpaque), offset: 0, index: 0)
+        encoder.dispatchThreads(
+            MTLSize(width: destination.width, height: destination.height, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1)
+        )
+        encoder.endEncoding()
+    }
+
     private static let colorAdjustTileShaderSource = """
         #include <metal_stdlib>
         using namespace metal;
@@ -255,6 +391,7 @@ final class Renderer {
     func setFOV(_ fovYRadians: Float) {
         fovY = fovYRadians
     }
+
 }
 
 #endif

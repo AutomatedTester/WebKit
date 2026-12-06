@@ -28,8 +28,7 @@ fast/sandbox/mac [ Pass ]
 fast/scrolling/mac [ Pass ]
 http/tests/scrolling/mac [ Pass ]
 fast/speechsynthesis/mac [ Pass ]
-[ Sonoma Sequoia Tahoe ] fast/text-extraction [ Pass ]
-[ GoldenGate ] fast/text-extraction [ Skip ]
+fast/text-extraction [ Pass ]
 fast/visual-viewport/tiled-drawing [ Pass ]
 fast/web-share [ Pass ]
 imported/w3c/web-platform-tests/web-share [ Pass ]
@@ -694,6 +693,8 @@ webkit.org/b/173188 fast/mediastream/getUserMedia-grant-persistency3.html [ Pass
 
 webkit.org/b/167757 workers/bomb.html [ Pass Timeout ]
 
+webkit.org/b/332775 [ Debug ] workers/worker-set-delete-terminate-crash.html [ Pass Timeout ]
+
 webkit.org/b/187649 editing/selection/update-selection-by-style-change.html [ Pass ImageOnlyFailure ]
 
 # Touch events are not available on open source bots, thus only tested on Mac.
@@ -791,7 +792,7 @@ http/wpt/cache-storage/cache-quota-after-restart.any.html [ Slow ]
 
 webkit.org/b/181750 imported/w3c/web-platform-tests/service-workers/service-worker/fetch-request-redirect.https.html [ Pass Failure Crash ]
 
-webkit.org/b/181839 [ Debug ] inspector/debugger/breakpoint-action-log.html [ Pass Timeout ]
+webkit.org/b/326556 webkit.org/b/181839 [ Debug ] inspector/debugger/breakpoint-action-log.html [ Failure Timeout ]
 
 webkit.org/b/179352 imported/w3c/web-platform-tests/service-workers/service-worker/windowclient-navigate.https.html [ Pass Failure Slow ]
 
@@ -1229,12 +1230,8 @@ webkit.org/b/325612 [ x86_64 ] http/wpt/webcodecs/webgl-texImage2D-videoFrame-I4
 # Corner-shape box-shadow exceeds its fuzzy pixel count on Intel Mac Pro.
 webkit.org/b/332403 [ x86_64 ] compositing/corner-shape-box-shadow-composited.html [ ImageOnlyFailure ]
 
-# VP9 profile 1/2/3 WebM playback never produces a frame on Intel Mac Pro.
-webkit.org/b/332406 [ Sequoia x86_64 ] media/media-vp9-yuv422p10.html [ Pass ImageOnlyFailure Timeout ]
-webkit.org/b/332406 [ x86_64 ] http/wpt/media/media-vp9-yuv422p8.html [ Failure ]
-webkit.org/b/332406 [ x86_64 ] webgl/video-formats/upload-path-vp9-p2-420-10bit-pq-videorange.html [ Timeout ]
-webkit.org/b/332406 [ x86_64 ] fast/webgpu/external-texture-10bit-video.html [ Timeout ]
-webkit.org/b/332406 media/video-with-alpha-10bit.html [ Failure Timeout ]
+# The expected results record the format null of the hardware decoder's compressed frames; the software decoder's are I420P10.
+webkit.org/b/332757 [ x86_64 ] webgl/video-formats/upload-path-vp9-p2-420-10bit-pq-videorange.html [ Failure ]
 
 # WebGPU render bundle replay with dynamic offsets and frag_depth produces wrong results on Intel GPUs.
 webkit.org/b/332407 [ x86_64 ] fast/webgpu/render-bundle-dynamic-offsets-persist-across-draws.html [ Failure ]
@@ -1242,6 +1239,9 @@ webkit.org/b/332407 [ x86_64 ] fast/webgpu/render-bundle-fragment-depth-after-dy
 
 # Takes about 30 seconds on Intel Macs.
 webkit.org/b/332404 [ x86_64 ] http/wpt/webcodecs/configure-encoder-big-frame-size.html [ Slow ]
+
+# The HEVC Main 10 cases get an encoder error on Intel Macs.
+webkit.org/b/332774 [ x86_64 ] http/wpt/webcodecs/videoEncoder-high-bit-depth.html [ Failure ]
 
 webkit.org/b/259464 fast/events/wheel/redispatched-wheel-event.html [ Pass Failure ]
 
@@ -1375,6 +1375,7 @@ fast/webgpu/nocrash/fuzz-286820.html [ Skip ]
 [ x86_64 ] fast/webgpu/nocrash/fuzz-283196.html [ Skip ]
 [ x86_64 ] fast/webgpu/nocrash/fuzz-283943.html [ Skip ]
 [ x86_64 ] fast/webgpu/nocrash/fuzz-284326.html [ Skip ]
+[ x86_64 ] fast/webgpu/nocrash/fuzz-287519.html [ Skip ]
 [ x86_64 ] fast/webgpu/nocrash/fuzz-293750.html [ Skip ]
 
 [ x86_64 ] fast/webgpu/nocrash/fuzz-145583179.html [ Pass Failure ]
@@ -1488,7 +1489,8 @@ http/tests/webgpu/webgpu/api/validation/capability_checks/limits/maxSamplersPerS
 [ x86_64 ] http/tests/webgpu/webgpu/api/validation/createBindGroup.html [ Skip ]
 
 # shader tests that timeout
-http/tests/webgpu/webgpu/shader/execution/expression/binary/bitwise.html [ Pass Slow ]
+[ Release ] http/tests/webgpu/webgpu/shader/execution/expression/binary/bitwise.html [ Pass Slow ]
+webkit.org/b/332766 [ Debug ] http/tests/webgpu/webgpu/shader/execution/expression/binary/bitwise.html [ Skip ]
 [ arm64 ] http/tests/webgpu/webgpu/shader/execution/expression/binary/f32_matrix_matrix_multiplication.html [ Pass Timeout ]
 
 # One CTS file per test, so the longest in the suite; they clear 150s only outside a parallel run.
@@ -1634,6 +1636,7 @@ webkit.org/b/264001 [ Debug ] imported/w3c/web-platform-tests/requestidlecallbac
 #webkit.org/b/269301  (2X imported/w3c/web-platform-tests/webcodecs/videoFrame (layout-tests) are constant failures)
 [ x86_64 ] imported/w3c/web-platform-tests/webcodecs/videoFrame-createImageBitmap.https.any.html [ Failure ]
 [ x86_64 ] imported/w3c/web-platform-tests/webcodecs/videoFrame-createImageBitmap.https.any.worker.html [ Failure ]
+[ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/manual/imagebitmap/createImageBitmap-colorSpaceConversion.html [ Failure ]
 
 webkit.org/b/268398 [ Sonoma+ ] pdf/pdf-in-iframe-scrolling-tree-after-back.html [ Pass Failure ]
 
@@ -2129,8 +2132,6 @@ http/tests/webgpu/webgpu/web_platform/copyToTexture/image.html [ Pass Timeout ]
 [ x86_64 ] http/tests/webgpu/webgpu/web_platform/copyToTexture/video.html [ Skip ]
 [ Release x86_64 ] http/tests/webgpu/webgpu/web_platform/copyToTexture/ImageData.html [ Skip ]
 
-webkit.org/b/298416 [ Debug ] http/tests/websocket/construct-in-detached-frame.html [ Skip ]
-
 webkit.org/b/299830 imported/w3c/web-platform-tests/storage-access-api/hasStorageAccess-insecure.sub.window.html [ Pass Failure ]
 
 webkit.org/b/299826 [ Release x86_64 ] media/modern-media-controls/media-controller/media-controller-click-on-video-background-should-pause.html [ Crash ]
@@ -2181,6 +2182,7 @@ webkit.org/b/304995 [ Release ] imported/w3c/web-platform-tests/largest-contentf
 
 webkit.org/b/305086 imported/w3c/web-platform-tests/media-source/mediasource-changetype-play-without-codecs-parameter.html [ Pass Failure ]
 
+webkit.org/b/305403 [ Sequoia Release arm64 ] http/tests/performance/performance-resource-timing-cross-origin-media.html [ Pass Timeout ]
 webkit.org/b/305403 [ Sequoia ] http/tests/performance/performance-resource-timing-redirection-cross-origin-media.html [ Failure ]
 
 # webkit.org/b/296008 [macOS Debug] http/tests/media/hls and platform/mac/media/encrypted-media tests are timing out on some EWS bots
@@ -2285,14 +2287,17 @@ webkit.org/b/307889 http/tests/multipart/multipart-async-image.html [ Pass Failu
 
 webkit.org/b/310302 imported/w3c/web-platform-tests/uievents/mouse/mouse_boundary_events_on_image_map.html [ Pass Failure ]
 
-# FIXME <https://webkit.org/b/311136>: Additional work needed to pass these tests
-webkit.org/b/311836 http/tests/site-isolation/inspector/page/set-emulated-media-cross-origin-iframe.html [ Pass Failure ]
-
 webkit.org/b/314356 imported/w3c/web-platform-tests/websockets/constructor/013.html?default [ Pass Failure ]
 
 webkit.org/b/314746 [ Release ] fast/images/decode-render-animated-image.html [ Pass ImageOnlyFailure ]
 
 webkit.org/b/315225 http/tests/site-isolation/inspector/network/cross-origin-iframe-request-id-uniqueness.html [ Skip ]
+
+webkit.org/b/332772 http/tests/site-isolation/inspector/layers/layers-frame-target-node-scope.html [ Failure ]
+
+webkit.org/b/332767 http/tests/site-isolation/inspector/cpu-profiler/same-process-frame-targets.html [ Failure ]
+
+webkit.org/b/332773 [ Release ] http/tests/site-isolation/inspector/page/resources-finish-loading-after-reload.html [ Failure ]
 
 # Skipped on mac-wk2-stress in site-isolation mode: stress parallelism races with
 # BackendResourceDataStore lifecycle / event ordering. Tests pass cleanly on the
@@ -2642,9 +2647,6 @@ webkit.org/b/323902 [ x86_64 ] http/tests/webgpu/webgpu/shader/execution/express
 [ GoldenGate ] imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-model/bidi/u0628_first.html [ ImageOnlyFailure ]
 [ GoldenGate ] editing/inserting/typing-space-to-trigger-smart-link.html [ Failure ]
 [ GoldenGate ] fast/events/input-event-insert-link.html [ Failure ]
-[ GoldenGate ] fast/quirks/active-quirks-by-domain.html [ Failure ]
-[ GoldenGate arm64 ] fast/webgpu/nocrash/fuzz-283943.html [ Failure ]
-[ GoldenGate arm64 ] fast/webgpu/nocrash/fuzz-284326.html [ Failure ]
 [ GoldenGate ] http/tests/resourceLoadStatistics/website-data-removal-for-site-navigated-to-with-filtered-link-decoration-after-long-deletion.html [ Failure ]
 [ GoldenGate ] http/tests/site-isolation/accessibility/client/iframe-bounds.html [ Failure ]
 [ GoldenGate ] http/tests/site-isolation/inspector/network/resource-timing-cross-origin-page-navigation.html [ Failure ]
@@ -2652,9 +2654,7 @@ webkit.org/b/323902 [ x86_64 ] http/tests/webgpu/webgpu/shader/execution/express
 [ GoldenGate Release ] http/tests/webgpu/webgpu/shader/execution/expression/call/builtin/textureDimensions.html [ Failure ]
 [ GoldenGate ] imported/w3c/web-platform-tests/css/css-overflow/overflow-auto-scrolling-with-margin-and-transform.html [ Failure ]
 [ GoldenGate ] imported/w3c/web-platform-tests/pointerevents/pointerevent_touch-action-mouse.html [ Failure ]
-[ GoldenGate ] inspector/timeline/timeline-event-RenderingFrame.html [ Failure Timeout ]
 [ GoldenGate arm64 ] inspector/timeline/timeline-event-TimerRemove.html [ Failure Timeout ]
-[ GoldenGate ] webaudio/audioworklet-stops-on-document-stop.html [ Failure ]
 [ GoldenGate ] webgl/video-formats/upload-path-av1-420-bt709-videorange.html [ Failure ]
 
 # webkit.org/b/304362 REGRESSION(Tahoe): editing/selection/select-across-readonly-input* broken by Liquid Glass
@@ -2676,6 +2676,10 @@ webkit.org/b/326899 [ Sequoia+ ] http/tests/cache/cancel-multiple-post-xhrs.html
 
 webkit.org/b/293973 [ Debug ] http/tests/ipc/cocoa/gpu-load-error-empty-user-info-crssh.html [ Skip ]
 [ Debug ] ipc/cocoa/media-containment-bypass-create-player.html [ Crash ]
+
+# These IPC tests only send their messages in Debug builds, where the IPC testing API exists.
+webkit.org/b/332769 [ Debug ] http/tests/ipc/provisional-page-forged-provisional-url-message-check.html [ Failure ]
+webkit.org/b/332768 [ Debug ] ipc/back-forward-list-item-for-id-cross-page.html [ Failure Timeout ]
 
 webkit.org/b/327426 [ Debug arm64 ] http/wpt/webauthn/public-key-credential-get-success-hid.https.html [ Pass Failure ]
 webkit.org/b/327429 [ Debug arm64 ] imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/frame-ancestors-nested-same-in-same-url-block.html [ Pass Failure ]
@@ -2711,3 +2715,10 @@ webkit.org/b/331276 [ Debug arm64 ] http/tests/security/contentSecurityPolicy/bl
 webkit.org/b/331277 [ Sequoia+ arm64 ] fast/forms/datetimelocal/datetimelocal-editable-components/datetimelocal-editable-components-focus-and-blur-events.html [ Pass Failure ]
 
 webkit.org/b/298476 [ GoldenGate Debug arm64 ] http/tests/canvas/color-fonts/ctm-sbix-2.html [ Pass Crash ]
+
+# webkit.org/b/332873 REGRESSION(327256@main): webgl/video-formats/upload-path-hevc--10bit- tests fail on Intel Macs
+[ x86_64 ] webgl/video-formats/upload-path-hevc-420-10bit-bt709-fullrange.html [ Failure ]
+[ x86_64 ] webgl/video-formats/upload-path-hevc-420-10bit-bt709-videorange.html [ Failure ]
+[ x86_64 ] webgl/video-formats/upload-path-hevc-420-10bit-hlg-videorange.html [ Failure ]
+[ x86_64 ] webgl/video-formats/upload-path-hevc-420-10bit-pq-videorange.html [ Failure ]
+[ x86_64 ] webgl/video-formats/upload-path-hevc-422-10bit-bt709-videorange.html [ Failure ]

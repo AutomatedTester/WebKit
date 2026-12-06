@@ -70,8 +70,7 @@
 #include "RenderViewTransitionCapture.h"
 #include "StylePrimitiveNumericTypes+EvaluationMinimum.h"
 
-namespace WebCore {
-namespace LayoutIntegration {
+namespace WebCore::LayoutIntegration {
 
 static inline void adjustBorderForTable(const RenderBoxModelObject& renderer, RectEdges<LayoutUnit>& borderWidths)
 {
@@ -146,6 +145,22 @@ Layout::BoxGeometry::VerticalEdges BoxGeometryUpdater::verticalLogicalMargin(con
     if (writingMode.isLineOverLeft())
         return { usedStyle.marginLeft(reference).value_or(0_lu), usedStyle.marginRight(reference).value_or(0_lu) };
     return { usedStyle.marginRight(reference).value_or(0_lu), usedStyle.marginLeft(reference).value_or(0_lu) };
+}
+
+// Floats are placed in the block flow direction, so their block-axis margins are flow-relative (block-start, block-end), unlike
+// the line-relative ones of inline-level boxes.
+static Layout::BoxGeometry::VerticalEdges blockAxisMarginForFloat(const RenderBox& floatBox, std::optional<LayoutUnit> availableWidth, WritingMode writingMode)
+{
+    auto usedStyle = floatBox.usedStyle();
+    auto reference = availableWidth.value_or(0_lu);
+    if (writingMode.isHorizontal()) {
+        auto top = usedStyle.marginTop(reference).value_or(0_lu);
+        auto bottom = usedStyle.marginBottom(reference).value_or(0_lu);
+        return writingMode.isBlockTopToBottom() ? Layout::BoxGeometry::VerticalEdges { top, bottom } : Layout::BoxGeometry::VerticalEdges { bottom, top };
+    }
+    auto left = usedStyle.marginLeft(reference).value_or(0_lu);
+    auto right = usedStyle.marginRight(reference).value_or(0_lu);
+    return writingMode.isBlockLeftToRight() ? Layout::BoxGeometry::VerticalEdges { left, right } : Layout::BoxGeometry::VerticalEdges { right, left };
 }
 
 Layout::BoxGeometry::Edges BoxGeometryUpdater::logicalBorder(const RenderBoxModelObject& renderer, WritingMode writingMode, bool isIntrinsicWidthMode)
@@ -585,7 +600,7 @@ void BoxGeometryUpdater::updateLayoutBoxDimensions(const RenderBox& renderBox, s
         boxGeometry.setContentBoxWidth(contentLogicalWidthForRenderer(renderBox, inlineSpaceAroundContent));
         boxGeometry.setContentBoxHeight(contentLogicalHeightForRenderer(renderBox, blockSpaceAroundContent));
     }
-    boxGeometry.setVerticalMargin(verticalLogicalMargin(renderBox, availableWidth, writingMode));
+    boxGeometry.setVerticalMargin(renderBox.isFloating() ? blockAxisMarginForFloat(renderBox, availableWidth, writingMode) : verticalLogicalMargin(renderBox, availableWidth, writingMode));
     boxGeometry.setHorizontalMargin(inlineMargin);
     boxGeometry.setBorder(border);
     boxGeometry.setPadding(padding);
@@ -627,7 +642,7 @@ void BoxGeometryUpdater::setFormattingContextContentGeometry(std::optional<Layou
 
     if (rootLayoutBox().establishesInlineFormattingContext()) {
         for (auto walker = InlineWalker(downcast<RenderBlockFlow>(rootRenderer())); !walker.atEnd(); walker.advance()) {
-            if (walker.current()->isExcludedMarker() || is<RenderText>(walker.current()))
+            if (walker.current()->isOutsideListMarker() || is<RenderText>(walker.current()))
                 continue;
             updateBoxGeometry(protect(downcast<RenderElement>(*walker.current())), availableLogicalWidth, intrinsicWidthMode);
         }
@@ -748,6 +763,10 @@ void BoxGeometryUpdater::updateBoxGeometryAfterIntegrationLayout(const Layout::E
         };
         if (needsFullGeometryUpdate())
             updateLayoutBoxDimensions(*renderBox, availableWidth);
+        else if (renderBox->isFloating()) {
+            // Laying out the float's own content may have set its geometry as a formatting context root, with line-relative margins.
+            boxGeometry.setVerticalMargin(blockAxisMarginForFloat(*renderBox, availableWidth, renderBox->parent()->writingMode()));
+        }
 
         if (auto* shapeOutsideInfo = renderBox->shapeOutsideInfo())
             const_cast<Layout::ElementBox&>(layoutBox).setShape(&shapeOutsideInfo->computedShape());
@@ -799,5 +818,3 @@ inline WritingMode BoxGeometryUpdater::writingMode() const
 }
 
 }
-}
-

@@ -28,6 +28,7 @@
 #include "RenderTreeBuilder.h"
 
 #include "AXObjectCache.h"
+#include "CounterDirectives.h"
 #include "DocumentView.h"
 #include "FrameSelection.h"
 #include "HTMLMarqueeElement.h"
@@ -80,6 +81,7 @@
 #include "RenderTreeMutationDisallowedScope.h"
 #include "RenderVideo.h"
 #include "RenderView.h"
+#include "Settings.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include <wtf/SetForScope.h>
 
@@ -167,7 +169,7 @@ NODELETE static void getInlineRun(RenderObject* start, RenderObject* boundary, R
     auto* curr = start;
     bool sawInline;
     do {
-        while (curr && (!(curr->isInline() || curr->isFloatingOrOutOfFlowPositioned()) || curr->isExcludedMarker()))
+        while (curr && (!(curr->isInline() || curr->isFloatingOrOutOfFlowPositioned()) || curr->isOutsideListMarker()))
             curr = curr->nextSibling();
 
         inlineRunStart = inlineRunEnd = curr;
@@ -178,7 +180,7 @@ NODELETE static void getInlineRun(RenderObject* start, RenderObject* boundary, R
         sawInline = curr->isInline();
 
         curr = curr->nextSibling();
-        while (curr && (curr->isInline() || curr->isFloatingOrOutOfFlowPositioned()) && !curr->isExcludedMarker() && (curr != boundary)) {
+        while (curr && (curr->isInline() || curr->isFloatingOrOutOfFlowPositioned()) && !curr->isOutsideListMarker() && (curr != boundary)) {
             inlineRunEnd = curr;
             if (curr->isInline())
                 sawInline = true;
@@ -539,6 +541,9 @@ void RenderTreeBuilder::attachToRenderElementInternal(RenderElement& parent, Ren
             for (auto& listItem : listItemRenderer->updateListMarkerNumbers())
                 addListItemNeedingMarkerUpdate(listItem);
         }
+        // Skip this until a renderer has counter nodes, as the first counter placed creates them for every renderer before it.
+        if (CheckedPtr renderer = dynamicDowncast<RenderElement>(*newChild); renderer && parent.view().hasRenderersWithCounterNodes() && !renderer->style().usedCounterDirectives().map.isEmpty())
+            protect(parent.view())->addRendererNeedingCounterNodes(*renderer);
     }
 
     newChild->setNeedsLayoutAndInvalidateContentLogicalWidths();
@@ -824,7 +829,7 @@ void RenderTreeBuilder::createAnonymousWrappersForInlineContent(RenderBlock& par
     }
 #ifndef NDEBUG
     for (RenderObject* c = parent.firstChild(); c; c = c->nextSibling())
-        ASSERT(!c->isInline() || c->isExcludedMarker());
+        ASSERT(!c->isInline() || c->isOutsideListMarker());
 #endif
     parent.repaint();
 }

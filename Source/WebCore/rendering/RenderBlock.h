@@ -40,12 +40,14 @@ struct PaintInfo;
 struct RenderBlockRareData;
 
 namespace Paint {
+class BlockHitTester;
 class BlockPainter;
 }
 
 
 enum CaretType { CursorCaret, DragCaret };
 enum class RelayoutChildren : bool { No, Yes };
+enum class FixedPositionObjectsOnly : bool { No, Yes };
 
 enum TextRunFlag {
     DefaultTextRunFlags = 0,
@@ -59,6 +61,7 @@ class RenderBlock : public RenderBox {
     WTF_MAKE_TZONE_ALLOCATED(RenderBlock);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderBlock);
     friend class RelayoutScopeForScrollbarChange;
+    friend class Paint::BlockHitTester;
     friend class Paint::BlockPainter;
 public:
     // FIXME: This is temporary to allow us to move code from RenderBlock into RenderBlockFlow that accesses member variables that we haven't moved out of
@@ -220,7 +223,6 @@ public:
     void resetEnclosingFragmentedFlowAndChildInfoIncludingDescendants(RenderFragmentedFlow* = nullptr) final;
 
     std::optional<LayoutUnit> availableLogicalHeightForPercentageComputation() const final;
-    bool hasDefiniteLogicalHeight() const;
     bool hasDefiniteLogicalHeightForPercentageResolutionFromStyle() const final;
 
     static String updateSecurityDiscCharacters(const Style::ComputedStyle&, String&&);
@@ -228,7 +230,6 @@ public:
     virtual bool hasLineIfEmpty() const;
 
     void updateInFlowDescendantTransformsAfterLayout();
-    void updateOutOfFlowDescendantTransformsAfterLayout();
 
     virtual bool canPerformSimplifiedLayout() const;
 
@@ -250,7 +251,10 @@ public:
 
     Node* nodeForHitTest() const override;
 
-    void layoutOutOfFlowBoxes(RelayoutChildren, bool fixedPositionObjectsOnly = false);
+    void layoutOutOfFlowBoxes(RelayoutChildren, FixedPositionObjectsOnly = FixedPositionObjectsOnly::No);
+
+    void estimateFragmentRangeForBoxChild(const RenderBox&) const;
+    bool updateFragmentRangeForBoxChild(const RenderBox&) const;
 
     static void relayoutRenderBlockForScrollbarChange(RenderBlock&);
 
@@ -264,9 +268,6 @@ protected:
 
     void layout() override;
 
-    virtual void layoutOutOfFlowBox(RenderBox&, RelayoutChildren, bool fixedPositionObjectsOnly);
-    
-    void markFixedPositionBoxForLayoutIfNeeded(RenderBox& child);
 
     std::pair<LayoutUnit, LayoutUnit> intrinsicLogicalMarginStartAndEnd(const RenderBox&) const;
     inline LayoutUnit marginIntrinsicLogicalWidthForChild(const RenderBox&) const;
@@ -312,9 +313,6 @@ protected:
 
     void computeFragmentRangeForBoxChild(const RenderBox&) const;
 
-    void estimateFragmentRangeForBoxChild(const RenderBox&) const;
-    bool updateFragmentRangeForBoxChild(const RenderBox&) const;
-
     void updateBlockChildDirtyBitsBeforeLayout(RelayoutChildren, RenderBox&);
 
     void preparePaginationBeforeBlockLayout(RelayoutChildren&);
@@ -329,7 +327,6 @@ protected:
 
     // Hit-tests a fieldset's legend, which is excluded from normal layout and placed in the border,
     // so it is positioned against the unscrolled offset rather than the scrolled content.
-    bool hitTestExcludedChildrenInBorder(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction);
 
 private:
     // FIXME-BLOCKFLOW: Remove virtualizaion when all callers have moved to RenderBlockFlow
@@ -346,11 +343,6 @@ private:
 
     void paintSelection(PaintInfo&, const LayoutPoint&);
 
-    virtual bool hitTestContents(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction);
-    // FIXME-BLOCKFLOW: Remove virtualization when all callers have moved to RenderBlockFlow
-    virtual bool hitTestFloats(const HitTestRequest&, HitTestResult&, const HitTestLocation&, const LayoutPoint&) { return false; }
-    virtual bool hitTestChildren(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& adjustedLocation, HitTestAction);
-    virtual bool hitTestInlineChildren(const HitTestRequest&, HitTestResult&, const HitTestLocation&, const LayoutPoint&, HitTestAction) { return false; }
 
     std::pair<LayoutUnit, LayoutUnit> computeBlockIntrinsicLogicalWidths() const;
     

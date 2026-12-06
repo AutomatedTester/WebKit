@@ -100,7 +100,7 @@ async function waitForHostedPromotedChildren(portal, count, timeout = 5000) {
     }
 }
 
-async function snapshotOnceModelsRender(afterReady)
+async function snapshotOnceModelsRender(afterReady, hostedPromotedChildren = 0)
 {
     window.testRunner?.waitUntilDone();
     window.internals?.disableModelLoadDelaysForTesting();
@@ -109,7 +109,13 @@ async function snapshotOnceModelsRender(afterReady)
     await UIHelper.ensureStablePresentationUpdate();
 
     if (afterReady) {
-        afterReady();
+        await afterReady();
+        await UIHelper.ensureStablePresentationUpdate();
+    }
+
+    if (hostedPromotedChildren) {
+        await waitForHostedPromotedChildren(document.querySelector(".portal"), hostedPromotedChildren);
+        await UIHelper.ensureStablePresentationUpdate();
         await UIHelper.ensureStablePresentationUpdate();
     }
 
@@ -164,7 +170,7 @@ const parseSceneGraph = text => {
         if (entityMatch) {
             while (openEntities.length && openEntities.at(-1).depth >= depth)
                 openEntities.pop();
-            const entity = { name: entityMatch[1] ?? "", element: null, rotation: [0, 0, 0, 1], parent: openEntities.at(-1) ?? null, depth };
+            const entity = { name: entityMatch[1] ?? "", element: null, scale: [1, 1, 1], rotation: [0, 0, 0, 1], translation: [0, 0, 0], parent: openEntities.at(-1) ?? null, depth };
             entities.push(entity);
             openEntities.push(entity);
             continue;
@@ -177,6 +183,14 @@ const parseSceneGraph = text => {
         const rotationMatch = /^\s*\(rotation (.+)\)$/.exec(line);
         if (rotationMatch && openEntities.length)
             openEntities.at(-1).rotation = rotationMatch[1].split(" ").map(Number);
+
+        const scaleMatch = /^\s*\(scale (.+)\)$/.exec(line);
+        if (scaleMatch && openEntities.length)
+            openEntities.at(-1).scale = scaleMatch[1].split(" ").map(Number);
+
+        const translationMatch = /^\s*\(translation (.+)\)$/.exec(line);
+        if (translationMatch && openEntities.length)
+            openEntities.at(-1).translation = translationMatch[1].split(" ").map(Number);
     }
     return entities;
 };

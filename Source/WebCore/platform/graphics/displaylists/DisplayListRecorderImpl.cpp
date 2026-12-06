@@ -40,8 +40,7 @@
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace DisplayList {
+namespace WebCore::DisplayList {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RecorderImpl);
 
@@ -319,6 +318,12 @@ void RecorderImpl::drawDotsForDocumentMarker(const FloatRect& rect, DocumentMark
     m_items.append(DrawDotsForDocumentMarker(rect, style));
 }
 
+void RecorderImpl::drawFreeformGradient(FreeformGradient& gradient, const FloatRect& destination)
+{
+    appendStateChangeItemIfNecessary();
+    m_items.append(DrawFreeformGradient(gradient, destination));
+}
+
 void RecorderImpl::drawMeshGradient(MeshGradient& gradient, const FloatRect& destination)
 {
     appendStateChangeItemIfNecessary();
@@ -515,5 +520,10 @@ void RecorderImpl::drawPlaceholder(Function<void(GraphicsContext&)>&& function)
     m_items.append(DrawPlaceholder(WTF::move(function)));
 }
 
-} // namespace DisplayList
-} // namespace WebCore
+void RecorderImpl::drawPDFPage(Ref<SharedPDFDocument>&& document, unsigned pageIndex, const FloatRect& pageRect, std::optional<SourceNativeImage>&& fallbackImage)
+{
+    appendStateChangeItemIfNecessary();
+    m_items.append(DrawPDFPage(WTF::move(document), pageIndex, pageRect, WTF::move(fallbackImage)));
+}
+
+} // namespace WebCore::DisplayList

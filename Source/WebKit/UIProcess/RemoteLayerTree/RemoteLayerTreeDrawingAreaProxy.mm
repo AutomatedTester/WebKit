@@ -128,7 +128,16 @@ std::span<IPC::ReceiverName> RemoteLayerTreeDrawingAreaProxy::messageReceiverNam
 
 void RemoteLayerTreeDrawingAreaProxy::addRemotePageDrawingAreaProxy(RemotePageDrawingAreaProxy& proxy)
 {
-    m_remotePageProcessState.add(proxy.process().coreProcessIdentifier(), ProcessState(proxy.process(), proxy.webPageID()));
+    auto processIdentifier = proxy.process().coreProcessIdentifier();
+    if (m_remoteLayerTreeHost) {
+        RefPtr scrollingCoordinator = page() ? page()->scrollingCoordinatorProxy() : nullptr;
+        if (scrollingCoordinator)
+            scrollingCoordinator->willCommitLayerAndScrollingTrees();
+        m_remoteLayerTreeHost->removeLayersFromProcess(processIdentifier);
+        if (scrollingCoordinator)
+            scrollingCoordinator->didCommitLayerAndScrollingTrees();
+    }
+    m_remotePageProcessState.add(processIdentifier, ProcessState(proxy.process(), proxy.webPageID()));
 }
 
 void RemoteLayerTreeDrawingAreaProxy::removeRemotePageDrawingAreaProxy(RemotePageDrawingAreaProxy& proxy)
@@ -269,7 +278,7 @@ void RemoteLayerTreeDrawingAreaProxy::sendUpdateGeometry()
     });
 }
 
-ProcessState& RemoteLayerTreeDrawingAreaProxy::processStateForConnection(IPC::Connection& connection)
+ProcessState& RemoteLayerTreeDrawingAreaProxy::processStateForConnection(IPC::Connection& connection) LIFETIME_BOUND
 {
     for (auto& [key, value] : m_remotePageProcessState) {
         RefPtr webProcess = WebProcessProxy::processForIdentifier(key);
@@ -291,7 +300,7 @@ void RemoteLayerTreeDrawingAreaProxy::forEachProcessState(NOESCAPE const Functio
     }
 }
 
-const ProcessState& RemoteLayerTreeDrawingAreaProxy::processStateForIdentifier(WebCore::ProcessIdentifier identifier) const
+const ProcessState& RemoteLayerTreeDrawingAreaProxy::processStateForIdentifier(WebCore::ProcessIdentifier identifier) const LIFETIME_BOUND
 {
     if (webProcessProxy().coreProcessIdentifier() == identifier)
         return m_webPageProxyProcessState;
@@ -876,6 +885,11 @@ void RemoteLayerTreeDrawingAreaProxy::disableMirrorLayerTree()
         invalidationProducer->resolve();
 }
 
+bool RemoteLayerTreeDrawingAreaProxy::isMirrorLayer(CALayer *layer) const
+{
+    return layer && m_mirror && m_mirror->layer() == layer;
+}
+
 void RemoteLayerTreeDrawingAreaProxy::initializeSlowFrameIndicator()
 {
     lazyInitialize(m_slowFrameIndicatorLayer, adoptNS([[_WKSlowFrameHUDLayer alloc] initWithDrawingArea:this]));
@@ -1123,6 +1137,15 @@ void RemoteLayerTreeDrawingAreaProxy::sizeToContentAutoSizeMaximumSizeDidChange(
 }
 
 #if ENABLE(THREADED_ANIMATIONS)
+bool RemoteLayerTreeDrawingAreaProxy::schedulesUpdatesForMonotonicAnimationsForTesting() const
+{
+    if (RefPtr page = this->page()) {
+        if (RefPtr scrollingCoordinatorProxy = page->scrollingCoordinatorProxy())
+            return scrollingCoordinatorProxy->hasVisibleMonotonicAnimations();
+    }
+    return false;
+}
+
 void RemoteLayerTreeDrawingAreaProxy::animationsWereAddedToNode(RemoteLayerTreeNode& node)
 {
     if (RefPtr page = this->page()) {

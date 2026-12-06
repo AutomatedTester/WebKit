@@ -82,9 +82,7 @@
 #include "WebAnimationUtilities.h"
 #include <ranges>
 
-namespace WebCore {
-
-namespace Style {
+namespace WebCore::Style {
 
 DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(TreeResolverScope);
 
@@ -182,7 +180,7 @@ static bool shouldInvalidateLastSuccessfulPositionOptionIndex(const Style::Compu
 ResolvedStyle TreeResolver::styleForStyleable(const Styleable& styleable, ResolutionType resolutionType, const ResolutionContext& resolutionContext, const Style::ComputedStyle* existingStyle)
 {
     if (resolutionType == ResolutionType::AnimationOnly && styleable.lastStyleChangeEventStyle() && !styleable.hasPropertiesOverridenAfterAnimation())
-        return { Style::ComputedStyle::clonePtr(*styleable.lastStyleChangeEventStyle()) };
+        return { Style::ComputedStyle::clonePtr(protect(*styleable.lastStyleChangeEventStyle())) };
 
     Ref element = styleable.element;
 
@@ -406,7 +404,7 @@ auto TreeResolver::resolveElement(Element& element, const Style::ComputedStyle* 
             return pseudoElementChanges;
         if (pseudoElementUpdate->recompositeLayer)
             update.recompositeLayer = true;
-        update.style->addPseudoElementStyle(WTF::move(pseudoElementUpdate->style));
+        protect(*update.style)->addPseudoElementStyle(WTF::move(pseudoElementUpdate->style));
         return pseudoElementUpdate->changes;
     };
 
@@ -593,7 +591,7 @@ std::optional<ElementUpdate> TreeResolver::resolvePseudoElement(Element& element
             resolvedStyle = scope().resolver->styleForPseudoElement(element, pseudoElementIdentifier, resolutionContext);
 
             if (resolvedStyle && pseudoSupportsPositionTry) {
-                if (shouldInvalidateLastSuccessfulPositionOptionIndex(existingStyle, resolvedStyle->style.get()))
+                if (shouldInvalidateLastSuccessfulPositionOptionIndex(existingStyle, protect(resolvedStyle->style.get())))
                     m_document->styleScope().forgetLastSuccessfulPositionOptionIndex(styleable);
 
                 generatePositionOptionsIfNeeded(*resolvedStyle, styleable, resolutionContext);
@@ -911,7 +909,7 @@ ElementUpdate TreeResolver::createAnimatedElementUpdate(ResolvedStyle&& resolved
             return;
 
         if (oldStyle && (!oldStyle->transitions().isInitial() || !resolvedStyle.style->transitions().isInitial()))
-            styleable.updateCSSTransitions(*oldStyle, *resolvedStyle.style, newStyleOriginatedAnimations);
+            styleable.updateCSSTransitions(protect(*oldStyle), protect(*resolvedStyle.style), newStyleOriginatedAnimations);
 
         if ((oldStyle && !oldStyle->scrollTimelines().isInitial()) || !resolvedStyle.style->scrollTimelines().isInitial())
             styleable.updateCSSScrollTimelines(oldStyle, protect(*resolvedStyle.style));
@@ -949,13 +947,13 @@ ElementUpdate TreeResolver::createAnimatedElementUpdate(ResolvedStyle&& resolved
             return { WTF::move(resolvedStyle.style), OptionSet<AnimationImpact> { } };
         }
 
-        auto previousLastStyleChangeEventStyle = styleable.lastStyleChangeEventStyle() ? Style::ComputedStyle::clonePtr(*styleable.lastStyleChangeEventStyle()) : nullptr;
+        auto previousLastStyleChangeEventStyle = styleable.lastStyleChangeEventStyle() ? Style::ComputedStyle::clonePtr(protect(*styleable.lastStyleChangeEventStyle())) : nullptr;
         // Record the style prior to applying animations for this style change event.
-        styleable.setLastStyleChangeEventStyle(Style::ComputedStyle::clonePtr(*resolvedStyle.style));
+        styleable.setLastStyleChangeEventStyle(Style::ComputedStyle::clonePtr(protect(*resolvedStyle.style)));
 
         // Apply all keyframe effects to the new style.
         HashSet<AnimatableCSSProperty> animatedProperties;
-        auto animatedStyle = Style::ComputedStyle::clonePtr(*resolvedStyle.style);
+        auto animatedStyle = Style::ComputedStyle::clonePtr(protect(*resolvedStyle.style));
 
         auto animationImpact = styleable.applyKeyframeEffects(*animatedStyle, animatedProperties, previousLastStyleChangeEventStyle.get(), resolutionContext);
 
@@ -965,13 +963,15 @@ ElementUpdate TreeResolver::createAnimatedElementUpdate(ResolvedStyle&& resolved
         if (resolvedStyle.matchResult) {
             auto animatedStyleBeforeCascadeApplication = Style::ComputedStyle::clonePtr(*animatedStyle);
             // The cascade may override animated properties and have dependencies to them.
-            auto overriddenAnimatedProperties = applyCascadeAfterAnimation(*animatedStyle, animatedPropertySources(styleable, animatedProperties), *resolvedStyle.matchResult, element, resolutionContext);
+            auto overriddenAnimatedProperties = applyCascadeAfterAnimation(*animatedStyle, animatedPropertySources(styleable, animatedProperties), protect(*resolvedStyle.matchResult), element, resolutionContext);
             ASSERT(styleable.keyframeEffectStack());
             styleable.keyframeEffectStack()->cascadeDidOverrideProperties(overriddenAnimatedProperties, document);
             styleable.setHasPropertiesOverridenAfterAnimation(!overriddenAnimatedProperties.isEmpty());
         }
 
-        Adjuster adjuster(document, *resolutionContext.parentStyle, resolutionContext.parentBoxStyle, !styleable.pseudoElementIdentifier ? styleable.element.ptr() : nullptr);
+        CheckedRef parentStyle = *resolutionContext.parentStyle;
+        CheckedPtr parentBoxStyle = resolutionContext.parentBoxStyle;
+        Adjuster adjuster(document, parentStyle, parentBoxStyle.get(), !styleable.pseudoElementIdentifier ? styleable.element.ptr() : nullptr);
         adjuster.adjustAnimatedStyle(*animatedStyle, animationImpact);
 
         return { WTF::move(animatedStyle), animationImpact };
@@ -990,7 +990,7 @@ ElementUpdate TreeResolver::createAnimatedElementUpdate(ResolvedStyle&& resolved
     // such that when CSS Transitions are updated the CSS Animations data is the same as during the previous style change event.
     if (document->backForwardCacheState() == Document::NotInBackForwardCache && !skipAnimationForAnchorPosition) {
         if ((oldStyle && !oldStyle->animations().isInitial()) || !resolvedStyle.style->animations().isInitial())
-            styleable.updateCSSAnimations(oldStyle, *resolvedStyle.style, resolutionContext, newStyleOriginatedAnimations, isInDisplayNoneTree);
+            styleable.updateCSSAnimations(oldStyle, protect(*resolvedStyle.style), resolutionContext, newStyleOriginatedAnimations, isInDisplayNoneTree);
     }
 
     // Now we can update all Web animations, which will include CSS Animations as well
@@ -1670,8 +1670,8 @@ std::unique_ptr<Update> TreeResolver::resolve()
 
     if (!m_changedAnchorNames.isEmpty() || m_allAnchorNamesInvalid) {
         // If there are changes to the anchor names then loop through the existing anchors and see if any of them references those names.
-        for (auto [weakAnchorPositioned, anchors] : m_document->styleScope().anchorPositionedToAnchorMap()) {
-            auto anchorPositioned = weakAnchorPositioned.styleable();
+        for (auto [anchorPositionedRenderer, anchors] : m_document->styleScope().anchorPositionedToAnchorMap()) {
+            auto anchorPositioned = Styleable::fromRenderer(anchorPositionedRenderer);
             if (!anchorPositioned)
                 continue;
 
@@ -1840,13 +1840,6 @@ std::unique_ptr<Style::ComputedStyle> TreeResolver::generatePositionOption(const
     return resolveAgainInDifferentContext(resolvedStyle, styleable, *protect(resolutionContext.parentStyle), PropertyCascade::normalPropertyTypes(), WTF::move(builderFallback), resolutionContext);
 }
 
-const Style::ComputedStyle& TreeResolver::PositionOptions::originalStyle() const
-{
-    ASSERT(optionStyles.size());
-    ASSERT(optionStyles[0].style);
-    return *optionStyles[0].style;
-}
-
 std::unique_ptr<Style::ComputedStyle> TreeResolver::PositionOptions::currentOption() const
 {
     ASSERT(index < optionStyles.size());
@@ -1864,8 +1857,8 @@ void TreeResolver::sortPositionOptionsIfNeeded(PositionOptions& options, const S
     if (!box || !box->isOutOfFlowPositioned())
         return;
 
-    auto order = options.originalStyle().positionTryOrder();
-    if (order != PositionTryOrder::Normal && options.optionStyles.size() > 2) {
+    auto order = options.originalResolvedStyle.style->positionTryOrder();
+    if (order != PositionTryOrder::Normal && options.optionStyles.size() > 1) {
         // "For each entry in the position options list, apply that position option to the box, and find
         // the specified inset-modified containing block size that results from those styles."
         // https://drafts.csswg.org/css-anchor-position-1/#position-try-order-property
@@ -1877,7 +1870,7 @@ void TreeResolver::sortPositionOptionsIfNeeded(PositionOptions& options, const S
         };
         Vector<SortingOption> optionsForSorting(ReserveCapacityTag { }, options.optionStyles.size());
 
-        for (size_t i = 1; i < options.optionStyles.size(); ++i) {
+        for (size_t i = 0; i < options.optionStyles.size(); ++i) {
             auto constraints = PositionedLayoutConstraints { *box, *protect(options.optionStyles[i].style), boxAxis };
             constraints.computeInsets();
             optionsForSorting.append({ WTF::move(options.optionStyles[i]), constraints.insetModifiedContainingSize() });
@@ -1887,7 +1880,7 @@ void TreeResolver::sortPositionOptionsIfNeeded(PositionOptions& options, const S
         std::ranges::stable_sort(optionsForSorting, std::ranges::greater { }, &SortingOption::containingBlockSize);
 
         for (size_t i = 0; i < optionsForSorting.size(); ++i)
-            options.optionStyles[i + 1] = WTF::move(optionsForSorting[i].option);
+            options.optionStyles[i] = WTF::move(optionsForSorting[i].option);
     }
 
     // If the styleable has a last successful position option...
@@ -1938,7 +1931,7 @@ std::optional<ResolvedStyle> TreeResolver::tryChoosePositionOption(const Styleab
 
         options.chosen = true;
         options.index = 0;
-        return ResolvedStyle { Style::ComputedStyle::clonePtr(protect(options.originalStyle())) };
+        return ResolvedStyle { options.currentOption() };
     }
 
     // On the first try, we force apply the original style (which _could_ be different from
@@ -2013,19 +2006,15 @@ void TreeResolver::updateForPositionVisibility(Style::ComputedStyle& style, cons
             if (AnchorPositionEvaluator::isDefaultAnchorInvisibleOrClippedByInterveningBoxes(*anchored))
                 return true;
         }
+
         if (style.positionVisibility().contains(PositionVisibilityValue::NoOverflow)) {
             if (AnchorPositionEvaluator::overflowsInsetModifiedContainingBlock(*anchored))
                 return true;
         }
-        if (style.positionVisibility().contains(PositionVisibilityValue::AnchorsValid) || style.positionVisibility().contains(PositionVisibilityValue::AnchorValid)) {
-            auto* anchorPositionedState = m_treeResolutionState->anchorPositionedStates.get(styleable);
-            if (anchorPositionedState) {
-                for (auto& anchorElement : anchorPositionedState->anchorElements.values()) {
-                    if (!anchorElement)
-                        return true;
-                }
-            }
-        }
+
+        if (style.positionVisibility().contains(PositionVisibilityValue::AnchorsValid) || style.positionVisibility().contains(PositionVisibilityValue::AnchorValid))
+            return !AnchorPositionEvaluator::defaultAnchorForBox(*anchored);
+
         return false;
     };
 
@@ -2192,5 +2181,4 @@ bool postResolutionCallbacksAreSuspended()
     return resolutionNestingDepth;
 }
 
-}
 }

@@ -33,7 +33,6 @@ namespace WebCore {
 
 class RenderGrid;
 class RenderListItem;
-class RenderListOutsideMarker;
 class RenderTreeUpdater;
 
 class RenderTreeBuilder {
@@ -45,7 +44,7 @@ public:
     // FIXME: Remove.
     static RenderTreeBuilder* current() { return s_current; }
 
-    const RenderView& view() const;
+    NODELETE const RenderView& view() const;
 
     NODELETE static bool isRebuildRootForChildren(const RenderElement&);
 

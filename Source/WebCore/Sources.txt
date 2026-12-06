@@ -801,7 +801,6 @@ bindings/js/JSIDBRecordCustom.cpp
 bindings/js/JSIDBRequestCustom.cpp @cost:3
 bindings/js/JSIDBSerializationGlobalObject.cpp
 bindings/js/JSIDBTransactionCustom.cpp
-bindings/js/JSImageDataCustom.cpp
 bindings/js/JSIntersectionObserverCustom.cpp @cost:3
 bindings/js/JSIntersectionObserverEntryCustom.cpp
 bindings/js/JSKeyframeEffectCustom.cpp
@@ -915,7 +914,6 @@ crypto/CryptoKey.cpp
 crypto/SerializedCryptoKeyWrap.cpp
 crypto/SubtleCrypto.cpp
 crypto/algorithms/CryptoAlgorithmAESCBC.cpp
-crypto/algorithms/CryptoAlgorithmAESCFB.cpp
 crypto/algorithms/CryptoAlgorithmAESCTR.cpp
 crypto/algorithms/CryptoAlgorithmAESGCM.cpp
 crypto/algorithms/CryptoAlgorithmAESKW.cpp
@@ -1557,6 +1555,7 @@ domjit/JSDocumentDOMJIT.cpp
 domjit/JSDocumentFragmentDOMJIT.cpp
 domjit/JSElementDOMJIT.cpp
 domjit/JSEventDOMJIT.cpp
+domjit/JSImageDataDOMJIT.cpp
 domjit/JSNodeDOMJIT.cpp
 editing/AlternativeTextController.cpp @cost:3
 editing/AppendNodeCommand.cpp
@@ -2057,6 +2056,7 @@ inspector/agents/frame/FrameDOMAgentStubs.cpp
 inspector/agents/frame/FrameDOMDebuggerAgent.cpp
 inspector/agents/frame/FrameDOMStorageAgent.cpp
 inspector/agents/frame/FrameDebuggerAgent.cpp
+inspector/agents/frame/FrameHeapAgent.cpp
 inspector/agents/frame/FrameIndexedDBAgent.cpp
 inspector/agents/frame/FrameLayerTreeAgent.cpp
 inspector/agents/frame/FrameTimelineAgent.cpp
@@ -2250,7 +2250,6 @@ loader/cache/CachedResourceLoader.cpp
 loader/cache/CachedResourceRequest.cpp
 loader/cache/CachedResourceRequestInitiatorTypes.cpp
 loader/cache/CachedSVGDocument.cpp
-loader/cache/CachedSVGDocumentReference.cpp
 loader/cache/CachedSVGFont.cpp
 loader/cache/CachedScript.cpp
 loader/cache/CachedTextTrack.cpp
@@ -2691,9 +2690,11 @@ platform/graphics/CornerShapeUtilities.cpp
 platform/graphics/Color.cpp
 platform/graphics/ColorBlending.cpp
 platform/graphics/ColorConversion.cpp
+platform/graphics/ColorGamutMapping.cpp
 platform/graphics/ColorInterpolation.cpp
 platform/graphics/ColorInterpolationMethod.cpp
 platform/graphics/ColorLuminance.cpp
+platform/graphics/ColorMissingComponents.cpp
 platform/graphics/ColorSerialization.cpp
 platform/graphics/ColorSpace.cpp
 platform/graphics/ColorSpaceName.cpp
@@ -2741,6 +2742,9 @@ platform/graphics/FontSelectionAlgorithm.cpp
 platform/graphics/FontSelector.cpp
 platform/graphics/FontTaggedSettings.cpp
 platform/graphics/FourCC.cpp
+platform/graphics/FreeformGradient.cpp
+platform/graphics/FreeformGradientRenderer.cpp
+platform/graphics/FreeformGradientRendererCPU.cpp
 platform/graphics/GeometryUtilities.cpp
 platform/graphics/Gradient.cpp
 platform/graphics/GradientColorStop.cpp
@@ -2819,6 +2823,7 @@ platform/graphics/RotationDirection.cpp
 platform/graphics/ShadowBlur.cpp
 platform/graphics/ShareableBitmap.cpp
 platform/graphics/ShareableBitmapHandle.cpp
+platform/graphics/SharedPDFDocument.cpp
 platform/graphics/SourceBrush.cpp
 platform/graphics/SourceBufferPrivate.cpp
 platform/graphics/SourceImage.cpp
@@ -3115,7 +3120,6 @@ rendering/RenderLayoutState.cpp @header:RenderStyleGetters @cost:6
 rendering/RenderLineBreak.cpp @header:RenderStyleGetters @cost:6
 rendering/RenderListBox.cpp @header:RenderStyleGetters @cost:8
 rendering/RenderListItem.cpp @header:RenderStyleGetters @cost:7
-rendering/RenderListOutsideMarker.cpp @header:RenderStyleGetters @cost:8
 rendering/RenderMarquee.cpp @header:RenderStyleGetters @cost:5
 rendering/RenderMedia.cpp @header:RenderStyleGetters @cost:6
 rendering/RenderMenuList.cpp @header:RenderStyleGetters @cost:8
@@ -3180,6 +3184,7 @@ rendering/mathml/RenderMathMLToken.cpp @header:RenderStyleGetters
 rendering/mathml/RenderMathMLUnderOver.cpp @header:RenderStyleGetters
 rendering/mathml/MathVariant.cpp
 rendering/paint/BackgroundPainter.cpp @header:RenderStyleGetters @cost:7
+rendering/paint/BlockHitTester.cpp @header:RenderStyleGetters @cost:3
 rendering/paint/BlockPainter.cpp @header:RenderStyleGetters @cost:8
 rendering/paint/BorderPainter.cpp @header:RenderStyleGetters @cost:6
 rendering/paint/BoxDecorationPainter.cpp @header:RenderStyleGetters @cost:5
@@ -3190,7 +3195,11 @@ rendering/paint/MaskPainter.cpp @header:RenderStyleGetters @cost:4
 rendering/paint/NinePieceImagePainter.cpp @header:RenderStyleGetters @cost:5
 rendering/paint/OutlinePainter.cpp @header:RenderStyleGetters @cost:6
 rendering/paint/PaintClipPathScope.cpp
+rendering/paint/PaintOrderIterator.cpp @header:RenderStyleGetters @cost:3
 rendering/paint/PaintTextStyle.cpp @header:RenderStyleGetters
+rendering/paint/ReplacedPainter.cpp @header:RenderStyleGetters @cost:4
+rendering/paint/TableHitTester.cpp
+rendering/paint/TablePainter.cpp @header:RenderStyleGetters @cost:6
 rendering/paint/TextBoxPainter.cpp @header:RenderStyleGetters
 rendering/paint/TextDecorationPainter.cpp @header:RenderStyleGetters
 rendering/paint/TextPainter.cpp @header:RenderStyleGetters
@@ -3519,6 +3528,7 @@ style/values/images/kinds/StyleFreeformGradientImage.cpp
 style/values/images/kinds/StyleGeneratedImage.cpp @header:RenderStyleGetters @cost:6
 style/values/images/kinds/StyleGradientImage.cpp @header:RenderStyleGetters @cost:6
 style/values/images/kinds/StyleImage.cpp
+style/values/images/kinds/StyleImageClientSet.cpp
 style/values/images/kinds/StyleImageSet.cpp
 style/values/images/kinds/StyleInvalidImage.cpp
 style/values/images/kinds/StyleMeshGradientImage.cpp
@@ -3781,6 +3791,7 @@ svg/SVGVKernElement.cpp
 svg/SVGViewElement.cpp
 svg/SVGViewSpec.cpp
 svg/SVGZoomAndPan.cpp
+svg/SpatialMediaFragment.cpp
 svg/animation/SMILTime.cpp
 svg/animation/SMILTimeContainer.cpp
 svg/animation/SVGSMILElement.cpp
@@ -3964,7 +3975,6 @@ JSAriaNotifyOptions.cpp
 JSAttestationConveyancePreference.cpp
 JSAttr.cpp
 JSAudioBuffer.cpp
-JSAudioBufferCallback.cpp
 JSAudioBufferOptions.cpp
 JSAudioBufferSourceNode.cpp
 JSAudioBufferSourceOptions.cpp
@@ -4275,6 +4285,8 @@ JSDataTransferItem.cpp
 JSDataTransferItemList.cpp
 JSDatabase.cpp
 JSDatabaseCallback.cpp
+JSDecodeErrorCallback.cpp
+JSDecodeSuccessCallback.cpp
 JSDecompressionStream.cpp
 JSDecompressionStreamDecoder.cpp
 JSDedicatedWorkerGlobalScope.cpp

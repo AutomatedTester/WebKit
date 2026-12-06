@@ -169,8 +169,8 @@ inline std::string CStringBase::toStdString() const
     return std::string { span.data(), span.size() };
 }
 
-// CStringBase is null terminated
-inline const char* safePrintfType(const CStringBase& cstring) { return cstring.spanIncludingNullTerminator().data(); }
+// CStringBase is null terminated. Passing null for %s is undefined behavior, so print "(null)" like glibc does.
+inline const char* safePrintfType(const CStringBase& cstring) { return cstring.isNull() ? "(null)" : cstring.spanIncludingNullTerminator().data(); }
 
 // A C string that remembers the encoding of its bytes. Binds to const CStringBase&, which erases the encoding.
 // The character type carries the encoding, following WTF convention: char8_t is UTF-8, Latin1Character is
@@ -280,7 +280,7 @@ public:
 
 // Latin-1 is refused for the same reason legacyCStringPointer() withholds a pointer from it: a printf
 // destination reads the bytes back as UTF-8 or ASCII, so a non-ASCII Latin-1 byte would be garbled. Use
-// String::utf8(), or String::ascii() where losing a non-ASCII character to '?' is as acceptable as it is
+// makeUTF8CString(), or String::ascii() where losing a non-ASCII character to '?' is as acceptable as it is
 // for the other unprintables. This is an exact match, so it wins over the CStringBase overload above, which
 // would require a derived-to-base conversion.
 const char* safePrintfType(const Latin1CString&) = delete;

@@ -145,8 +145,10 @@ ExceptionOr<void> RTCDataChannel::send(const String& data)
     if (m_readyState != RTCDataChannelState::Open)
         return Exception { ExceptionCode::InvalidStateError };
 
-    // FIXME: We might want to use strict conversion like WebSocket.
-    auto utf8 = data.utf8();
+    if (!computeNewBufferedAmount(m_bufferedAmount, data.length()))
+        return Exception { ExceptionCode::OperationError, "Trying to send too much data"_s };
+
+    auto utf8 = makeUTF8CString(data);
 
     auto newBufferedAmount = computeNewBufferedAmount(m_bufferedAmount, utf8.length());
     if (!newBufferedAmount)

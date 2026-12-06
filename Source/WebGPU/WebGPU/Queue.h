@@ -61,15 +61,24 @@ class TextureView;
 // the destination's, which has to stay a no-op rather than a transfer function round trip.
 std::optional<std::array<float, 9>> primariesConversionMatrixForPixelBuffer(CVPixelBufferRef, WebGPU::PredefinedColorSpace destination);
 
-// The HDR transfer functions which importExternalTexture() and copyExternalImageToTexture() decode
-// and tone map to SDR. Anything else is treated as SDR. The values are what the external texture
-// shader finds in the fourth column of its primaries conversion matrix, so they must not change.
+// The HDR transfer functions which importExternalTexture() and copyExternalImageToTexture() decode,
+// and tone map to the headroom shaderTargetHeadroom() gives. Anything else is treated as SDR.
+// The values are what the external texture shader finds in the fourth column of its primaries
+// conversion matrix, so they must not change.
 enum class HDRTransferFunction : uint8_t {
     None = 0,
     PQ = 1, // NOLINT
     HLG = 2, // NOLINT
 };
 HDRTransferFunction hdrTransferFunctionForPixelBuffer(CVPixelBufferRef);
+
+// The linear headroom the importExternalTexture() and copyExternalImageToTexture() shaders tone map
+// an HDR frame to, from the linearHeadroom asked for. The shaders take 0 to mean no limit, which is
+// what Infinity asks for. A linearHeadroom below 1, or NaN, tone maps to SDR, as before there was a
+// headroom to ask for. That includes unspecifiedLinearHeadroom, which WebCore sends while
+// WebGPUImportLinearHeadroomEnabled is off, and any other value arriving over IPC which no page could
+// have passed.
+float shaderTargetHeadroom(float linearHeadroom);
 
 // https://gpuweb.github.io/gpuweb/#gpuqueue
 // A device owns its default queue, not the other way around.
@@ -87,8 +96,7 @@ public:
 
     ~Queue();
 
-    // The callback is called with false when the device is lost.
-    void onSubmittedWorkDone(CompletionHandler<void(bool)>&& callback);
+    void onSubmittedWorkDone(CompletionHandler<void(bool)>&&) final;
     void submit(Vector<Ref<WebGPU::Metal::CommandBuffer>>&& commands);
     void writeBuffer(Buffer&, uint64_t bufferOffset, std::span<uint8_t> data);
     void writeBuffer(id<MTLBuffer>, uint64_t bufferOffset, std::span<uint8_t> data);
@@ -99,7 +107,6 @@ public:
     void setLabel(String&&) final;
 
     void submit(Vector<Ref<WebGPU::CommandBuffer>>&&) final;
-    void onSubmittedWorkDone(CompletionHandler<void()>&&) final;
     void writeBuffer(WebGPU::Buffer&, uint64_t bufferOffset, std::span<const uint8_t> data) final;
     void writeTexture(const WebGPU::TexelCopyTextureInfo& destination, std::span<const uint8_t> data, const WebGPU::TexelCopyBufferLayout&, const WebGPU::Extent3D& writeSize) final;
 
@@ -109,8 +116,7 @@ public:
     void makeInvalid();
     void setCommittedSignalEvent(id<MTLSharedEvent>, size_t frameIndex);
 
-    const Device& device() const SWIFT_RETURNS_INDEPENDENT_VALUE;
-    void generateAValidationError(String&&);
+    RefPtr<WebGPU::Device> device() const final;
     void clearTextureIfNeeded(const WebGPU::TexelCopyTextureInfo&, NSUInteger);
     id<MTLCommandBuffer> _Nullable commandBufferWithDescriptor(MTLCommandBufferDescriptor*);
     void commitMTLCommandBuffer(id<MTLCommandBuffer>);
@@ -170,6 +176,7 @@ private:
         uint32_t mipLevel { 0 };
         uint32_t slice { 0 };
         uint64_t commandEncoderId { 0 };
+        bool dropped { false };
     };
 
     id<MTLCommandQueue> _Nullable m_commandQueue { nil };
@@ -194,8 +201,11 @@ private:
     Lock m_committedNotCompletedBuffersLock;
     NSMapTable<id<MTLCommandBuffer>, id<MTLCommandEncoder>> * _Nullable m_openCommandEncoders;
     const ThreadSafeWeakPtr<Instance> m_instance;
+    // Monotonic bump-allocated scratch buffer shared by queue-staged copies and uncommitted
+    // RenderPassEncoder draw-clamp passes; m_temporaryBufferOffset must never rewind on an
+    // existing m_temporaryBuffer because unsubmitted encoders and completion handlers hold slices.
     id<MTLBuffer> _Nullable m_temporaryBuffer;
-    uint64_t m_temporaryBufferOffset;
+    uint64_t m_temporaryBufferOffset { 0 };
     Vector<ProvisionalTextureClear> m_provisionalTextureClears;
 } DERIVED_CLASS_SWIFT_SHARED_REFERENCE(refQueue, derefQueue) SWIFT_PRIVATE_FILEID("WebGPU/Queue.swift");
 

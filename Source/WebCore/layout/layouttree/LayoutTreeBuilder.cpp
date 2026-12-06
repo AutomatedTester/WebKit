@@ -37,8 +37,7 @@
 #include <wtf/text/MakeString.h>
 #include <wtf/text/TextStream.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 #if ENABLE(TREE_DEBUGGING)
 void showInlineTreeAndRuns(TextStream& stream, const LayoutState& layoutState, const ElementBox& inlineFormattingRoot, size_t depth)
@@ -227,7 +226,7 @@ String layoutTreeAsText(const InitialContainingBlock& initialContainingBlock, co
 void showLayoutTree(const InitialContainingBlock& initialContainingBlock, const LayoutState* layoutState)
 {
     auto treeAsText = layoutTreeAsText(initialContainingBlock, layoutState);
-    SAFE_WTFLOGALWAYS("%s", treeAsText.utf8());
+    SAFE_WTFLOGALWAYS("%s", makeUTF8CString(treeAsText));
 }
 
 void showLayoutTree(const InitialContainingBlock& initialContainingBlock)
@@ -236,5 +235,4 @@ void showLayoutTree(const InitialContainingBlock& initialContainingBlock)
 }
 #endif
 
-}
 }

@@ -32,8 +32,7 @@
 #include "AbstractSlotVisitor.h"
 #include "CodeBlock.h"
 #include "HeapInlines.h"
-#include "JITSafepoint.h"
-#include "JITWorklistThread.h"
+#include "JITWorklist.h"
 #include "JSCellInlines.h"
 #include "ProfilerSupport.h"
 #include "VMInlines.h"
@@ -227,7 +226,7 @@ void JITPlan::beginSignpostImpl()
     case JITPlanStage::Canceled:
         RELEASE_ASSERT_NOT_REACHED();
     };
-    ProfilerSupport::markStart(id, ProfilerSupport::Category::JSGlobalObjectSignpost, detalString.utf8());
+    ProfilerSupport::markStart(id, ProfilerSupport::Category::JSGlobalObjectSignpost, makeUTF8CString(detalString));
 }
 
 void JITPlan::endSignpostImpl(JITPlan::SignpostDetail detail)
@@ -256,7 +255,7 @@ void JITPlan::endSignpostImpl(JITPlan::SignpostDetail detail)
     case JITPlanStage::Canceled:
         RELEASE_ASSERT_NOT_REACHED();
     };
-    ProfilerSupport::markEnd(id, ProfilerSupport::Category::JSGlobalObjectSignpost, detalString.utf8());
+    ProfilerSupport::markEnd(id, ProfilerSupport::Category::JSGlobalObjectSignpost, makeUTF8CString(detalString));
 }
 
 void JITPlan::compileInThread(JITWorkerSlot* workerSlot)

@@ -115,7 +115,7 @@ UTF8CString CodeBlock::inferredName() const
     case EvalCode:
         return "<eval>"_s;
     case FunctionCode:
-        return uncheckedDowncast<FunctionExecutable>(ownerExecutable())->ecmaName().utf8();
+        return makeUTF8CString(uncheckedDowncast<FunctionExecutable>(ownerExecutable())->ecmaName().string());
     case ModuleCode:
         return "<module>"_s;
     default:
@@ -168,9 +168,9 @@ UTF8CString CodeBlock::sourceCodeForTools() const
         return ownerExecutable()->source().toUTF8();
 
     FunctionExecutable* executable = uncheckedDowncast<FunctionExecutable>(ownerExecutable());
-    return executable->source().provider()->getRange(
+    return makeUTF8CString(executable->source().provider()->getRange(
         executable->functionStart(),
-        executable->parametersStartOffset() + executable->source().length()).utf8();
+        executable->parametersStartOffset() + executable->source().length()));
 }
 
 UTF8CString CodeBlock::sourceCodeOnOneLine() const
@@ -776,6 +776,16 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
             ASSERT_UNUSED(numberOfArgumentsToSkip, numberOfArgumentsToSkip >= 0);
             // This is used when rematerializing the rest parameter during OSR exit in the FTL JIT.");
             m_numberOfArgumentsToSkip = numberOfArgumentsToSkip;
+            break;
+        }
+
+        case op_save_generator_locals: {
+            m_bytecodeCost += instruction->as<OpSaveGeneratorLocals>().m_numberOfSlots * (opcodeLengths[op_put_to_scope] + 1) - (opcodeLengths[op_save_generator_locals] + 1);
+            break;
+        }
+
+        case op_restore_generator_locals: {
+            m_bytecodeCost += bitVector(instruction->as<OpRestoreGeneratorLocals>().m_liveLocals).bitCount() * (opcodeLengths[op_get_from_scope] + 1) - (opcodeLengths[op_restore_generator_locals] + 1);
             break;
         }
 

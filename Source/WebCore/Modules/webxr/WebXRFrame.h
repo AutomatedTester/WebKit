@@ -72,7 +72,7 @@ public:
     static Ref<WebXRFrame> create(WebXRSession&, IsAnimationFrame);
     ~WebXRFrame();
 
-    WebXRSession& session() const { return m_session.get(); }
+    WebXRSession& session() const LIFETIME_BOUND { return m_session.get(); }
 
     ExceptionOr<RefPtr<WebXRViewerPose>> getViewerPose(const Document&, const WebXRReferenceSpace&);
     ExceptionOr<RefPtr<WebXRPose>> getPose(const Document&, const WebXRSpace&, const WebXRSpace&);
@@ -127,10 +127,10 @@ private:
     DOMHighResTimeStamp m_time { 0 };
     const Ref<WebXRSession> m_session;
 #if ENABLE(WEBXR_PLANE_DETECTION)
-    RefPtr<WebXRPlaneSet> m_detectedPlanes;
+    const RefPtr<WebXRPlaneSet> m_detectedPlanes;
 #endif
 #if ENABLE(WEBXR_ANCHORS)
-    RefPtr<WebXRAnchorSet> m_trackedAnchors;
+    const RefPtr<WebXRAnchorSet> m_trackedAnchors;
 #endif
 };
 

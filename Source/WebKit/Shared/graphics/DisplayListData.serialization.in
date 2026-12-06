@@ -357,6 +357,11 @@ header: <WebCore/DisplayListItems.h>
     Ref<WebCore::Filter> m_filter;
 }
 
+[CustomHeader] class WebCore::DisplayList::DrawFreeformGradient {
+    Ref<WebCore::FreeformGradient> m_gradient;
+    WebCore::FloatRect m_destination;
+}
+
 [CustomHeader] class WebCore::DisplayList::DrawImageBuffer {
     WebCore::RenderingResourceIdentifier imageIdentifier();
     WebCore::FloatRect destinationRect();
@@ -374,6 +379,12 @@ header: <WebCore/DisplayListItems.h>
     WebCore::FloatRect destinationRect();
     WebCore::FloatRect source();
     WebCore::RasterDrawingOptions options();
+}
+
+[CustomHeader, DisableMissingMemberCheck] class WebCore::DisplayList::DrawPDFPage {
+    WebCore::RenderingResourceIdentifier documentIdentifier();
+    unsigned pageIndex();
+    WebCore::FloatRect pageRect();
 }
 
 [CustomHeader] class WebCore::DisplayList::DrawPatternNativeImage {
@@ -418,6 +429,11 @@ header: "DisplayListData.h"
     WebCore::ImageBufferParameters parameters;
 }
 
+[CustomHeader] struct WebKit::DisplayListDataPDFDocument {
+    WebCore::RenderingResourceIdentifier identifier;
+    Ref<WebCore::SharedBuffer> data;
+}
+
 using WebKit::DisplayListDataItem = Variant<
     WebCore::DisplayList::ApplyDeviceScaleFactor,
     WebCore::DisplayList::BeginTransparencyLayer,
@@ -438,6 +454,7 @@ using WebKit::DisplayListDataItem = Variant<
     WebCore::DisplayList::DrawFilteredImageBuffer,
     WebCore::DisplayList::DrawFocusRingPath,
     WebCore::DisplayList::DrawFocusRingRects,
+    WebCore::DisplayList::DrawFreeformGradient,
     WebCore::DisplayList::DrawGlyphs,
     WebCore::DisplayList::DrawDisplayList,
     WebCore::DisplayList::DrawImageBuffer,
@@ -445,6 +462,7 @@ using WebKit::DisplayListDataItem = Variant<
     WebCore::DisplayList::DrawLinesForText,
     WebCore::DisplayList::DrawMeshGradient,
     WebCore::DisplayList::DrawNativeImage,
+    WebCore::DisplayList::DrawPDFPage,
     WebCore::DisplayList::DrawPath,
     WebCore::DisplayList::DrawPatternNativeImage,
     WebCore::DisplayList::DrawPatternImageBuffer,
@@ -489,6 +507,7 @@ using WebKit::DisplayListDataItem = Variant<
     Vector<WebKit::DisplayListDataFont> m_fonts;
     Vector<WebKit::DisplayListDataNativeImage> m_nativeImages;
     Vector<WebKit::DisplayListDataImageBuffer> m_imageBuffers;
+    Vector<WebKit::DisplayListDataPDFDocument> m_pdfDocuments;
     Vector<Vector<WebKit::DisplayListDataItem>> m_bottomUpDisplayLists;
 }
 

@@ -535,7 +535,7 @@ enum LayerType {
 };
 
 [
-    Conditional=DAMAGE_TRACKING,
+    Conditional=DAMAGE_TESTING,
     ExportMacro=WEBCORE_TESTSUPPORT_EXPORT,
     JSGenerateToJSObject,
 ] dictionary FrameDamage {
@@ -868,7 +868,7 @@ enum LayerType {
     boolean isNetworkInterceptionConfiguredForTesting(DOMString url);
     undefined lowerAllFrameMemoryMonitorLimits();
 
-    [Conditional=DAMAGE_TRACKING] sequence<FrameDamage> getFrameDamageHistory();
+    [Conditional=DAMAGE_TESTING] sequence<FrameDamage> getFrameDamageHistory();
 
     // Flags for layerTreeAsText.
     const unsigned short LAYER_TREE_INCLUDES_VISIBLE_RECTS = 1;
@@ -984,6 +984,7 @@ enum LayerType {
 
     undefined setUseFixedLayout(boolean useFixedLayout);
     undefined setFixedLayoutSize(long width, long height);
+    undefined setVisualUpdatesAllowed(boolean allowed);
     undefined setPrinting(long width, long height);
 
     undefined setViewExposedRect(unrestricted float x, unrestricted float y, unrestricted float width, unrestricted float height);
@@ -1404,6 +1405,7 @@ enum LayerType {
     unsigned long long pageIdentifier(Document document);
 
     boolean isAnyWorkletGlobalScopeAlive();
+    [Conditional=WEB_AUDIO] boolean hasAudioWorkletGlobalScope(Document document);
 
     readonly attribute long processIdentifier;
     DOMString serviceWorkerClientInternalIdentifier(Document document);

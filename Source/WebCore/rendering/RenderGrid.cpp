@@ -122,14 +122,18 @@ bool RenderGrid::isExtrinsicallySized() const
 
 StyleSelfAlignmentData RenderGrid::selfAlignmentForGridItem(const RenderBox& gridItem, LogicalBoxAxis containingAxis, const Style::ComputedStyle& gridStyle, StretchingMode stretchingMode) const
 {
-    if (isStackingAxis(containingAxis))
-        return { ItemPosition::Start };
+    auto alignment = containingAxis == LogicalBoxAxis::Inline
+        ? gridItem.style().justifySelf().resolve(&gridStyle) : gridItem.style().alignSelf().resolve(&gridStyle);
+
+    if (isStackingAxis(containingAxis)) {
+        // FIXME: Support stretch and the fallback alignment of baseline values in the stacking axis.
+        if (alignment.isNormal() || alignment.isStretch() || isBaselinePosition(alignment.position()))
+            alignment.setPosition(ItemPosition::Start);
+        return alignment;
+    }
 
     if (CheckedPtr renderGrid = dynamicDowncast<RenderGrid>(gridItem); renderGrid && renderGrid->isSubgridInParentDirection(Style::gridTrackSizingDirection(containingAxis)))
         return { ItemPosition::Stretch, OverflowAlignment::Default };
-
-    auto alignment = containingAxis == LogicalBoxAxis::Inline
-        ? gridItem.style().justifySelf().resolve(&gridStyle) : gridItem.style().alignSelf().resolve(&gridStyle);
 
     if (alignment.isNormal() && StretchingMode::Explicit != stretchingMode)
         alignment.setPosition(gridItem.isRenderReplaced() ? ItemPosition::Start : ItemPosition::Stretch);
@@ -326,11 +330,11 @@ static void cacheBaselineAlignedGridItems(const RenderGrid& grid, GridTrackSizin
 {
     ASSERT_IMPLIES(cachingRowSubgridsForRootGrid, !algorithm.renderGrid()->isSubgridRows() && (algorithm.renderGrid() == &grid || grid.isSubgridOf(GridLayoutFunctions::flowAwareDirection(*algorithm.renderGrid(), grid, Style::GridTrackSizingDirection::Rows), *algorithm.renderGrid())));
 
-    for (auto& gridItem : childrenOfType<RenderBox>(grid)) {
-        if (gridItem.isOutOfFlowPositioned() || gridItem.isLegend())
+    for (CheckedRef gridItem : childrenOfType<RenderBox>(grid)) {
+        if (gridItem->isOutOfFlowPositioned() || gridItem->isLegend())
             continue;
 
-        callback(const_cast<RenderBox*>(&gridItem));
+        callback(const_cast<RenderBox*>(gridItem.ptr()));
 
         // We keep a cache of items with baseline as alignment values so that we only compute the baseline shims for
         // such items. This cache is needed for performance related reasons due to the cost of evaluating the item's
@@ -598,7 +602,6 @@ void RenderGrid::layoutGrid(RelayoutChildren relayoutChildren)
             layoutOutOfFlowBoxes(RelayoutChildren::Yes);
         else
             layoutOutOfFlowBoxes(relayoutChildren);
-        updateOutOfFlowDescendantTransformsAfterLayout();
         addOverflowFromOutOfFlowBoxes();
 
         m_trackSizingAlgorithm.reset();
@@ -804,13 +807,12 @@ void RenderGrid::layoutGridLanes(RelayoutChildren relayoutChildren)
         endAndCommitUpdateScrollInfoAfterLayoutTransaction();
 
         updateInFlowDescendantTransformsAfterLayout();
-        computeInFlowOverflow(contentOverflowRect());
+        computeInFlowOverflow(contentOverflowRect(), ComputeOverflowOptions::MarginsExtendLayoutOverflow);
 
         if (isDocumentElementRenderer() || borderBoxSize() != previousSize)
             layoutOutOfFlowBoxes(RelayoutChildren::Yes);
         else
             layoutOutOfFlowBoxes(relayoutChildren);
-        updateOutOfFlowDescendantTransformsAfterLayout();
         addOverflowFromOutOfFlowBoxes();
 
         m_trackSizingAlgorithm.reset();
@@ -1812,13 +1814,8 @@ bool RenderGrid::hasStaticPositionForGridItem(const RenderBox& gridItem, Style::
     return direction == Style::GridTrackSizingDirection::Columns ? gridItem.style().hasStaticInlinePosition(isHorizontalWritingMode()) : gridItem.style().hasStaticBlockPosition(isHorizontalWritingMode());
 }
 
-void RenderGrid::layoutOutOfFlowBox(RenderBox& gridItem, RelayoutChildren relayoutChildren, bool fixedPositionObjectsOnly)
+void RenderGrid::setGridAreaContentSizeForOutOfFlow(RenderBox& gridItem) const
 {
-    if (layoutContext().isSkippedContentRootForLayout(*this)) {
-        gridItem.clearNeedsLayoutForSkippedContent();
-        return;
-    }
-
     LayoutRange columnBreadth = gridAreaRangeForOutOfFlow(gridItem, Style::GridTrackSizingDirection::Columns);
     LayoutRange rowBreadth = gridAreaRangeForOutOfFlow(gridItem, Style::GridTrackSizingDirection::Rows);
 
@@ -1828,8 +1825,6 @@ void RenderGrid::layoutOutOfFlowBox(RenderBox& gridItem, RelayoutChildren relayo
     // Mark for layout as we're resetting the position before and we relay in generic layout logic
     // for positioned items in order to get the offsets properly resolved.
     gridItem.setChildNeedsLayout(MarkingBehavior::OnlyThis);
-
-    RenderBlock::layoutOutOfFlowBox(gridItem, relayoutChildren, fixedPositionObjectsOnly);
 }
 
 LayoutUnit RenderGrid::gridAreaBreadthForGridItemIncludingAlignmentOffsets(const RenderBox& gridItem, Style::GridTrackSizingDirection direction) const
@@ -1882,9 +1877,6 @@ void RenderGrid::populateGridPositionsForDirection(const GridTrackSizingAlgorith
             positions[i + 1] = positions[i] + offsetBetweenTracks.distributionOffset + tracks[i]->unclampedBaseSize() + gap;
         positions[lastLine] = positions[nextToLastLine] + tracks[nextToLastLine]->unclampedBaseSize();
 
-        if (isStackingAxis(direction))
-            positions[lastLine] = gridLanesResult->get().gridContentSize() + positions[0];
-
         // Adjust collapsed gaps. Collapsed tracks cause the surrounding gutters to collapse (they
         // coincide exactly) except on the edges of the grid where they become 0.
         if (hasCollapsedTracks) {
@@ -1907,6 +1899,9 @@ void RenderGrid::populateGridPositionsForDirection(const GridTrackSizingAlgorith
             }
             positions[lastLine] += gapAccumulator - offsetAccumulator;
         }
+
+        if (isStackingAxis(direction))
+            positions[lastLine] = gridLanesResult->get().gridContentSize() + positions[0];
     }
 }
 
@@ -2043,7 +2038,7 @@ bool RenderGrid::isBaselineAlignmentForGridItem(const RenderBox& gridItem, Style
 {
     if (gridItem.isOutOfFlowPositioned())
         return false;
-    auto align = selfAlignmentForGridItem(gridItem, logicalAxis(alignmentContextType), style()).position();
+    auto align = selfAlignmentForGridItem(gridItem, logicalAxis(alignmentContextType), protect(style())).position();
     if (!isBaselinePosition(align))
         return false;
     return alignmentContextType == Style::GridTrackSizingDirection::Rows
@@ -2051,10 +2046,49 @@ bool RenderGrid::isBaselineAlignmentForGridItem(const RenderBox& gridItem, Style
         : !GridLayoutFunctions::hasAutoMarginsInRowAxis(gridItem, writingMode());
 }
 
+static std::optional<LayoutUnit> alignmentBaselineForGridItem(const RenderGrid& grid, const RenderBox& gridItem, ItemPosition alignment)
+{
+    if (GridLayoutFunctions::isOrthogonalGridItem(grid, gridItem))
+        return { };
+    auto baseline = alignment == ItemPosition::Baseline ? gridItem.firstLineBaseline() : gridItem.lastLineBaseline();
+    if (!baseline)
+        return { };
+    return grid.logicalTopForChild(gridItem) + *baseline;
+}
+
+// https://drafts.csswg.org/css-grid-3/#grid-lanes-baseline-alignment
+// "The first baseline set of the grid container in this axis is generated from the highest alignment baseline
+// among the grid items placed first in each track, and the last baseline set from the lowest alignment baseline
+// among the grid items placed last in each track."
+static std::optional<LayoutUnit> stackingAxisBaselineForGridLanes(const RenderGrid& grid, ItemPosition alignment)
+{
+    ASSERT(grid.hasStackingAxisRows());
+    std::optional<LayoutUnit> containerBaseline;
+    auto& currentGrid = grid.currentGrid();
+    for (unsigned column = 0; column < currentGrid.numTracks(Style::GridTrackSizingDirection::Columns); ++column) {
+        auto& gridItemsInTrack = currentGrid.cell(0, column);
+        if (gridItemsInTrack.isEmpty())
+            continue;
+        CheckedRef gridItem = *(alignment == ItemPosition::Baseline ? gridItemsInTrack.first() : gridItemsInTrack.last());
+        auto trackBaseline = alignmentBaselineForGridItem(grid, gridItem, alignment);
+        // FIXME: Handle an item with no baseline once https://github.com/w3c/csswg-drafts/issues/14444 is resolved.
+        if (!trackBaseline)
+            return { };
+        if (!containerBaseline || (alignment == ItemPosition::Baseline ? *trackBaseline < *containerBaseline : *trackBaseline > *containerBaseline))
+            containerBaseline = trackBaseline;
+    }
+    return containerBaseline;
+}
+
 std::optional<LayoutUnit> RenderGrid::firstLineBaseline() const
 {
     if ((isWritingModeRoot() && !isFlexItem()) || !currentGrid().hasGridItems() || shouldApplyLayoutContainment())
         return { };
+
+    if (hasStackingAxisRows()) {
+        if (auto baseline = stackingAxisBaselineForGridLanes(*this, ItemPosition::Baseline))
+            return baseline;
+    }
 
     // Finding the first grid item in grid order.
     CheckedPtr baselineGridItem = this->baselineGridItem(ItemPosition::Baseline);
@@ -2083,6 +2117,11 @@ std::optional<LayoutUnit> RenderGrid::lastLineBaseline() const
     if (isWritingModeRoot() || !currentGrid().hasGridItems() || shouldApplyLayoutContainment())
         return { };
 
+    if (hasStackingAxisRows()) {
+        if (auto baseline = stackingAxisBaselineForGridLanes(*this, ItemPosition::LastBaseline))
+            return baseline;
+    }
+
     CheckedPtr baselineGridItem = this->baselineGridItem(ItemPosition::LastBaseline);
     if (!baselineGridItem)
         return { };
@@ -2109,18 +2148,19 @@ const RenderBox* RenderGrid::baselineGridItem(ItemPosition alignment) const
     for (size_t column = 0; column < numColumns; column++) {
         auto cell = currentGrid().cell(rowIndexDeterminingBaseline, alignment == ItemPosition::Baseline ? column : numColumns - column - 1);
 
-        for (auto& gridItem : cell) {
-            ASSERT(gridItem.get());
+        for (auto& weakGridItem : cell) {
+            ASSERT(weakGridItem.get());
+            CheckedRef gridItem = *weakGridItem;
             // If an item participates in baseline alignment, we select such item.
-            if (isBaselineAlignmentForGridItem(*gridItem, Style::GridTrackSizingDirection::Rows)) {
-                auto gridItemAlignment = selfAlignmentForGridItem(*gridItem, LogicalBoxAxis::Block, style()).position();
-                if (rowIndexDeterminingBaseline == GridLayoutFunctions::alignmentContextForBaselineAlignment(gridSpanForGridItem(*gridItem, Style::GridTrackSizingDirection::Rows), gridItemAlignment)) {
+            if (isBaselineAlignmentForGridItem(gridItem, Style::GridTrackSizingDirection::Rows)) {
+                auto gridItemAlignment = selfAlignmentForGridItem(gridItem, LogicalBoxAxis::Block, protect(style())).position();
+                if (rowIndexDeterminingBaseline == GridLayoutFunctions::alignmentContextForBaselineAlignment(gridSpanForGridItem(gridItem, Style::GridTrackSizingDirection::Rows), gridItemAlignment)) {
                     // FIXME: self-baseline and content-baseline alignment not implemented yet.
-                    return gridItem.get();
+                    return weakGridItem.get();
                 }
             }
             if (!baselineGridItem)
-                baselineGridItem = gridItem.get();
+                baselineGridItem = weakGridItem.get();
         }
     }
     return baselineGridItem;
@@ -2134,7 +2174,7 @@ LayoutUnit RenderGrid::columnAxisBaselineOffsetForGridItem(const RenderBox& grid
         return LayoutUnit { };
 
     if (isSubgridRows()) {
-        RenderGrid* outer = downcast<RenderGrid>(parent());
+        CheckedPtr outer = downcast<RenderGrid>(parent());
         if (GridLayoutFunctions::isOrthogonalGridItem(*outer, *this))
             return outer->rowAxisBaselineOffsetForGridItem(gridItem);
         return outer->columnAxisBaselineOffsetForGridItem(gridItem);
@@ -2150,7 +2190,7 @@ LayoutUnit RenderGrid::rowAxisBaselineOffsetForGridItem(const RenderBox& gridIte
         return LayoutUnit { };
 
     if (isSubgridColumns()) {
-        RenderGrid* outer = downcast<RenderGrid>(parent());
+        CheckedPtr outer = downcast<RenderGrid>(parent());
         if (GridLayoutFunctions::isOrthogonalGridItem(*outer, *this))
             return outer->columnAxisBaselineOffsetForGridItem(gridItem);
         return outer->rowAxisBaselineOffsetForGridItem(gridItem);
@@ -2167,7 +2207,7 @@ GridAxisPosition RenderGrid::columnAxisPositionForGridItem(const RenderBox& grid
         ? writingMode().isBlockTopToBottom() == gridItem.writingMode().isAnyTopToBottom()
         : writingMode().isBlockLeftToRight() == gridItem.writingMode().isAnyLeftToRight();
 
-    switch (const auto gridItemAlignSelf = selfAlignmentForGridItem(gridItem, LogicalBoxAxis::Block, style()).position()) {
+    switch (const auto gridItemAlignSelf = selfAlignmentForGridItem(gridItem, LogicalBoxAxis::Block, protect(style())).position()) {
     case ItemPosition::SelfStart:
         // self-start is based on the grid item's block-flow direction.
         return hasSameDirection ? GridAxisPosition::GridAxisStart : GridAxisPosition::GridAxisEnd;
@@ -2225,7 +2265,7 @@ GridAxisPosition RenderGrid::rowAxisPositionForGridItem(const RenderBox& gridIte
         ? writingMode().isInlineLeftToRight() == gridItem.writingMode().isAnyLeftToRight()
         : writingMode().isInlineTopToBottom() == gridItem.writingMode().isAnyTopToBottom();
 
-    switch (selfAlignmentForGridItem(gridItem, LogicalBoxAxis::Inline, style()).position()) {
+    switch (selfAlignmentForGridItem(gridItem, LogicalBoxAxis::Inline, protect(style())).position()) {
     case ItemPosition::SelfStart:
         // self-start is based on the grid item's inline-flow direction.
         return hasSameDirection ? GridAxisPosition::GridAxisStart : GridAxisPosition::GridAxisEnd;
@@ -2273,20 +2313,29 @@ GridAxisPosition RenderGrid::rowAxisPositionForGridItem(const RenderBox& gridIte
     return GridAxisPosition::GridAxisStart;
 }
 
+std::pair<LayoutUnit, LayoutUnit> RenderGrid::alignmentStartAndOffsetForGridItem(const RenderBox& gridItem, Style::GridTrackSizingDirection direction, GridLanesResultRef gridLanesResult, LayoutUnit gridItemSize) const
+{
+    auto [start, end] = gridAreaPositionForInFlowGridItem(gridItem, direction);
+    if (isStackingAxis(direction)) {
+        auto alignmentContainer = gridLanesResult->get().stackingAxisAlignmentContainerForGridItem(gridItem);
+        start += alignmentContainer.start;
+        end = start + alignmentContainer.size;
+    }
+    auto overflow = selfAlignmentForGridItem(gridItem, Style::logicalAxis(direction), style()).overflow();
+    return { start, computeOverflowAlignmentOffset(overflow, end - start, gridItemSize) };
+}
+
 LayoutUnit RenderGrid::columnAxisOffsetForGridItem(const RenderBox& gridItem, GridLanesResultRef gridLanesResult) const
 {
-    auto [startOfRow, endOfRow] = gridAreaPositionForInFlowGridItem(gridItem, Style::GridTrackSizingDirection::Rows);
-    LayoutUnit startPosition = startOfRow + marginBeforeForChild(gridItem);
-    LayoutUnit columnAxisGridItemSize = GridLayoutFunctions::isOrthogonalGridItem(*this, gridItem) ? gridItem.logicalWidth() + gridItem.marginLogicalWidth() : gridItem.logicalHeight() + gridItem.marginLogicalHeight();
-    LayoutUnit stackingAxisOffset = hasStackingAxisRows() ? gridLanesResult->get().stackingAxisOffsetForGridItem(gridItem) : 0_lu;
-    auto overflow = selfAlignmentForGridItem(gridItem, LogicalBoxAxis::Block, style()).overflow();
-    LayoutUnit offsetFromStartPosition = computeOverflowAlignmentOffset(overflow, endOfRow - startOfRow, columnAxisGridItemSize);
     if (GridLayoutFunctions::hasAutoMarginsInColumnAxis(gridItem, writingMode()))
-        return startPosition;
+        return gridAreaPositionForInFlowGridItem(gridItem, Style::GridTrackSizingDirection::Rows).first + marginBeforeForChild(gridItem);
+    LayoutUnit columnAxisGridItemSize = GridLayoutFunctions::isOrthogonalGridItem(*this, gridItem) ? gridItem.logicalWidth() + gridItem.marginLogicalWidth() : gridItem.logicalHeight() + gridItem.marginLogicalHeight();
+    auto [alignmentStart, offsetFromStartPosition] = alignmentStartAndOffsetForGridItem(gridItem, Style::GridTrackSizingDirection::Rows, gridLanesResult, columnAxisGridItemSize);
+    LayoutUnit startPosition = alignmentStart + marginBeforeForChild(gridItem);
     GridAxisPosition axisPosition = columnAxisPositionForGridItem(gridItem);
     switch (axisPosition) {
     case GridAxisPosition::GridAxisStart:
-        return startPosition + columnAxisBaselineOffsetForGridItem(gridItem) + stackingAxisOffset;
+        return startPosition + columnAxisBaselineOffsetForGridItem(gridItem);
     case GridAxisPosition::GridAxisEnd:
         return (startPosition + offsetFromStartPosition) - columnAxisBaselineOffsetForGridItem(gridItem);
     case GridAxisPosition::GridAxisCenter:
@@ -2299,19 +2348,16 @@ LayoutUnit RenderGrid::columnAxisOffsetForGridItem(const RenderBox& gridItem, Gr
 
 LayoutUnit RenderGrid::rowAxisOffsetForGridItem(const RenderBox& gridItem, GridLanesResultRef gridLanesResult) const
 {
-    auto [startOfColumn, endOfColumn] = gridAreaPositionForInFlowGridItem(gridItem, Style::GridTrackSizingDirection::Columns);
-    LayoutUnit startPosition = startOfColumn + marginStartForChild(gridItem);
-    LayoutUnit stackingAxisOffset = hasStackingAxisColumns() ? gridLanesResult->get().stackingAxisOffsetForGridItem(gridItem) : 0_lu;
     if (GridLayoutFunctions::hasAutoMarginsInRowAxis(gridItem, writingMode()))
-        return startPosition;
+        return gridAreaPositionForInFlowGridItem(gridItem, Style::GridTrackSizingDirection::Columns).first + marginStartForChild(gridItem);
     LayoutUnit rowAxisGridItemSize = GridLayoutFunctions::isOrthogonalGridItem(*this, gridItem) ? gridItem.logicalHeight() + gridItem.marginLogicalHeight() : gridItem.logicalWidth() + gridItem.marginLogicalWidth();
-    auto overflow = selfAlignmentForGridItem(gridItem, LogicalBoxAxis::Inline, style()).overflow();
     auto rowAxisBaselineOffset = rowAxisBaselineOffsetForGridItem(gridItem);
-    LayoutUnit offsetFromStartPosition = computeOverflowAlignmentOffset(overflow, endOfColumn - startOfColumn, rowAxisGridItemSize);
+    auto [alignmentStart, offsetFromStartPosition] = alignmentStartAndOffsetForGridItem(gridItem, Style::GridTrackSizingDirection::Columns, gridLanesResult, rowAxisGridItemSize);
+    LayoutUnit startPosition = alignmentStart + marginStartForChild(gridItem);
     GridAxisPosition axisPosition = rowAxisPositionForGridItem(gridItem);
     switch (axisPosition) {
     case GridAxisPosition::GridAxisStart:
-        return startPosition + rowAxisBaselineOffset + stackingAxisOffset;
+        return startPosition + rowAxisBaselineOffset;
     case GridAxisPosition::GridAxisEnd:
         return startPosition + offsetFromStartPosition - rowAxisBaselineOffset;
     case GridAxisPosition::GridAxisCenter:
@@ -2347,7 +2393,7 @@ bool RenderGrid::isSubgrid(Style::GridTrackSizingDirection direction) const
 
 bool RenderGrid::isSubgridInParentDirection(Style::GridTrackSizingDirection parentDirection) const
 {
-    auto* renderGrid = dynamicDowncast<RenderGrid>(parent());
+    CheckedPtr renderGrid = dynamicDowncast<RenderGrid>(parent());
     if (!renderGrid)
         return false;
     auto direction = GridLayoutFunctions::flowAwareDirection(*renderGrid, *this, parentDirection);
@@ -2361,9 +2407,9 @@ bool RenderGrid::isSubgridOf(Style::GridTrackSizingDirection direction, const Re
     if (parent() == &ancestor)
         return true;
 
-    auto& parentGrid = *downcast<RenderGrid>(parent());
+    CheckedRef parentGrid = *downcast<RenderGrid>(parent());
     auto parentDirection = GridLayoutFunctions::flowAwareDirection(parentGrid, *this, direction);
-    return parentGrid.isSubgridOf(parentDirection, ancestor);
+    return parentGrid->isSubgridOf(parentDirection, ancestor);
 }
 
 const Grid& RenderGrid::currentGrid() const
@@ -2574,8 +2620,8 @@ ContentAlignmentData RenderGrid::computeContentPositionAndDistributionOffset(Sty
 
 LayoutRect RenderGrid::contentOverflowRect() const
 {
-    // FIXME: Handle subgrids and grid lanes.
-    if (!hasPotentiallyScrollableOverflow() || isGridLanes() || isSubgridRows() || isSubgridColumns())
+    // FIXME: Handle subgrids.
+    if (!hasPotentiallyScrollableOverflow() || isSubgridRows() || isSubgridColumns())
         return blockStartRelativeContentBoxRect();
 
     // Get the grid rectangle.
@@ -2677,34 +2723,6 @@ unsigned RenderGrid::numTracks(Style::GridTrackSizingDirection direction) const
     return currentGrid().numTracks(Style::GridTrackSizingDirection::Rows)
         ? currentGrid().numTracks(Style::GridTrackSizingDirection::Columns)
         : Style::GridPositionsResolver::explicitGridCount(*this, Style::GridTrackSizingDirection::Columns);
-}
-
-bool RenderGrid::hitTestChildren(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& adjustedLocation, HitTestAction hitTestAction)
-{
-    ASSERT(!currentGrid().needsItemsPlacement());
-
-    if (hitTestAction == HitTestAction::Foreground) {
-        LayoutPoint scrolledOffset = hasNonVisibleOverflow() ? adjustedLocation - toLayoutSize(scrollPosition()) : adjustedLocation;
-
-        auto hitTestGridItem = [&](RenderBox& gridItem) {
-            if (gridItem.hasSelfPaintingLayer())
-                return false;
-            auto location = blockStartRelativeToPhysicalForChild(gridItem, scrolledOffset);
-            if (!gridItem.hitTest(request, result, locationInContainer, location))
-                return false;
-            updateHitTestResult(result, physicalToBlockStartRelative(toLayoutPoint(locationInContainer.point() - adjustedLocation)));
-            return true;
-        };
-
-        // Hit-testing visits grid items front-to-back, i.e. the reverse of paint order.
-        for (CheckedRef gridItem : currentGrid().orderIterator().gridItems() | std::views::reverse) {
-            if (hitTestGridItem(gridItem))
-                return true;
-        }
-    }
-
-    // A fieldset's legend is not a grid item and paints beneath them, so it is hit-tested in every phase, after the items.
-    return hitTestExcludedChildrenInBorder(request, result, locationInContainer, adjustedLocation, hitTestAction);
 }
 
 ASCIILiteral RenderGrid::renderName() const

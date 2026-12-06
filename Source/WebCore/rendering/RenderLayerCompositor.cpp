@@ -658,14 +658,14 @@ void RenderLayerCompositor::cacheAcceleratedCompositingFlags()
     m_useDynamicContentScalingDisplayListsForDOMRendering = useDynamicContentScalingDisplayListsForDOMRendering;
 
     if (debugBordersChanged) {
-        if (m_layerForHorizontalScrollbar)
-            m_layerForHorizontalScrollbar->setShowDebugBorder(m_showDebugBorders);
+        if (RefPtr layerForHorizontalScrollbar = m_layerForHorizontalScrollbar)
+            layerForHorizontalScrollbar->setShowDebugBorder(m_showDebugBorders);
 
-        if (m_layerForVerticalScrollbar)
-            m_layerForVerticalScrollbar->setShowDebugBorder(m_showDebugBorders);
+        if (RefPtr layerForVerticalScrollbar = m_layerForVerticalScrollbar)
+            layerForVerticalScrollbar->setShowDebugBorder(m_showDebugBorders);
 
-        if (m_layerForScrollCorner)
-            m_layerForScrollCorner->setShowDebugBorder(m_showDebugBorders);
+        if (RefPtr layerForScrollCorner = m_layerForScrollCorner)
+            layerForScrollCorner->setShowDebugBorder(m_showDebugBorders);
     }
     
     if (updateCompositingPolicy())
@@ -861,7 +861,7 @@ void RenderLayerCompositor::flushPendingLayerChanges(bool isFlushRoot)
 
         if (RefPtr rootLayer = rootGraphicsLayer()) {
 #if ENABLE(ASYNC_SCROLLING) && ENABLE(SCROLLING_THREAD)
-            LayerTreeHitTestLocker layerLocker(scrollingCoordinator());
+            LayerTreeHitTestLocker layerLocker(protect(scrollingCoordinator()));
 #endif
             FloatRect visibleRect = visibleRectForLayerFlushing();
             LOG_WITH_STREAM(Compositing,  stream << "\nRenderLayerCompositor " << this << " flushPendingLayerChanges (is root " << isFlushRoot << ") visible rect " << visibleRect);
@@ -900,11 +900,11 @@ void RenderLayerCompositor::updateScrollCoordinatedLayersAfterFlushIncludingSubf
     updateScrollCoordinatedLayersAfterFlush();
 
     for (Ref localFrame : descendantFrames<LocalFrame>(m_renderView->frameView().frame())) {
-        auto* view = localFrame->contentRenderer();
+        CheckedPtr view = localFrame->contentRenderer();
         if (!view)
             continue;
 
-        view->compositor().updateScrollCoordinatedLayersAfterFlush();
+        protect(view->compositor())->updateScrollCoordinatedLayersAfterFlush();
     }
 }
 
@@ -975,7 +975,7 @@ void RenderLayerCompositor::layerTiledBackingUsageChanged(const GraphicsLayer* g
 {
     if (usingTiledBacking) {
         ++m_layersWithTiledBackingCount;
-        graphicsLayer->tiledBacking()->setIsInWindow(page().isInWindow());
+        protect(graphicsLayer->tiledBacking())->setIsInWindow(page().isInWindow());
     } else {
         ASSERT(m_layersWithTiledBackingCount > 0);
         --m_layersWithTiledBackingCount;
@@ -1031,7 +1031,7 @@ void RenderLayerCompositor::updateEventRegions()
     if (isProhibitedFrame)
         return;
 
-    updateEventRegionsRecursive(*m_renderView->layer());
+    updateEventRegionsRecursive(*protect(m_renderView->layer()));
     m_renderView->setNeedsEventRegionUpdateForNonCompositedFrame(false);
 }
 
@@ -1286,8 +1286,8 @@ void RenderLayerCompositor::updateRepaintRectsAfterCompositingChange(RenderLayer
     // must be recomputed when compositing status changes.
 
     // Repaint in the old container before we recompute the repaint container.
-    if (!wasComposited && layer.repaintContainer() && layer.repaintContainer()->isComposited())
-        repaintOnCompositingChange(layer, layer.repaintContainer());
+    if (CheckedPtr repaintContainer = layer.repaintContainer(); !wasComposited && repaintContainer && repaintContainer->isComposited())
+        repaintOnCompositingChange(layer, repaintContainer);
 
     // Compute the new repaint container and repaint in it, unless newly compositing (a new
     // compositing layer fully repaints anyway).
@@ -1298,7 +1298,7 @@ void RenderLayerCompositor::updateRepaintRectsAfterCompositingChange(RenderLayer
             backingSharingState.addLayerNeedingRepaint(layer);
         else {
             layer.compositingStatusChanged(LayoutUpToDate::Yes);
-            repaintOnCompositingChange(layer, layer.repaintContainer());
+            repaintOnCompositingChange(layer, protect(layer.repaintContainer()));
         }
     } else
         layer.compositingStatusChanged(LayoutUpToDate::Yes);
@@ -1737,8 +1737,8 @@ void RenderLayerCompositor::collectViewTransitionNewContentLayers(RenderLayer& l
         ASSERT(capturedRenderer->hasLayer());
     }
 
-    auto& modelObject = downcast<RenderLayerModelObject>(*capturedRenderer);
-    if (RenderLayerBacking* backing = modelObject.layer()->backing())
+    CheckedRef modelObject = downcast<RenderLayerModelObject>(*capturedRenderer);
+    if (RenderLayerBacking* backing = modelObject->layer()->backing())
         childList.append(Ref { *backing->childForSuperlayersExcludingViewTransitions() });
 }
 
@@ -2093,7 +2093,7 @@ void RenderLayerCompositor::appendDocumentOverlayLayers(Vector<Ref<GraphicsLayer
 
     // Host the document-overlay root scoped to THIS root frame; under Site Isolation several local
     // roots can share a process and each needs its own container (a GraphicsLayer has one parent).
-    Ref<GraphicsLayer> overlayHost = page().pageOverlayController().layerWithDocumentOverlaysForFrame(&m_renderView->frameView().frame());
+    Ref<GraphicsLayer> overlayHost = page().pageOverlayController().layerWithDocumentOverlaysForFrame(protect(m_renderView->frameView().frame()).ptr());
     childList.append(WTF::move(overlayHost));
 }
 
@@ -2755,7 +2755,7 @@ void RenderLayerCompositor::computeClippingScopes(const RenderLayer& layer, Over
         });
     };
 
-    populateEnclosingClippingScopes(layer, rootRenderLayer(), extent.clippingScopes);
+    populateEnclosingClippingScopes(layer, protect(rootRenderLayer()), extent.clippingScopes);
     extent.clippingScopesComputed = true;
 }
 
@@ -2869,8 +2869,8 @@ bool RenderLayerCompositor::canAccelerateVideoRendering(RenderVideo& video) cons
 
 void RenderLayerCompositor::frameViewDidChangeLocation(FloatPoint contentsOffset)
 {
-    if (m_overflowControlsHostLayer)
-        m_overflowControlsHostLayer->setPosition(contentsOffset);
+    if (RefPtr overflowControlsHostLayer = m_overflowControlsHostLayer)
+        overflowControlsHostLayer->setPosition(contentsOffset);
 }
 
 void RenderLayerCompositor::frameViewDidChangeSize()
@@ -2922,7 +2922,7 @@ void RenderLayerCompositor::updateScrollLayerPosition()
     IntPoint scrollPosition = frameView->scrollPosition();
 
     // We use scroll position here because the root content layer is offset to account for scrollOrigin (see LocalFrameView::positionForRootContentLayer).
-    m_scrolledContentsLayer->setPosition(FloatPoint(-scrollPosition.x(), -scrollPosition.y()));
+    protect(m_scrolledContentsLayer)->setPosition(FloatPoint(-scrollPosition.x(), -scrollPosition.y()));
 
     if (RefPtr fixedBackgroundLayer = fixedRootBackgroundLayer())
         fixedBackgroundLayer->setPosition(frameView->scrollPositionForFixedPosition());
@@ -3010,8 +3010,8 @@ void RenderLayerCompositor::updateCompositingForLayerTreeAsTextDump()
         RefPtr localChild = dynamicDowncast<LocalFrame>(child);
         if (!localChild)
             continue;
-        if (auto* renderer = localChild->contentRenderer())
-            renderer->compositor().updateEventRegions();
+        if (CheckedPtr renderer = localChild->contentRenderer())
+            protect(renderer->compositor())->updateEventRegions();
     }
 
     updateCompositingLayers(CompositingUpdateType::AfterLayout);
@@ -3062,12 +3062,12 @@ std::optional<String> RenderLayerCompositor::platformLayerTreeAsText(Element& el
     if (!element.renderer() || !element.renderer()->hasLayer())
         return std::nullopt;
 
-    auto& layerModelObject = downcast<RenderLayerModelObject>(*element.renderer());
-    if (!layerModelObject.layer()->isComposited())
+    CheckedRef layerModelObject = downcast<RenderLayerModelObject>(*element.renderer());
+    if (!layerModelObject->layer()->isComposited())
         return std::nullopt;
 
-    auto* backing = layerModelObject.layer()->backing();
-    return backing->graphicsLayer()->platformLayerTreeAsText(flags);
+    auto* backing = layerModelObject->layer()->backing();
+    return protect(backing->graphicsLayer())->platformLayerTreeAsText(flags);
 }
 
 static RenderView* frameContentsRenderView(RenderWidget& renderer)
@@ -3080,7 +3080,7 @@ static RenderView* frameContentsRenderView(RenderWidget& renderer)
 
 RenderLayerCompositor* RenderLayerCompositor::frameContentsCompositor(RenderWidget& renderer)
 {
-    if (auto* view = frameContentsRenderView(renderer))
+    if (CheckedPtr view = frameContentsRenderView(renderer))
         return &view->compositor();
 
     return nullptr;
@@ -3140,7 +3140,7 @@ auto RenderLayerCompositor::attachWidgetContentLayersIfNecessary(RenderWidget& r
         }
     }
 
-    auto* innerCompositor = frameContentsCompositor(renderer);
+    CheckedPtr innerCompositor = frameContentsCompositor(renderer);
     if (!innerCompositor || !innerCompositor->usesCompositing() || innerCompositor->rootLayerAttachment() != RootLayerAttachedViaEnclosingFrame)
         return result;
 
@@ -3153,7 +3153,7 @@ auto RenderLayerCompositor::attachWidgetContentLayersIfNecessary(RenderWidget& r
         if (!scrollingCoordinator)
             return result;
 
-        auto* contentsRenderView = frameContentsRenderView(renderer);
+        CheckedPtr contentsRenderView = frameContentsRenderView(renderer);
         if (auto frameRootScrollingNodeID = contentsRenderView->frameView().scrollingNodeID()) {
             if (isVisible)
                 scrollingCoordinator->insertNode(m_renderView->frameView().frame().rootFrame().frameID(), ScrollingNodeType::Subframe, *frameRootScrollingNodeID, *frameHostingNodeID, 0);
@@ -3167,7 +3167,7 @@ auto RenderLayerCompositor::attachWidgetContentLayersIfNecessary(RenderWidget& r
 
 void RenderLayerCompositor::repaintCompositedLayers()
 {
-    recursiveRepaintLayer(rootRenderLayer());
+    recursiveRepaintLayer(protect(rootRenderLayer()));
 }
 
 void RenderLayerCompositor::recursiveRepaintLayer(RenderLayer& layer)
@@ -3270,21 +3270,23 @@ void RenderLayerCompositor::invalidateEventRegionForAllFrames()
         RefPtr localFrame = dynamicDowncast<LocalFrame>(frame);
         if (!localFrame)
             continue;
-        if (auto* view = localFrame->contentRenderer())
-            view->compositor().invalidateEventRegionForAllLayers();
+        if (CheckedPtr view = localFrame->contentRenderer())
+            protect(view->compositor())->invalidateEventRegionForAllLayers();
     }
 }
 
 void RenderLayerCompositor::invalidateEventRegionForAllLayers()
 {
-    applyToCompositedLayerIncludingDescendants(*m_renderView->layer(), [](auto& layer) {
+    applyToCompositedLayerIncludingDescendants(protect(*m_renderView->layer()), [](auto& layer) {
         layer.invalidateEventRegion(RenderLayer::EventRegionInvalidationReason::SettingDidChange);
     });
 }
 
 void RenderLayerCompositor::clearBackingForAllLayers()
 {
-    applyToCompositedLayerIncludingDescendants(*m_renderView->layer(), [](auto& layer) { layer.clearBacking({ }); });
+    applyToCompositedLayerIncludingDescendants(protect(*m_renderView->layer()), [](auto& layer) {
+        layer.clearBacking({ });
+    });
 }
 
 void RenderLayerCompositor::updateRootLayerPosition()
@@ -3300,8 +3302,9 @@ void RenderLayerCompositor::updateRootLayerPosition()
 
 #if HAVE(RUBBER_BANDING)
     if (m_contentShadowLayer && m_rootContentsLayer) {
-        m_contentShadowLayer->setPosition(m_rootContentsLayer->position());
-        RefPtr { m_contentShadowLayer }->setSize(m_rootContentsLayer->size());
+        RefPtr contentShadowLayer = m_contentShadowLayer;
+        contentShadowLayer->setPosition(m_rootContentsLayer->position());
+        contentShadowLayer->setSize(m_rootContentsLayer->size());
     }
 
     bool wantsLayer = m_layerForTopOverhangColorExtension;
@@ -3326,7 +3329,7 @@ void RenderLayerCompositor::updateRootLayerPosition()
 
 bool RenderLayerCompositor::has3DContent() const
 {
-    return layerHas3DContent(rootRenderLayer());
+    return layerHas3DContent(protect(rootRenderLayer()));
 }
 
 bool RenderLayerCompositor::needsToBeComposited(const RenderLayer& layer, RequiresCompositingData& queryData) const
@@ -3411,7 +3414,7 @@ static FullScreenDescendant isDescendantOfFullScreenLayer(const RenderLayer& lay
     if (!fullScreenElement)
         return FullScreenDescendant::NotApplicable;
 
-    auto* fullScreenRenderer = dynamicDowncast<RenderLayerModelObject>(fullScreenElement->renderer());
+    CheckedPtr fullScreenRenderer = dynamicDowncast<RenderLayerModelObject>(fullScreenElement->renderer());
     if (!fullScreenRenderer)
         return FullScreenDescendant::NotApplicable;
 
@@ -3496,7 +3499,7 @@ OptionSet<CompositingReason> RenderLayerCompositor::reasonsForCompositing(const 
 
     RequiresCompositingData queryData;
 
-    auto& renderer = rendererForCompositingTests(layer);
+    CheckedRef renderer = rendererForCompositingTests(layer);
 
     if (requiresCompositingForTransform(renderer))
         reasons.add(CompositingReason::Transform3D);
@@ -3516,7 +3519,7 @@ OptionSet<CompositingReason> RenderLayerCompositor::reasonsForCompositing(const 
     else if (requiresCompositingForFrame(renderer, queryData))
         reasons.add(CompositingReason::IFrame);
 
-    if ((canRender3DTransforms() && renderer.style().backfaceVisibility() == BackfaceVisibility::Hidden))
+    if ((canRender3DTransforms() && renderer->style().backfaceVisibility() == BackfaceVisibility::Hidden))
         reasons.add(CompositingReason::BackfaceVisibilityHidden);
 
     if (requiresCompositingForAnimation(renderer))
@@ -3528,19 +3531,19 @@ OptionSet<CompositingReason> RenderLayerCompositor::reasonsForCompositing(const 
     if (requiresCompositingForWillChange(renderer))
         reasons.add(CompositingReason::WillChange);
 
-    if (requiresCompositingForPosition(renderer, *renderer.layer(), queryData))
-        reasons.add(renderer.isFixedPositioned() ? CompositingReason::PositionFixed : CompositingReason::PositionSticky);
+    if (requiresCompositingForPosition(renderer, *protect(renderer->layer()), queryData))
+        reasons.add(renderer->isFixedPositioned() ? CompositingReason::PositionFixed : CompositingReason::PositionSticky);
 
-    if (requiresCompositingForOverflowScrolling(*renderer.layer(), queryData))
+    if (requiresCompositingForOverflowScrolling(*protect(renderer->layer()), queryData))
         reasons.add(CompositingReason::OverflowScrolling);
 
-    if (requiresCompositingForAnchorPositioning(*renderer.layer()))
+    if (requiresCompositingForAnchorPositioning(*renderer->layer()))
         reasons.add(CompositingReason::AnchorPositioning);
 
-    if (requiresCompositingForSpatialPortalHosting(*renderer.layer()))
+    if (requiresCompositingForSpatialPortalHosting(*renderer->layer()))
         reasons.add(CompositingReason::SpatialPortalHosting);
 
-    switch (renderer.layer()->indirectCompositingReason()) {
+    switch (renderer->layer()->indirectCompositingReason()) {
     case IndirectCompositingReason::None:
         break;
     case IndirectCompositingReason::Clipping:
@@ -3559,23 +3562,23 @@ OptionSet<CompositingReason> RenderLayerCompositor::reasonsForCompositing(const 
         reasons.add(CompositingReason::NegativeZIndexChildren);
         break;
     case IndirectCompositingReason::GraphicalEffect:
-        if (renderer.isTransformed())
+        if (renderer->isTransformed())
             reasons.add(CompositingReason::TransformWithCompositedDescendants);
 
-        if (renderer.isTransparent())
+        if (renderer->isTransparent())
             reasons.add(CompositingReason::OpacityWithCompositedDescendants);
 
-        if (renderer.hasMask())
+        if (renderer->hasMask())
             reasons.add(CompositingReason::MaskWithCompositedDescendants);
 
-        if (renderer.hasReflection())
+        if (renderer->hasReflection())
             reasons.add(CompositingReason::ReflectionWithCompositedDescendants);
 
-        if (renderer.hasFilter() || renderer.hasBackdropFilter())
+        if (renderer->hasFilter() || renderer->hasBackdropFilter())
             reasons.add(CompositingReason::FilterWithCompositedDescendants);
 
 #if HAVE(CORE_MATERIAL)
-        if (renderer.hasAppleVisualEffect())
+        if (renderer->hasAppleVisualEffect())
             reasons.add(CompositingReason::FilterWithCompositedDescendants);
 #endif
 
@@ -3588,7 +3591,7 @@ OptionSet<CompositingReason> RenderLayerCompositor::reasonsForCompositing(const 
         if (layer.hasBlendMode())
             reasons.add(CompositingReason::BlendingWithCompositedDescendants);
 
-        if (renderer.hasClipPath())
+        if (renderer->hasClipPath())
             reasons.add(CompositingReason::ClipsCompositingDescendants);
         break;
     case IndirectCompositingReason::Perspective:
@@ -3599,7 +3602,7 @@ OptionSet<CompositingReason> RenderLayerCompositor::reasonsForCompositing(const 
         break;
     }
 
-    if (usesCompositing() && renderer.layer()->isRenderViewLayer())
+    if (usesCompositing() && renderer->layer()->isRenderViewLayer())
         reasons.add(CompositingReason::Root);
 
     return reasons;
@@ -3770,7 +3773,7 @@ Vector<CompositedClipData> RenderLayerCompositor::computeAncestorClippingStack(c
         }
 
         if (ancestorLayerMayClip(layer, ancestorLayer, isContainingBlockChain)) {
-            auto* box = ancestorLayer.renderBox();
+            CheckedPtr box = ancestorLayer.renderBox();
             if (!box)
                 return AncestorTraversal::Continue;
 
@@ -4106,7 +4109,7 @@ bool RenderLayerCompositor::requiresCompositingForWillChange(RenderLayerModelObj
 
 #if ENABLE(FULLSCREEN_API)
     // FIXME: does this require layout?
-    if (renderer.layer() && isDescendantOfFullScreenLayer(*renderer.layer()) == FullScreenDescendant::No)
+    if (CheckedPtr layer = renderer.layer(); layer && isDescendantOfFullScreenLayer(*layer) == FullScreenDescendant::No)
         return false;
 #endif
 
@@ -4155,7 +4158,7 @@ void RenderLayerCompositor::addToWillChangeAreaEstimate(const LayerOverlapMap& o
     if (!m_willChangeAreaEstimate)
         return;
 
-    if (!requiresCompositingForWillChange(rendererForCompositingTests(layer)))
+    if (!requiresCompositingForWillChange(protect(rendererForCompositingTests(layer))))
         return;
 
     // Not the OverlapExtent bounds, which inflate fixed and sticky layers to cover every scroll position.
@@ -4708,7 +4711,7 @@ bool RenderLayerCompositor::isLayerForIFrameWithScrollCoordinatedContents(const 
     if (!contentDocument)
         return false;
 
-    auto* view = contentDocument->renderView();
+    CheckedPtr view = contentDocument->renderView();
     if (!view)
         return false;
 
@@ -4912,7 +4915,7 @@ float RenderLayerCompositor::contentsScaleMultiplierForNewTiles(const GraphicsLa
 #if PLATFORM(IOS_FAMILY)
     RefPtr<LegacyTileCache> tileCache;
     RefPtr localMainFrame = page().localMainFrame();
-    if (auto* frameView = localMainFrame ? localMainFrame->view() : nullptr)
+    if (RefPtr frameView = localMainFrame ? localMainFrame->view() : nullptr)
         tileCache = frameView->legacyTileCache();
 
     if (!tileCache)
@@ -5030,7 +5033,7 @@ GraphicsLayer* RenderLayerCompositor::updateLayerForTopOverhangImage(bool wantsL
 
     if (!m_layerForTopOverhangImage) {
         m_layerForTopOverhangImage = GraphicsLayer::create(graphicsLayerFactory(), *this);
-        m_layerForTopOverhangImage->setName(MAKE_STATIC_STRING_IMPL("top overhang (image)"));
+        protect(m_layerForTopOverhangImage)->setName(MAKE_STATIC_STRING_IMPL("top overhang (image)"));
         RefPtr { m_scrolledContentsLayer }->addChildBelow(*m_layerForTopOverhangImage, m_rootContentsLayer.get());
     }
 
@@ -5048,10 +5051,12 @@ GraphicsLayer* RenderLayerCompositor::updateLayerForTopOverhangColorExtension(bo
     }
 
     if (!m_layerForTopOverhangColorExtension) {
-        m_layerForTopOverhangColorExtension = GraphicsLayer::create(graphicsLayerFactory(), *this);
-        m_layerForTopOverhangColorExtension->setName(MAKE_STATIC_STRING_IMPL("top overhang (color extension)"));
-        m_layerForTopOverhangColorExtension->setDrawsContent(false);
-        RefPtr { m_scrolledContentsLayer }->addChildBelow(*m_layerForTopOverhangColorExtension, m_layerForTopOverhangImage.get() ?: m_rootContentsLayer.get());
+        Ref layerForTopOverhangColorExtension = GraphicsLayer::create(graphicsLayerFactory(), *this);
+        m_layerForTopOverhangColorExtension = layerForTopOverhangColorExtension.copyRef();
+        layerForTopOverhangColorExtension->setName(MAKE_STATIC_STRING_IMPL("top overhang (color extension)"));
+        layerForTopOverhangColorExtension->setDrawsContent(false);
+        RefPtr sibling = m_layerForTopOverhangImage ? m_layerForTopOverhangImage : m_rootContentsLayer;
+        RefPtr { m_scrolledContentsLayer }->addChildBelow(layerForTopOverhangColorExtension.copyRef(), sibling.get());
     }
 
     return m_layerForTopOverhangColorExtension.get();
@@ -5067,14 +5072,16 @@ GraphicsLayer* RenderLayerCompositor::updateLayerForBottomOverhangArea(bool want
         return nullptr;
     }
 
-    if (!m_layerForBottomOverhangArea) {
-        m_layerForBottomOverhangArea = GraphicsLayer::create(graphicsLayerFactory(), *this);
-        m_layerForBottomOverhangArea->setName(MAKE_STATIC_STRING_IMPL("bottom overhang"));
-        RefPtr { m_scrolledContentsLayer }->addChildBelow(*m_layerForBottomOverhangArea, m_rootContentsLayer.get());
+    RefPtr layerForBottomOverhangArea = m_layerForBottomOverhangArea;
+    if (!layerForBottomOverhangArea) {
+        layerForBottomOverhangArea = GraphicsLayer::create(graphicsLayerFactory(), *this);
+        m_layerForBottomOverhangArea = layerForBottomOverhangArea;
+        layerForBottomOverhangArea->setName(MAKE_STATIC_STRING_IMPL("bottom overhang"));
+        RefPtr { m_scrolledContentsLayer }->addChildBelow(*layerForBottomOverhangArea, m_rootContentsLayer.get());
     }
 
     Ref frameView = m_renderView->frameView();
-    m_layerForBottomOverhangArea->setPosition(FloatPoint(0, m_rootContentsLayer->size().height() + frameView->headerHeight()
+    layerForBottomOverhangArea->setPosition(FloatPoint(0, m_rootContentsLayer->size().height() + frameView->headerHeight()
         + frameView->footerHeight() + frameView->obscuredContentInsets().top()));
     return m_layerForBottomOverhangArea.get();
 }
@@ -5096,22 +5103,24 @@ GraphicsLayer* RenderLayerCompositor::updateLayerForHeader(bool wantsLayer)
         return nullptr;
     }
 
-    if (!m_layerForHeader) {
-        m_layerForHeader = GraphicsLayer::create(graphicsLayerFactory(), *this);
-        m_layerForHeader->setName(MAKE_STATIC_STRING_IMPL("header"));
-        RefPtr { m_scrolledContentsLayer }->addChildAbove(*m_layerForHeader, m_rootContentsLayer.get());
+    RefPtr layerForHeader = m_layerForHeader;
+    if (!layerForHeader) {
+        layerForHeader = GraphicsLayer::create(graphicsLayerFactory(), *this);
+        m_layerForHeader = layerForHeader;
+        layerForHeader->setName(MAKE_STATIC_STRING_IMPL("header"));
+        RefPtr { m_scrolledContentsLayer }->addChildAbove(*layerForHeader, m_rootContentsLayer.get());
     }
 
     Ref frameView = m_renderView->frameView();
-    m_layerForHeader->setPosition(FloatPoint(0,
+    layerForHeader->setPosition(FloatPoint(0,
         LocalFrameView::yPositionForHeaderLayer(frameView->scrollPosition(), frameView->obscuredContentInsets().top())));
-    m_layerForHeader->setAnchorPoint(FloatPoint3D());
-    RefPtr { m_layerForHeader }->setSize(FloatSize(frameView->visibleWidth(), frameView->headerHeight()));
+    layerForHeader->setAnchorPoint(FloatPoint3D());
+    layerForHeader->setSize(FloatSize(frameView->visibleWidth(), frameView->headerHeight()));
 
     if (RefPtr scrollingCoordinator = this->scrollingCoordinator())
         scrollingCoordinator->frameViewRootLayerDidChange(frameView);
 
-    page().chrome().client().didAddHeaderLayer(*m_layerForHeader);
+    page().chrome().client().didAddHeaderLayer(*layerForHeader);
 
     return m_layerForHeader.get();
 }
@@ -5135,22 +5144,24 @@ GraphicsLayer* RenderLayerCompositor::updateLayerForFooter(bool wantsLayer)
         return nullptr;
     }
 
-    if (!m_layerForFooter) {
-        m_layerForFooter = GraphicsLayer::create(graphicsLayerFactory(), *this);
-        m_layerForFooter->setName(MAKE_STATIC_STRING_IMPL("footer"));
-        RefPtr { m_scrolledContentsLayer }->addChildAbove(*m_layerForFooter, m_rootContentsLayer.get());
+    RefPtr layerForFooter = m_layerForFooter;
+    if (!layerForFooter) {
+        layerForFooter = GraphicsLayer::create(graphicsLayerFactory(), *this);
+        m_layerForFooter = layerForFooter;
+        layerForFooter->setName(MAKE_STATIC_STRING_IMPL("footer"));
+        RefPtr { m_scrolledContentsLayer }->addChildAbove(*layerForFooter, m_rootContentsLayer.get());
     }
 
     float totalContentHeight = m_rootContentsLayer->size().height() + frameView->headerHeight() + frameView->footerHeight();
-    m_layerForFooter->setPosition(FloatPoint(0, LocalFrameView::yPositionForFooterLayer(frameView->scrollPosition(),
+    layerForFooter->setPosition(FloatPoint(0, LocalFrameView::yPositionForFooterLayer(frameView->scrollPosition(),
         frameView->obscuredContentInsets().top(), totalContentHeight, frameView->footerHeight())));
-    m_layerForFooter->setAnchorPoint(FloatPoint3D());
-    RefPtr { m_layerForFooter }->setSize(FloatSize(frameView->visibleWidth(), frameView->footerHeight()));
+    layerForFooter->setAnchorPoint(FloatPoint3D());
+    layerForFooter->setSize(FloatSize(frameView->visibleWidth(), frameView->footerHeight()));
 
     if (RefPtr scrollingCoordinator = this->scrollingCoordinator())
         scrollingCoordinator->frameViewRootLayerDidChange(frameView);
 
-    page().chrome().client().didAddFooterLayer(*m_layerForFooter);
+    page().chrome().client().didAddFooterLayer(*layerForFooter);
 
     return m_layerForFooter.get();
 }
@@ -5215,7 +5226,7 @@ void RenderLayerCompositor::rootOrBodyStyleChanged(RenderElement& renderer, cons
     if (oldStyle)
         oldBackgroundColor = oldStyle->visitedDependentUsedBackgroundColorApplyingColorFilter();
 
-    if (oldBackgroundColor != renderer.style().visitedDependentUsedBackgroundColorApplyingColorFilter())
+    if (oldBackgroundColor != protect(renderer.style())->visitedDependentUsedBackgroundColorApplyingColorFilter())
         rootBackgroundColorOrTransparencyChanged();
 
     bool hadFixedBackground = oldStyle && Style::hasEntirelyFixedBackground(oldStyle->backgroundLayers());
@@ -5320,31 +5331,33 @@ void RenderLayerCompositor::updateOverflowControlsLayers()
 #if HAVE(RUBBER_BANDING)
     if (requiresOverhangAreasLayer()) {
         if (!m_layerForOverhangAreas) {
-            m_layerForOverhangAreas = GraphicsLayer::create(graphicsLayerFactory(), *this);
-            m_layerForOverhangAreas->setName(MAKE_STATIC_STRING_IMPL("overhang areas"));
-            RefPtr { m_layerForOverhangAreas }->setDrawsContent(false);
+            Ref layerForOverhangAreas = GraphicsLayer::create(graphicsLayerFactory(), *this);
+            m_layerForOverhangAreas = layerForOverhangAreas.copyRef();
+            layerForOverhangAreas->setName(MAKE_STATIC_STRING_IMPL("overhang areas"));
+            layerForOverhangAreas->setDrawsContent(false);
 
             updateSizeAndPositionForOverhangAreaLayer();
-            m_layerForOverhangAreas->setAnchorPoint(FloatPoint3D());
+            layerForOverhangAreas->setAnchorPoint(FloatPoint3D());
             updateLayerForOverhangAreasBackgroundColor();
 
             // We want the overhang areas layer to be positioned below the frame contents,
             // so insert it below the clip layer.
-            RefPtr { m_overflowControlsHostLayer }->addChildBelow(*m_layerForOverhangAreas, RefPtr { layerForClipping() }.get());
+            RefPtr { m_overflowControlsHostLayer }->addChildBelow(layerForOverhangAreas.copyRef(), RefPtr { layerForClipping() }.get());
         }
     } else
         GraphicsLayer::unparentAndClear(m_layerForOverhangAreas);
 
     if (requiresContentShadowLayer()) {
         if (!m_contentShadowLayer) {
-            m_contentShadowLayer = GraphicsLayer::create(graphicsLayerFactory(), *this);
-            m_contentShadowLayer->setName(MAKE_STATIC_STRING_IMPL("content shadow"));
-            RefPtr { m_contentShadowLayer }->setSize(m_rootContentsLayer->size());
-            m_contentShadowLayer->setPosition(m_rootContentsLayer->position());
-            m_contentShadowLayer->setAnchorPoint(FloatPoint3D());
-            m_contentShadowLayer->setCustomAppearance(GraphicsLayer::CustomAppearance::ScrollingShadow);
+            Ref contentShadowLayer = GraphicsLayer::create(graphicsLayerFactory(), *this);
+            m_contentShadowLayer = contentShadowLayer.copyRef();
+            contentShadowLayer->setName(MAKE_STATIC_STRING_IMPL("content shadow"));
+            contentShadowLayer->setSize(m_rootContentsLayer->size());
+            contentShadowLayer->setPosition(m_rootContentsLayer->position());
+            contentShadowLayer->setAnchorPoint(FloatPoint3D());
+            contentShadowLayer->setCustomAppearance(GraphicsLayer::CustomAppearance::ScrollingShadow);
 
-            RefPtr { m_scrolledContentsLayer }->addChildBelow(*m_contentShadowLayer, m_rootContentsLayer.get());
+            RefPtr { m_scrolledContentsLayer }->addChildBelow(contentShadowLayer.copyRef(), m_rootContentsLayer.get());
         }
     } else
         GraphicsLayer::unparentAndClear(m_contentShadowLayer);
@@ -5352,15 +5365,16 @@ void RenderLayerCompositor::updateOverflowControlsLayers()
 
     if (requiresHorizontalScrollbarLayer()) {
         if (!m_layerForHorizontalScrollbar) {
-            m_layerForHorizontalScrollbar = GraphicsLayer::create(graphicsLayerFactory(), *this);
-            m_layerForHorizontalScrollbar->setAllowsBackingStoreDetaching(false);
-            m_layerForHorizontalScrollbar->setAllowsTiling(false);
-            m_layerForHorizontalScrollbar->setShowDebugBorder(m_showDebugBorders);
-            m_layerForHorizontalScrollbar->setName(MAKE_STATIC_STRING_IMPL("horizontal scrollbar container"));
+            Ref layerForHorizontalScrollbar = GraphicsLayer::create(graphicsLayerFactory(), *this);
+            m_layerForHorizontalScrollbar = layerForHorizontalScrollbar.copyRef();
+            layerForHorizontalScrollbar->setAllowsBackingStoreDetaching(false);
+            layerForHorizontalScrollbar->setAllowsTiling(false);
+            layerForHorizontalScrollbar->setShowDebugBorder(m_showDebugBorders);
+            layerForHorizontalScrollbar->setName(MAKE_STATIC_STRING_IMPL("horizontal scrollbar container"));
 #if USE(CA)
-            m_layerForHorizontalScrollbar->setAcceleratesDrawing(acceleratedDrawingEnabled());
+            layerForHorizontalScrollbar->setAcceleratesDrawing(acceleratedDrawingEnabled());
 #endif
-            RefPtr { m_overflowControlsHostLayer }->addChild(*m_layerForHorizontalScrollbar);
+            RefPtr { m_overflowControlsHostLayer }->addChild(layerForHorizontalScrollbar.copyRef());
 
             if (RefPtr scrollingCoordinator = this->scrollingCoordinator())
                 scrollingCoordinator->scrollableAreaScrollbarLayerDidChange(m_renderView->frameView(), ScrollbarOrientation::Horizontal);
@@ -5374,15 +5388,16 @@ void RenderLayerCompositor::updateOverflowControlsLayers()
 
     if (requiresVerticalScrollbarLayer()) {
         if (!m_layerForVerticalScrollbar) {
-            m_layerForVerticalScrollbar = GraphicsLayer::create(graphicsLayerFactory(), *this);
-            m_layerForVerticalScrollbar->setAllowsBackingStoreDetaching(false);
-            m_layerForVerticalScrollbar->setAllowsTiling(false);
-            m_layerForVerticalScrollbar->setShowDebugBorder(m_showDebugBorders);
-            m_layerForVerticalScrollbar->setName(MAKE_STATIC_STRING_IMPL("vertical scrollbar container"));
+            Ref layerForVerticalScrollbar = GraphicsLayer::create(graphicsLayerFactory(), *this);
+            m_layerForVerticalScrollbar = layerForVerticalScrollbar.copyRef();
+            layerForVerticalScrollbar->setAllowsBackingStoreDetaching(false);
+            layerForVerticalScrollbar->setAllowsTiling(false);
+            layerForVerticalScrollbar->setShowDebugBorder(m_showDebugBorders);
+            layerForVerticalScrollbar->setName(MAKE_STATIC_STRING_IMPL("vertical scrollbar container"));
 #if USE(CA)
-            m_layerForVerticalScrollbar->setAcceleratesDrawing(acceleratedDrawingEnabled());
+            layerForVerticalScrollbar->setAcceleratesDrawing(acceleratedDrawingEnabled());
 #endif
-            RefPtr { m_overflowControlsHostLayer }->addChild(*m_layerForVerticalScrollbar);
+            RefPtr { m_overflowControlsHostLayer }->addChild(layerForVerticalScrollbar.copyRef());
 
             if (RefPtr scrollingCoordinator = this->scrollingCoordinator())
                 scrollingCoordinator->scrollableAreaScrollbarLayerDidChange(m_renderView->frameView(), ScrollbarOrientation::Vertical);
@@ -5396,14 +5411,15 @@ void RenderLayerCompositor::updateOverflowControlsLayers()
 
     if (requiresScrollCornerLayer()) {
         if (!m_layerForScrollCorner) {
-            m_layerForScrollCorner = GraphicsLayer::create(graphicsLayerFactory(), *this);
-            m_layerForScrollCorner->setAllowsBackingStoreDetaching(false);
-            m_layerForScrollCorner->setShowDebugBorder(m_showDebugBorders);
-            m_layerForScrollCorner->setName(MAKE_STATIC_STRING_IMPL("scroll corner"));
+            Ref layerForScrollCorner = GraphicsLayer::create(graphicsLayerFactory(), *this);
+            m_layerForScrollCorner = layerForScrollCorner.copyRef();
+            layerForScrollCorner->setAllowsBackingStoreDetaching(false);
+            layerForScrollCorner->setShowDebugBorder(m_showDebugBorders);
+            layerForScrollCorner->setName(MAKE_STATIC_STRING_IMPL("scroll corner"));
 #if USE(CA)
-            m_layerForScrollCorner->setAcceleratesDrawing(acceleratedDrawingEnabled());
+            layerForScrollCorner->setAcceleratesDrawing(acceleratedDrawingEnabled());
 #endif
-            RefPtr { m_overflowControlsHostLayer }->addChild(*m_layerForScrollCorner);
+            RefPtr { m_overflowControlsHostLayer }->addChild(layerForScrollCorner.copyRef());
         }
     } else
         GraphicsLayer::unparentAndClear(m_layerForScrollCorner);
@@ -5418,11 +5434,12 @@ void RenderLayerCompositor::ensureRootLayer()
          return;
 
     if (!m_rootContentsLayer) {
-        m_rootContentsLayer = GraphicsLayer::create(graphicsLayerFactory(), *this);
-        m_rootContentsLayer->setName(MAKE_STATIC_STRING_IMPL("content root"));
+        Ref rootContentsLayer = GraphicsLayer::create(graphicsLayerFactory(), *this);
+        m_rootContentsLayer = rootContentsLayer.copyRef();
+        rootContentsLayer->setName(MAKE_STATIC_STRING_IMPL("content root"));
         IntRect overflowRect = snappedIntRect(m_renderView->layoutOverflowRect());
-        RefPtr { m_rootContentsLayer }->setSize(FloatSize(overflowRect.maxX(), overflowRect.maxY()));
-        m_rootContentsLayer->setPosition(FloatPoint());
+        rootContentsLayer->setSize(FloatSize(overflowRect.maxX(), overflowRect.maxY()));
+        rootContentsLayer->setPosition(FloatPoint());
 
         updateRootContentsLayerAppliesPageScale();
 
@@ -5437,23 +5454,26 @@ void RenderLayerCompositor::ensureRootLayer()
             ASSERT(!m_clipLayer);
 
             // Create a layer to host the clipping layer and the overflow controls layers.
-            m_overflowControlsHostLayer = GraphicsLayer::create(graphicsLayerFactory(), *this);
-            m_overflowControlsHostLayer->setName(MAKE_STATIC_STRING_IMPL("overflow controls host"));
+            Ref overflowControlsHostLayer = GraphicsLayer::create(graphicsLayerFactory(), *this);
+            m_overflowControlsHostLayer = overflowControlsHostLayer.copyRef();
+            overflowControlsHostLayer->setName(MAKE_STATIC_STRING_IMPL("overflow controls host"));
 
-            m_scrolledContentsLayer = GraphicsLayer::create(graphicsLayerFactory(), *this, GraphicsLayer::Type::ScrolledContents);
-            m_scrolledContentsLayer->setName(MAKE_STATIC_STRING_IMPL("frame scrolled contents"));
-            m_scrolledContentsLayer->setAnchorPoint({ });
+            Ref scrolledContentsLayer = GraphicsLayer::create(graphicsLayerFactory(), *this, GraphicsLayer::Type::ScrolledContents);
+            m_scrolledContentsLayer = scrolledContentsLayer.copyRef();
+            scrolledContentsLayer->setName(MAKE_STATIC_STRING_IMPL("frame scrolled contents"));
+            scrolledContentsLayer->setAnchorPoint({ });
 
 #if PLATFORM(IOS_FAMILY)
             if (m_renderView->settings().asyncFrameScrollingEnabled()) {
-                m_scrollContainerLayer = GraphicsLayer::create(graphicsLayerFactory(), *this, GraphicsLayer::Type::ScrollContainer);
+                Ref scrollContainerLayer = GraphicsLayer::create(graphicsLayerFactory(), *this, GraphicsLayer::Type::ScrollContainer);
+                m_scrollContainerLayer = scrollContainerLayer.copyRef();
 
-                m_scrollContainerLayer->setName(MAKE_STATIC_STRING_IMPL("scroll container"));
-                m_scrollContainerLayer->setMasksToBounds(true);
-                m_scrollContainerLayer->setAnchorPoint({ });
+                scrollContainerLayer->setName(MAKE_STATIC_STRING_IMPL("scroll container"));
+                scrollContainerLayer->setMasksToBounds(true);
+                scrollContainerLayer->setAnchorPoint({ });
 
-                m_scrollContainerLayer->addChild(*m_scrolledContentsLayer);
-                m_overflowControlsHostLayer->addChild(*m_scrollContainerLayer);
+                scrollContainerLayer->addChild(scrolledContentsLayer.copyRef());
+                overflowControlsHostLayer->addChild(scrollContainerLayer.copyRef());
             }
 #endif
             // FIXME: m_scrollContainerLayer and m_clipLayer have similar roles here, but m_clipLayer has some special positioning to
@@ -5465,11 +5485,11 @@ void RenderLayerCompositor::ensureRootLayer()
                 clipLayer->setMasksToBounds(true);
                 clipLayer->setAnchorPoint({ });
 
-                clipLayer->addChild(*m_scrolledContentsLayer);
-                RefPtr { m_overflowControlsHostLayer }->addChild(*m_clipLayer);
+                clipLayer->addChild(scrolledContentsLayer.copyRef());
+                overflowControlsHostLayer->addChild(*m_clipLayer);
             }
 
-            RefPtr { m_scrolledContentsLayer }->addChild(*m_rootContentsLayer);
+            scrolledContentsLayer->addChild(*m_rootContentsLayer);
 
             updateScrollLayerClipping();
             updateOverflowControlsLayers();
@@ -5643,7 +5663,7 @@ void RenderLayerCompositor::rootLayerAttachmentChanged()
     if (!isRootFrameCompositor())
         return;
 
-    Ref<GraphicsLayer> overlayHost = page().pageOverlayController().layerWithDocumentOverlaysForFrame(&m_renderView->frameView().frame());
+    Ref<GraphicsLayer> overlayHost = page().pageOverlayController().layerWithDocumentOverlaysForFrame(protect(m_renderView->frameView().frame()).ptr());
     RefPtr { m_rootContentsLayer }->addChild(WTF::move(overlayHost));
 }
 
@@ -5657,9 +5677,9 @@ void RenderLayerCompositor::notifyIFramesOfCompositingChange()
 
 bool RenderLayerCompositor::layerHas3DContent(const RenderLayer& layer) const
 {
-    auto& style = layer.renderer().style();
+    CheckedRef style = layer.renderer().style();
 
-    if (style.usedTransformStyle3D() == TransformStyle3D::Preserve3D || !style.perspective().isNone() || style.has3DTransformOperation())
+    if (style->usedTransformStyle3D() == TransformStyle3D::Preserve3D || !style->perspective().isNone() || style->has3DTransformOperation())
         return true;
 
     const_cast<RenderLayer&>(layer).updateLayerListsIfNeeded();
@@ -5719,27 +5739,27 @@ FixedPositionViewportConstraints RenderLayerCompositor::computeFixedViewportCons
     constraints.setViewportRectAtLastLayout(m_renderView->frameView().rectForFixedPositionLayout());
     constraints.setAlignmentOffset(scrollingNodeLayer->pixelAlignmentOffset());
 
-    const Style::ComputedStyle& style = layer.renderer().style();
-    if (!style.left().isAuto())
+    CheckedRef style = layer.renderer().style();
+    if (!style->left().isAuto())
         constraints.addAnchorEdge(ViewportConstraints::AnchorEdgeLeft);
 
-    if (!style.right().isAuto())
+    if (!style->right().isAuto())
         constraints.addAnchorEdge(ViewportConstraints::AnchorEdgeRight);
 
-    if (!style.top().isAuto())
+    if (!style->top().isAuto())
         constraints.addAnchorEdge(ViewportConstraints::AnchorEdgeTop);
 
-    if (!style.bottom().isAuto())
+    if (!style->bottom().isAuto())
         constraints.addAnchorEdge(ViewportConstraints::AnchorEdgeBottom);
 
     // If left and right are auto, use left.
-    if (style.left().isAuto() && style.right().isAuto())
+    if (style->left().isAuto() && style->right().isAuto())
         constraints.addAnchorEdge(ViewportConstraints::AnchorEdgeLeft);
 
     // If top and bottom are auto, use top.
-    if (style.top().isAuto() && style.bottom().isAuto())
+    if (style->top().isAuto() && style->bottom().isAuto())
         constraints.addAnchorEdge(ViewportConstraints::AnchorEdgeTop);
-        
+
     return constraints;
 }
 
@@ -6152,7 +6172,7 @@ std::optional<ScrollingNodeID> RenderLayerCompositor::updateScrollingNodeForScro
         Ref frameView = m_renderView->frameView();
         ASSERT_UNUSED(frameView, scrollingCoordinator->coordinatesScrollingForFrameView(frameView));
 
-        newNodeID = attachScrollingNode(*m_renderView->layer(), m_renderView->frame().isMainFrame() ? ScrollingNodeType::MainFrame : ScrollingNodeType::Subframe, treeState);
+        newNodeID = attachScrollingNode(*protect(m_renderView->layer()), m_renderView->frame().isMainFrame() ? ScrollingNodeType::MainFrame : ScrollingNodeType::Subframe, treeState);
 
         if (!newNodeID) {
             ASSERT_NOT_REACHED();
@@ -6238,7 +6258,7 @@ std::optional<ScrollingNodeID> RenderLayerCompositor::updateScrollingNodeForScro
             ASSERT(entry.clipData.clippingLayer);
             ASSERT(entry.clipData.clippingLayer->isComposited());
 
-            if (!setupScrollProxyRelatedOverflowScrollingNode(*scrollingCoordinator, *entry.overflowScrollProxyNodeID, *entry.clipData.clippingLayer))
+            if (!setupScrollProxyRelatedOverflowScrollingNode(*scrollingCoordinator, *entry.overflowScrollProxyNodeID, *protect(entry.clipData.clippingLayer.get())))
                 m_layersWithUnresolvedRelations.add(layer);
         }
     }
@@ -6335,7 +6355,7 @@ void RenderLayerCompositor::resolveScrollingTreeRelationships()
                 if (!entry.clipData.isOverflowScroll)
                     continue;
 
-                bool succeeded = setupScrollProxyRelatedOverflowScrollingNode(*scrollingCoordinator, *entry.overflowScrollProxyNodeID, *entry.clipData.clippingLayer);
+                bool succeeded = setupScrollProxyRelatedOverflowScrollingNode(*scrollingCoordinator, *entry.overflowScrollProxyNodeID, *protect(entry.clipData.clippingLayer.get()));
                 ASSERT_UNUSED(succeeded, succeeded);
             }
         }
@@ -6387,15 +6407,15 @@ void RenderLayerCompositor::updateSynchronousScrollingNodes()
         return;
     }
 
-    auto relevantScrollingScope = [](auto& renderer, const RenderLayer& layer) {
+    auto relevantScrollingScope = [](const RenderElement& renderer, const RenderLayer& layer) {
         if (&layer.renderer() == &renderer)
             return layer.boxScrollingScope();
         return layer.contentsScrollingScope();
     };
 
     bool rootHasSlowRepaintObjects = false;
-    for (auto& renderer : *slowRepaintObjects | dereferenceView) {
-        CheckedPtr layer = renderer.enclosingLayer();
+    for (CheckedRef renderer : *slowRepaintObjects | dereferenceView) {
+        CheckedPtr layer = renderer->enclosingLayer();
         if (!layer)
             continue;
 
@@ -6548,24 +6568,24 @@ void LegacyWebKitScrollingLayerCoordinator::registerAllViewportConstrainedLayers
     LayerMap layerMap;
     StickyContainerMap stickyContainerMap;
 
-    for (auto& layer : m_viewportConstrainedLayers | dereferenceView) {
-        ASSERT(layer.isComposited());
+    for (CheckedRef layer : m_viewportConstrainedLayers | dereferenceView) {
+        ASSERT(layer->isComposited());
 
         std::unique_ptr<ViewportConstraints> constraints;
-        if (layer.renderer().isStickilyPositioned()) {
+        if (layer->renderer().isStickilyPositioned()) {
             constraints = makeUnique<StickyPositionViewportConstraints>(compositor.computeStickyViewportConstraints(layer));
             const RenderLayer* enclosingTouchScrollableLayer = nullptr;
             if (compositor.isAsyncScrollableStickyLayer(layer, &enclosingTouchScrollableLayer) && enclosingTouchScrollableLayer) {
                 ASSERT(enclosingTouchScrollableLayer->isComposited());
                 // what
-                stickyContainerMap.add(layer.backing()->graphicsLayer()->platformLayer(), enclosingTouchScrollableLayer->backing()->scrollContainerLayer()->platformLayer());
+                stickyContainerMap.add(protect(layer->backing()->graphicsLayer())->platformLayer(), protect(enclosingTouchScrollableLayer->backing()->scrollContainerLayer())->platformLayer());
             }
-        } else if (layer.renderer().isFixedPositioned())
+        } else if (layer->renderer().isFixedPositioned())
             constraints = makeUnique<FixedPositionViewportConstraints>(compositor.computeFixedViewportConstraints(layer));
         else
             continue;
 
-        layerMap.add(layer.backing()->graphicsLayer()->platformLayer(), WTF::move(constraints));
+        layerMap.add(protect(layer->backing()->graphicsLayer())->platformLayer(), WTF::move(constraints));
     }
     
     m_chromeClient.updateViewportConstrainedLayers(layerMap, stickyContainerMap);
@@ -6585,28 +6605,28 @@ void LegacyWebKitScrollingLayerCoordinator::updateScrollingLayer(RenderLayer& la
     auto* backing = layer.backing();
     ASSERT(backing);
 
-    auto* scrollableArea = layer.scrollableArea();
+    CheckedPtr scrollableArea = layer.scrollableArea();
     ASSERT(scrollableArea);
 
     bool allowHorizontalScrollbar = scrollableArea->horizontalNativeScrollbarVisibility() != NativeScrollbarVisibility::HiddenByStyle;
     bool allowVerticalScrollbar = scrollableArea->verticalNativeScrollbarVisibility() != NativeScrollbarVisibility::HiddenByStyle;
 
-    m_chromeClient.addOrUpdateScrollingLayer(layer.renderer().element(), backing->scrollContainerLayer()->platformLayer(), backing->scrolledContentsLayer()->platformLayer(),
+    m_chromeClient.addOrUpdateScrollingLayer(protect(layer.renderer().element()).get(), protect(backing->scrollContainerLayer())->platformLayer(), protect(backing->scrolledContentsLayer())->platformLayer(),
         scrollableArea->reachableTotalContentsSize(), allowHorizontalScrollbar, allowVerticalScrollbar);
 }
 
 void LegacyWebKitScrollingLayerCoordinator::registerAllScrollingLayers()
 {
-    for (auto& layer : m_scrollingLayers | dereferenceView)
+    for (CheckedRef layer : m_scrollingLayers | dereferenceView)
         updateScrollingLayer(layer);
 }
 
 void LegacyWebKitScrollingLayerCoordinator::unregisterAllScrollingLayers()
 {
-    for (auto& layer : m_scrollingLayers | dereferenceView) {
-        auto* backing = layer.backing();
+    for (CheckedRef layer : m_scrollingLayers | dereferenceView) {
+        auto* backing = layer->backing();
         ASSERT(backing);
-        m_chromeClient.removeScrollingLayer(layer.renderer().element(), backing->scrollContainerLayer()->platformLayer(), backing->scrolledContentsLayer()->platformLayer());
+        m_chromeClient.removeScrollingLayer(protect(layer->renderer().element()).get(), protect(backing->scrollContainerLayer())->platformLayer(), protect(backing->scrolledContentsLayer())->platformLayer());
     }
 }
 
@@ -6618,9 +6638,9 @@ void LegacyWebKitScrollingLayerCoordinator::addScrollingLayer(RenderLayer& layer
 void LegacyWebKitScrollingLayerCoordinator::removeScrollingLayer(RenderLayer& layer, RenderLayerBacking& backing)
 {
     if (m_scrollingLayers.remove(layer)) {
-        auto* scrollContainerLayer = backing.scrollContainerLayer()->platformLayer();
-        auto* scrolledContentsLayer = backing.scrolledContentsLayer()->platformLayer();
-        m_chromeClient.removeScrollingLayer(layer.renderer().element(), scrollContainerLayer, scrolledContentsLayer);
+        auto* scrollContainerLayer = protect(backing.scrollContainerLayer())->platformLayer();
+        auto* scrolledContentsLayer = protect(backing.scrolledContentsLayer())->platformLayer();
+        m_chromeClient.removeScrollingLayer(protect(layer.renderer().element()).get(), scrollContainerLayer, scrolledContentsLayer);
     }
 }
 

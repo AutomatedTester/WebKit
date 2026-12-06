@@ -52,8 +52,7 @@
 #include <wtf/text/StringBuilder.h>
 #include <wtf/text/TextBreakIterator.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 InlineLayoutUnit TextUtil::singleSpaceWidth(const FontCascade& fontCascade, bool canUseSimplifiedContentMeasuring)
 {
@@ -101,7 +100,7 @@ InlineLayoutUnit TextUtil::width(const InlineTextBox& inlineTextBox, const FontC
     if (inlineTextBox.hasSynthesizedGlyph()) {
         if (inlineTextBox.contentGlyph())
             return InlineTextBox::contentGlyphAdvanceRatio * fontCascade.size();
-        return (fontCascade.metricsOfPrimaryFont().intAscent() * 2 / 3 + 1) / 2 + 2; // List bullet.
+        return std::floor(InlineTextBox::listBulletSize(fontCascade.metricsOfPrimaryFont().intAscent())) + 2;
     }
 
     if (inlineTextBox.isCombined())
@@ -921,5 +920,4 @@ SUPPRESS_NODELETE char32_t TextUtil::lastBaseCharacterFromText(StringView string
     return 0;
 }
 
-}
 }

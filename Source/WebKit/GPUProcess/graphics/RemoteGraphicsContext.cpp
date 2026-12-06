@@ -40,6 +40,7 @@
 #include <WebCore/BitmapImage.h>
 #include <WebCore/FEImage.h>
 #include <WebCore/FilterResults.h>
+#include <WebCore/FreeformGradient.h>
 #include <WebCore/MeshGradient.h>
 #include <WebCore/SVGFilterRenderer.h>
 #include <wtf/URL.h>
@@ -534,6 +535,14 @@ void RemoteGraphicsContext::drawDotsForDocumentMarker(const FloatRect& rect, con
     context().drawDotsForDocumentMarker(rect, style);
 }
 
+void RemoteGraphicsContext::drawFreeformGradient(RemoteFreeformGradientIdentifier identifier, const FloatRect& destination)
+{
+    RefPtr gradient = resourceCache().cachedFreeformGradient(identifier);
+    MESSAGE_CHECK(gradient);
+
+    context().drawFreeformGradient(*gradient, destination);
+}
+
 void RemoteGraphicsContext::drawMeshGradient(RemoteMeshGradientIdentifier identifier, const FloatRect& destination)
 {
     RefPtr gradient = resourceCache().cachedMeshGradient(identifier);
@@ -652,7 +661,7 @@ void RemoteGraphicsContext::fillEllipse(const FloatRect& rect)
 }
 
 #if PLATFORM(COCOA) && ENABLE(VIDEO)
-SharedVideoFrameReader& RemoteGraphicsContext::sharedVideoFrameReader()
+SharedVideoFrameReader& RemoteGraphicsContext::sharedVideoFrameReader() LIFETIME_BOUND
 {
     if (!m_sharedVideoFrameReader) {
         Ref gpuConnectionToWebProcess = m_renderingBackend->gpuConnectionToWebProcess();

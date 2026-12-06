@@ -38,8 +38,7 @@
 #include "RenderObjectInlines.h"
 #include "StyleComputedStyle+GettersInlines.h"
 
-namespace WebCore {
-namespace LayoutIntegration {
+namespace WebCore::LayoutIntegration {
 
 FlexLayout::FlexLayout(RenderFlexibleBox& flexBox)
     : m_flexBox(flexBox)
@@ -191,7 +190,7 @@ LayoutOptionalOutsets FlexLayout::adjustAllowedLayoutOverflow(LayoutOptionalOuts
     return allowance;
 }
 
-bool FlexLayout::hitTest(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& adjustedLocation, HitTestAction hitTestAction)
+bool FlexLayout::hitTest(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& adjustedLocation, HitTestAction hitTestAction) const
 {
     if (hitTestAction != HitTestAction::Foreground)
         return false;
@@ -631,5 +630,4 @@ bool FlexLayout::hasDefiniteSizeForPercentResolution(const RenderBox& flexItem)
     return usedFlexBasisIsContent && FlexIntegrationUtils::flexItemHasComputableAspectRatioAndCrossSizeIsConsideredDefinite(flexItem, flexLayoutState);
 }
 
-}
 }

@@ -112,6 +112,10 @@
 #include "AudioSessionRoutingArbitrator.h"
 #endif
 
+#if ENABLE(UNIFIED_PDF)
+#include <WebCore/PDFKitDocument.h>
+#endif
+
 namespace WebKit {
 using namespace WebCore;
 
@@ -221,7 +225,7 @@ void GPUProcessConnection::resetAudioMediaStreamTrackRendererInternalUnit(AudioM
 #endif
 
 #if ENABLE(VIDEO)
-RemoteVideoFrameObjectHeapProxy& GPUProcessConnection::videoFrameObjectHeapProxy()
+RemoteVideoFrameObjectHeapProxy& GPUProcessConnection::videoFrameObjectHeapProxy() LIFETIME_BOUND
 {
     if (!m_videoFrameObjectHeapProxy)
         lazyInitialize(m_videoFrameObjectHeapProxy, RemoteVideoFrameObjectHeapProxy::create(*this));
@@ -235,7 +239,7 @@ RemoteMediaPlayerManager& GPUProcessConnection::mediaPlayerManager()
 #endif
 
 #if PLATFORM(COCOA) && ENABLE(WEB_AUDIO)
-RemoteAudioSourceProviderManager& GPUProcessConnection::audioSourceProviderManager()
+RemoteAudioSourceProviderManager& GPUProcessConnection::audioSourceProviderManager() LIFETIME_BOUND
 {
     if (!m_audioSourceProviderManager)
         lazyInitialize(m_audioSourceProviderManager, RemoteAudioSourceProviderManager::create(m_connection));
@@ -389,7 +393,13 @@ void GPUProcessConnection::drawDisplayListToPDF(DisplayListData&& displayListDat
         return;
     }
 
-    RefPtr displayList = WTF::move(displayListData).createDisplayList(webProcess->isLockdownModeEnabled());
+    RefPtr displayList = WTF::move(displayListData).createDisplayList(webProcess->isLockdownModeEnabled(), [](Ref<SharedBuffer>&& data) -> Ref<SharedPDFDocument> {
+#if ENABLE(UNIFIED_PDF)
+        return PDFKitDocument::create(WTF::move(data));
+#else
+        return SharedPDFDocument::create(WTF::move(data));
+#endif
+    });
     if (!displayList) {
         completionHandler(nullptr);
         return;
@@ -490,12 +500,12 @@ void GPUProcessConnection::releaseGraphicsContextGL(RemoteGraphicsContextGLIdent
 }
 #endif
 
-void GPUProcessConnection::createGPU(WebGPUIdentifier identifier, RemoteRenderingBackendIdentifier renderingBackendIdentifier, IPC::StreamServerConnection::Handle&& serverHandle)
+void GPUProcessConnection::createGPU(RemoteGPUIdentifier identifier, RemoteRenderingBackendIdentifier renderingBackendIdentifier, IPC::StreamServerConnection::Handle&& serverHandle)
 {
     m_connection->send(Messages::GPUConnectionToWebProcess::CreateGPU(identifier, renderingBackendIdentifier, WTF::move(serverHandle)), 0, IPC::SendOption::DispatchMessageEvenWhenWaitingForSyncReply);
 }
 
-void GPUProcessConnection::releaseGPU(WebGPUIdentifier identifier)
+void GPUProcessConnection::releaseGPU(RemoteGPUIdentifier identifier)
 {
     m_connection->send(Messages::GPUConnectionToWebProcess::ReleaseGPU(identifier), 0, IPC::SendOption::DispatchMessageEvenWhenWaitingForSyncReply);
 }

@@ -42,6 +42,7 @@
 #include "RenderElementInlines.h"
 #include "RenderObjectInlines.h"
 #include "SVGElement.h"
+#include "Settings.h"
 #include "ShorthandSerializer.h"
 #include "StyleAppleColorFilter.h"
 #include "StyleComputedStyle+GettersInlines.h"
@@ -57,8 +58,7 @@
 #include "StyleZoomPrimitivesInlines.h"
 #include "Styleable.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // Define this to 1 to enable validation of direct serialization against serialization using CSSValue.
 #define VALIDATE_DIRECT_COMPUTED_VALUE_SERIALIZATION 0
@@ -573,7 +573,7 @@ WTF::String Extractor::propertyValueSerializationInStyle(const Style::ComputedSt
 
     auto valueSerialization = value->cssText(serializationContext);
 
-    RELEASE_ASSERT_WITH_MESSAGE(directSerialization == valueSerialization, "Direct serialization, '%s', does not match value serialization, '%s', for property '%s'", directSerialization.utf8(), valueSerialization.utf8(), nameLiteral(propertyID).characters());
+    RELEASE_ASSERT_WITH_MESSAGE(directSerialization == valueSerialization, "Direct serialization, '%s', does not match value serialization, '%s', for property '%s'", makeUTF8CString(directSerialization), makeUTF8CString(valueSerialization), nameLiteral(propertyID).characters());
 
     return directSerialization;
 #else
@@ -629,5 +629,4 @@ WTF::String Extractor::appleColorFilterSerializationForTesting(Element& element)
     return { };
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

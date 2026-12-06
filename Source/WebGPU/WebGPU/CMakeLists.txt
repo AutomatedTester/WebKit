@@ -11,6 +11,7 @@ set(WebGPU_PRIVATE_FRAMEWORK_HEADERS
     ${WebGPU_CPP_API_HEADERS}
     CxxBridgingPublic.h
     WebGPU.h
+    WebGPUCAPIHandles.h
 )
 
 set(WebGPU_PRIVATE_INCLUDE_DIRECTORIES
@@ -167,6 +168,8 @@ if (SWIFT_REQUIRED)
 
     webkit_target_add_swift_options(WebGPU
         -I${CMAKE_CURRENT_SOURCE_DIR}/Internal
+        # WTF's Swift module, which shadows the wtf Clang module.
+        "-I$<TARGET_PROPERTY:WTF,BINARY_DIR>"
         "-library-level spi"
     )
 

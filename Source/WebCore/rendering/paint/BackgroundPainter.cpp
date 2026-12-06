@@ -120,15 +120,16 @@ void BackgroundPainter::paintRootBoxFillLayers() const
     if (m_paintInfo.skipRootBackground())
         return;
 
-    auto* rootBackgroundRenderer = view().rendererForRootBackground();
+    CheckedRef view = this->view();
+    CheckedPtr rootBackgroundRenderer = view->rendererForRootBackground();
     if (!rootBackgroundRenderer)
         return;
 
-    auto& style = rootBackgroundRenderer->style();
-    auto backgroundColor = style.visitedDependentUsedBackgroundColorApplyingColorFilter(m_paintInfo.paintBehavior);
-    auto compositeOp = document().compositeOperatorForBackgroundColor(backgroundColor, m_renderer);
+    CheckedRef style = rootBackgroundRenderer->style();
+    auto backgroundColor = style->visitedDependentUsedBackgroundColorApplyingColorFilter(m_paintInfo.paintBehavior);
+    auto compositeOp = protect(document())->compositeOperatorForBackgroundColor(backgroundColor, protect(m_renderer));
 
-    paintFillLayers(backgroundColor, style.backgroundLayers(), style.usedZoomForLength(), view().backgroundRect(), BleedAvoidance::None, compositeOp, rootBackgroundRenderer);
+    paintFillLayers(backgroundColor, style->backgroundLayers(), style->usedZoomForLength(), view->backgroundRect(), BleedAvoidance::None, compositeOp, rootBackgroundRenderer);
 }
 
 bool BackgroundPainter::paintsOwnBackground(const RenderBoxModelObject& renderer)
@@ -248,8 +249,9 @@ template<typename Layer> void BackgroundPainter::paintFillLayerImpl(const Color&
     auto& style = m_renderer.style();
     auto layerClip = m_overrideClip.value_or(layer.layer.clip());
 
-    bool hasRoundedBorder = m_renderer.usedStyle().hasBorderRadius()
-        && (closedEdges.start(style.writingMode()) || closedEdges.end(style.writingMode()));
+    bool hasRoundedBorder = (m_renderer.usedStyle().hasBorderRadius()
+        && (closedEdges.start(style.writingMode()) || closedEdges.end(style.writingMode())))
+        || style.hasBorderShape();
     bool clippedWithLocalScrolling = m_renderer.hasNonVisibleOverflow() && layer.layer.attachment() == FillAttachment::LocalBackground;
     bool isBorderFill = layerClip == FillBox::BorderBox;
     bool isRoot = m_renderer.isDocumentElementRenderer();
@@ -267,8 +269,8 @@ template<typename Layer> void BackgroundPainter::paintFillLayerImpl(const Color&
     }
 
     if (context.invalidatingImagesWithAsyncDecodes()) {
-        if (shouldPaintBackgroundImage && bgImage->cachedImage()->isClientWaitingForAsyncDecoding(m_renderer.cachedImageClient()))
-            protect(bgImage->cachedImage())->removeAllClientsWaitingForAsyncDecoding();
+        if (shouldPaintBackgroundImage && bgImage->isClientWaitingForAsyncDecoding(m_renderer.styleImageClient()))
+            bgImage->removeAllClientsWaitingForAsyncDecoding();
         return;
     }
 
@@ -627,7 +629,7 @@ template<typename Layer> void BackgroundPainter::paintFillLayerImpl(const Color&
             auto drawResult = bgImage->drawTiled(context, clientForBackgroundImage, descriptor, dirtyGeometry.destinationRect, toLayoutPoint(dirtyGeometry.relativePhase()), dirtyGeometry.tileSize, dirtyGeometry.spaceSize, isFirstLine);
             if (drawResult == ImageDrawResult::DidRequestDecoding) {
                 ASSERT(bgImage->hasCachedImage());
-                protect(bgImage->cachedImage())->addClientWaitingForAsyncDecoding(protect(m_renderer)->cachedImageClient());
+                bgImage->addClientWaitingForAsyncDecoding(m_renderer.styleImageClient());
             }
 
             if (drawResult != ImageDrawResult::DidNothing && !context.paintingDisabled()) {
@@ -994,7 +996,7 @@ void BackgroundPainter::paintBoxShadow(const LayoutRect& paintRect, const UsedSt
 
     const auto borderShape = BorderShape::shapeForBorderRect(usedStyle, paintRect, closedEdges);
 
-    bool hasBorderRadius = usedStyle.hasBorderRadius();
+    bool hasBorderRadius = usedStyle.hasBorderRadius() || style.hasBorderShape();
     float snappingScaleFactor = document().pixelSnappingScaleFactor();
 
     bool hasOpaqueBackground = style.visitedDependentUsedBackgroundColorApplyingColorFilter(m_paintInfo.paintBehavior).isOpaque();
@@ -1100,7 +1102,7 @@ void BackgroundPainter::paintBoxShadow(const LayoutRect& paintRect, const UsedSt
                 influenceRadii.expand(2 * shadowPaintingExtent + shadowSpread);
                 influenceShape.setRadii(influenceRadii);
 
-                if (!shadowShape.hasNonRoundCornerShape() && influenceShape.outerShapeContains(m_paintInfo.rect))
+                if (!shadowShape.requiresPathBasedRendering() && !shadowShape.hasNonRoundCornerShape() && influenceShape.outerShapeContains(m_paintInfo.rect))
                     context.fillRect(shadowShape.snappedOuterRect(snappingScaleFactor), Color::black);
                 else
                     shadowShape.fillOuterShape(context, Color::black, snappingScaleFactor);
@@ -1123,6 +1125,8 @@ void BackgroundPainter::paintBoxShadow(const LayoutRect& paintRect, const UsedSt
                 outerRectExpandedToObscureOpenEdges.setHeight(outerRectExpandedToObscureOpenEdges.height() - std::min<LayoutUnit>(shadowOffset.height(), 0) + shadowInfluence);
 
             auto shapeForInnerHole = BorderShape(outerRectExpandedToObscureOpenEdges, borderWidthsWithSpread, borderShape.radii(), borderShape.cornerCurvatures());
+            // The shadow is cast by everything outside the inner border-shape path.
+            shapeForInnerHole.copyBorderShapeFrom(borderShape);
             if (shapeForInnerHole.snappedInnerRect(snappingScaleFactor).isEmpty()) {
                 borderShape.fillInnerShape(context, shadowColor, snappingScaleFactor);
                 continue;

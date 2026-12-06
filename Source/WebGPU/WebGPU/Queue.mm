@@ -56,6 +56,14 @@ constexpr bool skipMemoryAttribution = true;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Queue);
 
+// Nothing is valid to use with a queue whose device is gone.
+template<typename T>
+static bool isValidToUseWith(const T& object, const Queue& queue)
+{
+    RefPtr device = queue.device();
+    return device && isValidToUseWithDevice(object, *device);
+}
+
 Queue::Queue(id<MTLCommandQueue> commandQueue, Adapter& adapter, Device& device)
     : m_commandQueue(commandQueue)
     , m_device(device)
@@ -285,8 +293,10 @@ void Queue::makeInvalid()
     m_onSubmittedWorkDoneCallbacks.clear();
 
     for (auto& provisionalClear : std::exchange(m_provisionalTextureClears, { })) {
-        if (RefPtr texture = provisionalClear.texture.get())
-            texture->dropProvisionalClear(provisionalClear.mipLevel, provisionalClear.slice);
+        if (!provisionalClear.dropped) {
+            if (RefPtr texture = provisionalClear.texture)
+                texture->dropProvisionalClear(provisionalClear.mipLevel, provisionalClear.slice);
+        }
     }
 
     while (m_createdNotCommittedBuffers.count)
@@ -946,17 +956,9 @@ NSString* Queue::errorValidatingWriteTexture(const WebGPU::TexelCopyTextureInfo&
     return nil;
 }
 
-const Device& Queue::device() const
+RefPtr<WebGPU::Device> Queue::device() const
 {
-    auto device = m_device.get();
-    RELEASE_ASSERT(device);
-    return *device.unsafeGet();
-}
-
-void Queue::generateAValidationError(String&& message)
-{
-    if (RefPtr device = m_device.get())
-        device->generateAValidationError(WTF::move(message));
+    return m_device.get();
 }
 
 void Queue::clearTextureIfNeeded(const WebGPU::TexelCopyTextureInfo& destination, NSUInteger slice)
@@ -1523,8 +1525,10 @@ struct CopyExternalImageArguments {
     // arithmetic below would guess right.
     std::array<float, 6> uvRemapMatrix;
     std::array<float, 12> ycbcrMatrix;
+    // What shaderTargetHeadroom() gives, for an HDR video frame.
+    float targetHeadroom;
 };
-static_assert(sizeof(CopyExternalImageArguments) == 144, "CopyExternalImageArguments must match MSL WebKitCopyExternalImageArgs (9 x uint + 27 x float)");
+static_assert(sizeof(CopyExternalImageArguments) == 148, "CopyExternalImageArguments must match MSL WebKitCopyExternalImageArgs (9 x uint + 28 x float)");
 static_assert(!offsetof(CopyExternalImageArguments, sourceOriginX), "sourceOriginX must be at offset 0");
 static_assert(offsetof(CopyExternalImageArguments, sourceOriginY) == 4, "sourceOriginY must be at offset 4");
 static_assert(offsetof(CopyExternalImageArguments, destinationOriginX) == 8, "destinationOriginX must be at offset 8");
@@ -1537,6 +1541,7 @@ static_assert(offsetof(CopyExternalImageArguments, flags) == 32, "flags must be 
 static_assert(offsetof(CopyExternalImageArguments, colorMatrix) == 36, "colorMatrix must be at offset 36");
 static_assert(offsetof(CopyExternalImageArguments, uvRemapMatrix) == 72, "uvRemapMatrix must be at offset 72");
 static_assert(offsetof(CopyExternalImageArguments, ycbcrMatrix) == 96, "ycbcrMatrix must be at offset 96");
+static_assert(offsetof(CopyExternalImageArguments, targetHeadroom) == 144, "targetHeadroom must be at offset 144");
 
 // Mirrors the `webKitCopyExternalImage*` constants in the shader source below.
 enum CopyExternalImageFlags : uint32_t {
@@ -1708,6 +1713,13 @@ HDRTransferFunction hdrTransferFunctionForPixelBuffer(CVPixelBufferRef pixelBuff
     return HDRTransferFunction::None;
 }
 
+float shaderTargetHeadroom(float linearHeadroom)
+{
+    if (!(linearHeadroom >= 1))
+        return 1;
+    return std::isinf(linearHeadroom) ? 0 : linearHeadroom;
+}
+
 std::optional<std::array<float, 9>> primariesConversionMatrixForPixelBuffer(CVPixelBufferRef pixelBuffer, WebGPU::PredefinedColorSpace destination)
 {
     bool destinationIsDisplayP3 = destination == WebGPU::PredefinedColorSpace::DisplayP3 || destination == WebGPU::PredefinedColorSpace::DisplayP3Linear;
@@ -1763,6 +1775,7 @@ id<MTLRenderPipelineState> Queue::copyExternalImagePipelineState(MTLPixelFormat 
     float colorMatrix[9];
     float uvRemapMatrix[6];
     float ycbcrMatrix[12];
+    float targetHeadroom;
 };
 constant uint webKitCopyExternalImageFlipY = 1;
 constant uint webKitCopyExternalImageForceOpaqueAlpha = 2;
@@ -1835,9 +1848,9 @@ struct WebKitCopyExternalImageVertexOut {
     if ((args.flags & webKitCopyExternalImageUnpremultiplySource) && color.a > 0.f)
         color.rgb /= color.a;
     bool sourceIsHDR = args.flags & (webKitCopyExternalImageSourceIsPQ | webKitCopyExternalImageSourceIsHLG);
-    if (sourceIsHDR)
-        color.rgb = __wgslToneMapHDR(__wgslDecodeHDR(saturate(color.rgb), args.flags & webKitCopyExternalImageSourceIsHLG));
-    else if (args.flags & webKitCopyExternalImageDecodeSourceTransferFunction)
+    if (sourceIsHDR) {
+        color.rgb = __wgslToneMapHDR(__wgslDecodeHDR(saturate(color.rgb), args.flags & webKitCopyExternalImageSourceIsHLG, args.targetHeadroom), args.targetHeadroom);
+    } else if (args.flags & webKitCopyExternalImageDecodeSourceTransferFunction)
         color.rgb = webKitSRGBToLinear(color.rgb);
     // Explicit dot products, so that the host's row-major storage order is unambiguous. The matrix is
     // the identity when the source and destination share primaries, which leaves the values alone.
@@ -1846,7 +1859,7 @@ struct WebKitCopyExternalImageVertexOut {
     color.g = args.colorMatrix[3] * rgb.r + args.colorMatrix[4] * rgb.g + args.colorMatrix[5] * rgb.b;
     color.b = args.colorMatrix[6] * rgb.r + args.colorMatrix[7] * rgb.g + args.colorMatrix[8] * rgb.b;
     if (args.flags & webKitCopyExternalImageEncodeDestinationTransferFunction)
-        color.rgb = sourceIsHDR ? __wgslLinearToBT1886(color.rgb) : webKitLinearToSRGB(color.rgb);
+        color.rgb = sourceIsHDR ? __wgslEncodeHDR(color.rgb, args.targetHeadroom) : webKitLinearToSRGB(color.rgb);
     if (args.flags & webKitCopyExternalImagePremultiplyDestination)
         color.rgb *= color.a;
     // Metal applies the sRGB transfer function on the way into an _sRGB attachment. Undo it here, so
@@ -2034,7 +2047,7 @@ void Queue::copyExternalImageToTexture(const WebGPU::ImageCopyExternalImage& sou
     if (RetainPtr pixelBuffer = source.pixelBuffer) {
         // The frame's planes are wrapped in MTLTextures exactly the way importExternalTexture() wraps
         // them, so a video reaches the destination without its pixels ever leaving the GPU.
-        auto frame = device->createExternalTextureFromPixelBuffer(pixelBuffer.get(), source.colorSpace, Device::PremultiplyAlpha::No);
+        auto frame = device->createExternalTextureFromPixelBuffer(pixelBuffer.get(), std::nullopt, unspecifiedLinearHeadroom, Device::PremultiplyAlpha::No);
         sourceTexture = frame.texture0;
         sourceSecondPlaneTexture = frame.texture1;
         if (!sourceTexture || !sourceSecondPlaneTexture)
@@ -2124,7 +2137,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     bool primariesDiffer = colorMatrix != identityColorMatrix;
     bool transferFunctionsDiffer = isLinear(source.colorSpace) != isLinear(destination.colorSpace);
     // An HDR frame is never in the destination's transfer function, so it is always decoded, by the
-    // shader's HDR path rather than the sRGB one, and tone mapped on the way.
+    // shader's HDR path rather than the sRGB one, and tone mapped on the way to the headroom asked for.
     bool sourceIsHDR = flags & (CopyExternalImageSourceIsPQ | CopyExternalImageSourceIsHLG);
     bool convertsColor = primariesDiffer || transferFunctionsDiffer || sourceIsHDR;
     if (convertsColor) {
@@ -2203,6 +2216,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         .colorMatrix = colorMatrix,
         .uvRemapMatrix = uvRemapMatrix,
         .ycbcrMatrix = ycbcrMatrix,
+        .targetHeadroom = shaderTargetHeadroom(destination.linearHeadroom),
     };
 
     // The viewport is what confines the full-NDC quad to the destination rectangle, and it is also
@@ -2241,13 +2255,6 @@ void Queue::submit(Vector<Ref<WebGPU::CommandBuffer>>&& commands)
     }));
 }
 
-void Queue::onSubmittedWorkDone(CompletionHandler<void()>&& callback)
-{
-    onSubmittedWorkDone(CompletionHandler<void(bool)> { [callback = WTF::move(callback)](bool) mutable {
-        callback();
-    } });
-}
-
 // The WebGPU::Metal writes only read `data`. They take a mutable span because a large write wraps
 // it with newBufferWithBytesNoCopy.
 void Queue::writeBuffer(WebGPU::Buffer& buffer, uint64_t bufferOffset, std::span<const uint8_t> data)
@@ -2283,6 +2290,7 @@ void Queue::clearTextureIfNeeded(Texture& parentTexture, uint32_t mipLevelCount,
     if (!devicePtr)
         return;
 
+    bool encodedAnyClear = false;
     for (uint32_t slice = 0; slice < arrayLayerCount; ++slice) {
         for (uint32_t mipLevel = 0; mipLevel < mipLevelCount; ++mipLevel) {
             auto checkedParentMipLevel = checkedSum<uint32_t>(baseMipLevel, mipLevel);
@@ -2295,9 +2303,11 @@ void Queue::clearTextureIfNeeded(Texture& parentTexture, uint32_t mipLevelCount,
                 continue;
 
             CommandEncoder::clearTextureIfNeeded(parentTexture, parentMipLevel, parentSlice, *devicePtr, ensureBlitCommandEncoder());
+            encodedAnyClear = true;
         }
     }
-    finalizeBlitCommandEncoder();
+    if (encodedAnyClear)
+        finalizeBlitCommandEncoder();
 }
 
 void Queue::addProvisionalTextureClear(Texture& texture, uint32_t mipLevel, uint32_t slice, uint64_t commandEncoderId)
@@ -2307,6 +2317,9 @@ void Queue::addProvisionalTextureClear(Texture& texture, uint32_t mipLevel, uint
 
 void Queue::removeProvisionalTextureClears(const Texture& texture, uint32_t mipLevel, uint32_t slice)
 {
+    if (m_provisionalTextureClears.isEmpty())
+        return;
+
     m_provisionalTextureClears.removeAllMatching([&](const auto& provisionalClear) {
         return provisionalClear.texture.get() == &texture && provisionalClear.mipLevel == mipLevel && provisionalClear.slice == slice;
     });
@@ -2314,12 +2327,18 @@ void Queue::removeProvisionalTextureClears(const Texture& texture, uint32_t mipL
 
 void Queue::discardProvisionalTextureClears(uint64_t commandEncoderId)
 {
-    m_provisionalTextureClears.removeAllMatching([&](const auto& provisionalClear) {
-        if (provisionalClear.commandEncoderId != commandEncoderId)
+    m_provisionalTextureClears.removeAllMatching([&](auto& provisionalClear) {
+        if (provisionalClear.dropped || provisionalClear.commandEncoderId != commandEncoderId)
             return false;
-        if (RefPtr texture = provisionalClear.texture.get())
-            texture->dropProvisionalClear(provisionalClear.mipLevel, provisionalClear.slice);
-        return true;
+        RefPtr texture = provisionalClear.texture;
+        if (!texture || texture->isDestroyed())
+            return true;
+        texture->dropProvisionalClear(provisionalClear.mipLevel, provisionalClear.slice);
+        if (!texture->hasPendingUsersOtherThan(commandEncoderId))
+            return true;
+        provisionalClear.dropped = true;
+        provisionalClear.commandEncoderId = 0;
+        return false;
     });
 }
 
@@ -2334,13 +2353,15 @@ void Queue::resolveProvisionalTextureClears(std::optional<uint64_t> committingCo
         RefPtr texture = provisionalClear.texture.get();
         if (!texture)
             continue;
-        if (committingCommandEncoderId && provisionalClear.commandEncoderId == *committingCommandEncoderId) {
+        if (!provisionalClear.dropped && committingCommandEncoderId && provisionalClear.commandEncoderId == *committingCommandEncoderId) {
             texture->promoteProvisionalClear(provisionalClear.mipLevel, provisionalClear.slice);
             continue;
         }
 
-        texture->dropProvisionalClear(provisionalClear.mipLevel, provisionalClear.slice);
-        m_provisionalTextureClears.append(provisionalClear);
+        if (!provisionalClear.dropped) {
+            texture->dropProvisionalClear(provisionalClear.mipLevel, provisionalClear.slice);
+            provisionalClear.dropped = true;
+        }
     }
 
     RefPtr devicePtr = m_device.get();
@@ -2365,77 +2386,8 @@ void Queue::resolveProvisionalTextureClears(std::optional<uint64_t> committingCo
 
 id<MTLDevice> Queue::metalDevice() const
 {
-    return device().device();
+    RefPtr device = m_device;
+    return device ? device->device() : nil;
 }
 
 } // namespace WebGPU::Metal
-
-#pragma mark WGPU Stubs
-
-NODELETE void wgpuQueueAddRef(WGPUQueue queue)
-{
-    WebGPU::Metal::fromAPI(queue).ref();
-}
-
-void wgpuQueueRelease(WGPUQueue queue)
-{
-    @autoreleasepool {
-        WebGPU::Metal::fromAPI(queue).deref();
-    }
-}
-
-// Work that cannot complete, because the device is lost, is WGPUQueueWorkDoneStatus_Error.
-WGPUFuture wgpuQueueOnSubmittedWorkDone(WGPUQueue queue, WGPUQueueWorkDoneCallbackInfo callbackInfo)
-{
-    @autoreleasepool {
-        Ref protectedQueue = WebGPU::Metal::fromAPI(queue);
-        WebGPU::Metal::CAPIFuture future { protect(protectedQueue->device())->instance() };
-        protectedQueue->onSubmittedWorkDone(CompletionHandler<void(bool)> { [callbackInfo, future](bool success) {
-            if (success)
-                callbackInfo.callback(WGPUQueueWorkDoneStatus_Success, WebGPU::Metal::toAPI(""_s), callbackInfo.userdata1, callbackInfo.userdata2);
-            else
-                callbackInfo.callback(WGPUQueueWorkDoneStatus_Error, WebGPU::Metal::toAPI("The device is lost"_s), callbackInfo.userdata1, callbackInfo.userdata2);
-            future.complete();
-        } });
-        return future.future();
-    }
-}
-
-void wgpuQueueSubmit(WGPUQueue queue, size_t commandCount, const WGPUCommandBuffer* commands)
-{
-    @autoreleasepool {
-        Vector<Ref<WebGPU::Metal::CommandBuffer>> commandsToForward;
-        for (auto& command : unsafeMakeSpan(commands, commandCount))
-            commandsToForward.append(protect(WebGPU::Metal::fromAPI(command)));
-        protect(WebGPU::Metal::fromAPI(queue))->submit(WTF::move(commandsToForward));
-    }
-}
-
-void wgpuQueueWriteBuffer(WGPUQueue queue, WGPUBuffer buffer, uint64_t bufferOffset, const void* data, size_t size)
-{
-    @autoreleasepool {
-        auto bytes = unsafeMakeSpan(static_cast<const uint8_t*>(data), size);
-        protect(WebGPU::Metal::fromAPI(queue))->writeBuffer(protect(WebGPU::Metal::fromAPI(buffer)), bufferOffset, spanConstCast<uint8_t>(bytes));
-    }
-}
-
-void wgpuQueueWriteTexture(WGPUQueue queue, const WGPUTexelCopyTextureInfo* destination, const void* data, size_t dataSize, const WGPUTexelCopyBufferLayout* dataLayout, const WGPUExtent3D* writeSize)
-{
-    @autoreleasepool {
-        auto bytes = unsafeMakeSpan(static_cast<const uint8_t*>(data), dataSize);
-        Ref protectedQueue = WebGPU::Metal::fromAPI(queue);
-        auto apiDestination = WebGPU::Metal::fromAPI(*destination);
-        if (!apiDestination) {
-            protectedQueue->generateAValidationError("GPUQueue.writeTexture: the destination has a null texture or an invalid aspect"_s);
-            return;
-        }
-        protectedQueue->writeTexture(*apiDestination, bytes, WebGPU::Metal::fromAPI(*dataLayout), WebGPU::Metal::fromAPI(*writeSize));
-    }
-}
-
-void wgpuQueueSetLabel(WGPUQueue queue, WGPUStringView label)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(queue))->setLabel(WebGPU::Metal::fromAPI(label));
-    }
-}

@@ -64,9 +64,9 @@ using EvaluateResultType = Inspector::Protocol::BidiScript::EvaluateResultType;
 static RefPtr<Inspector::Protocol::BidiScript::RemoteValue> deserializeRemoteValue(const JSON::Value*);
 // parseLocalValue validates the complete LocalValue tree and produces a deserialized value when
 // deserializedValue is non-null. The validation-only path avoids constructing a discarded JSON tree.
-static bool parseLocalValue(const JSON::Value&, RefPtr<JSON::Value>* deserializedValue, bool* usesUnsupportedType);
+static bool parseLocalValue(const JSON::Value&, RefPtr<JSON::Value>* deserializedValue, bool* usesUnsupportedType, bool* usesHandle);
 static RefPtr<JSON::Value> deserializeLocalValue(const JSON::Value&, bool* usesUnsupportedType = nullptr);
-static bool validateLocalValue(const JSON::Value&, bool* usesUnsupportedType = nullptr);
+static bool validateLocalValue(const JSON::Value&, bool* usesUnsupportedType = nullptr, bool* usesHandle = nullptr);
 
 static Inspector::CommandResult<void> updateValidatedDepthParameter(const JSON::Object& options, ASCIILiteral key, std::optional<double>& depth)
 {
@@ -185,10 +185,9 @@ static RefPtr<Inspector::Protocol::BidiScript::RemoteValue> deserializeRemoteVal
     return remoteValue;
 }
 
-static bool parseLocalValue(const JSON::Value& jsonValue, RefPtr<JSON::Value>* deserializedValue, bool* usesUnsupportedType)
+static bool parseLocalValue(const JSON::Value& jsonValue, RefPtr<JSON::Value>* deserializedValue, bool* usesUnsupportedType, bool* usesHandle)
 {
     // FIXME: Implement RemoteReference and Channel types instead of using null placeholders.
-    // https://bugs.webkit.org/show_bug.cgi?id=288058
     if (deserializedValue)
         *deserializedValue = nullptr;
 
@@ -198,10 +197,11 @@ static bool parseLocalValue(const JSON::Value& jsonValue, RefPtr<JSON::Value>* d
 
     // RemoteReference alternatives take precedence over the other union members.
     if (object->getValue("sharedId"_s) || object->getValue("handle"_s)) {
-        if (!WebDriverBidiProcessor::parseRemoteReference(*object))
+        auto remoteReference = WebDriverBidiProcessor::parseRemoteReference(*object);
+        if (!remoteReference)
             return false;
-        if (usesUnsupportedType)
-            *usesUnsupportedType = true;
+        if (usesHandle && remoteReference->sharedId.isNull())
+            *usesHandle = true;
         if (deserializedValue)
             *deserializedValue = JSON::Value::null();
         return true;
@@ -317,7 +317,7 @@ static bool parseLocalValue(const JSON::Value& jsonValue, RefPtr<JSON::Value>* d
         for (unsigned i = 0; i < valueArray->length(); ++i) {
             Ref element = valueArray->get(i);
             RefPtr<JSON::Value> deserializedElement;
-            if (!parseLocalValue(element.get(), deserializedValue ? &deserializedElement : nullptr, usesUnsupportedType))
+            if (!parseLocalValue(element.get(), deserializedValue ? &deserializedElement : nullptr, usesUnsupportedType, usesHandle))
                 return false;
             if (deserializedValue)
                 resultArray->pushValue(deserializedElement.releaseNonNull());
@@ -342,14 +342,14 @@ static bool parseLocalValue(const JSON::Value& jsonValue, RefPtr<JSON::Value>* d
 
             Ref valueElement = pairArray->get(1);
             RefPtr<JSON::Value> deserializedEntryValue;
-            if (!parseLocalValue(valueElement.get(), deserializedValue ? &deserializedEntryValue : nullptr, usesUnsupportedType))
+            if (!parseLocalValue(valueElement.get(), deserializedValue ? &deserializedEntryValue : nullptr, usesUnsupportedType, usesHandle))
                 return false;
 
             String key;
             Ref keyValue = pairArray->get(0);
             if (!keyValue->asString(key)) {
                 RefPtr<JSON::Value> deserializedKey;
-                if (!parseLocalValue(keyValue.get(), deserializedValue ? &deserializedKey : nullptr, usesUnsupportedType))
+                if (!parseLocalValue(keyValue.get(), deserializedValue ? &deserializedKey : nullptr, usesUnsupportedType, usesHandle))
                     return false;
                 if (deserializedValue && !deserializedKey->asString(key))
                     continue;
@@ -386,7 +386,7 @@ static bool parseLocalValue(const JSON::Value& jsonValue, RefPtr<JSON::Value>* d
                     entryArray->pushValue(JSON::Value::create(key));
             } else {
                 RefPtr<JSON::Value> deserializedKey;
-                if (!parseLocalValue(keyElement.get(), deserializedValue ? &deserializedKey : nullptr, usesUnsupportedType))
+                if (!parseLocalValue(keyElement.get(), deserializedValue ? &deserializedKey : nullptr, usesUnsupportedType, usesHandle))
                     return false;
                 if (deserializedValue)
                     entryArray->pushValue(deserializedKey.releaseNonNull());
@@ -394,7 +394,7 @@ static bool parseLocalValue(const JSON::Value& jsonValue, RefPtr<JSON::Value>* d
 
             Ref valueElement = pairArray->get(1);
             RefPtr<JSON::Value> deserializedEntryValue;
-            if (!parseLocalValue(valueElement.get(), deserializedValue ? &deserializedEntryValue : nullptr, usesUnsupportedType))
+            if (!parseLocalValue(valueElement.get(), deserializedValue ? &deserializedEntryValue : nullptr, usesUnsupportedType, usesHandle))
                 return false;
             if (deserializedValue) {
                 entryArray->pushValue(deserializedEntryValue.releaseNonNull());
@@ -409,15 +409,15 @@ static bool parseLocalValue(const JSON::Value& jsonValue, RefPtr<JSON::Value>* d
     return false;
 }
 
-static bool validateLocalValue(const JSON::Value& jsonValue, bool* usesUnsupportedType)
+static bool validateLocalValue(const JSON::Value& jsonValue, bool* usesUnsupportedType, bool* usesHandle)
 {
-    return parseLocalValue(jsonValue, nullptr, usesUnsupportedType);
+    return parseLocalValue(jsonValue, nullptr, usesUnsupportedType, usesHandle);
 }
 
 static RefPtr<JSON::Value> deserializeLocalValue(const JSON::Value& jsonValue, bool* usesUnsupportedType)
 {
     RefPtr<JSON::Value> deserializedValue;
-    if (!parseLocalValue(jsonValue, &deserializedValue, usesUnsupportedType))
+    if (!parseLocalValue(jsonValue, &deserializedValue, usesUnsupportedType, nullptr))
         return nullptr;
     ASSERT(deserializedValue);
     return deserializedValue;
@@ -444,18 +444,19 @@ void BidiScriptAgent::callFunction(const String& functionDeclaration, bool await
     else
         ASYNC_FAIL_WITH_PREDEFINED_ERROR(InvalidParameter);
 
-    bool argumentsUseUnsupportedType = false;
+    bool usesUnsupportedType = false;
+    bool usesHandle = false;
     auto argumentsArray = JSON::Array::create();
     if (arguments) {
         for (size_t i = 0; i < arguments->length(); ++i) {
-            auto parsedArgument = deserializeLocalValue(arguments->get(i).get(), &argumentsUseUnsupportedType);
-            ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!parsedArgument, InvalidParameter);
-            argumentsArray->pushValue(parsedArgument.releaseNonNull());
+            Ref argument = arguments->get(i);
+            ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!validateLocalValue(argument.get(), &usesUnsupportedType, &usesHandle), InvalidParameter);
+            argumentsArray->pushValue(WTF::move(argument));
         }
     }
 
     if (optionalThis)
-        ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!validateLocalValue(*optionalThis), InvalidParameter);
+        ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!validateLocalValue(*optionalThis, &usesUnsupportedType, &usesHandle), InvalidParameter);
 
     if (optionalSerializationOptions) {
         auto result = WebDriverBidiProcessor::validateSerializationOptions(*optionalSerializationOptions);
@@ -464,14 +465,15 @@ void BidiScriptAgent::callFunction(const String& functionDeclaration, bool await
     }
 
     BrowsingContext browsingContext;
+    std::optional<RealmIdentifier> targetRealmIdentifier;
     if (!contextTarget.isNull()) {
         ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(contextTarget.isEmpty(), FrameNotFound);
         browsingContext = contextTarget;
     } else {
         ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(realmTarget.isEmpty(), FrameNotFound);
-        auto realmIdentifier = parseRealmIdentifier(realmTarget);
-        ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!realmIdentifier, FrameNotFound);
-        auto realmBrowsingContext = browsingContextForRealm(*realmIdentifier);
+        targetRealmIdentifier = parseRealmIdentifier(realmTarget);
+        ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!targetRealmIdentifier, FrameNotFound);
+        auto realmBrowsingContext = browsingContextForRealm(*targetRealmIdentifier);
         ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!realmBrowsingContext, FrameNotFound);
         browsingContext = *realmBrowsingContext;
     }
@@ -480,64 +482,45 @@ void BidiScriptAgent::callFunction(const String& functionDeclaration, bool await
     ASYNC_FAIL_IF_UNEXPECTED_RESULT(pageAndFrameHandles);
     auto& [topLevelContextHandle, frameHandle] = pageAndFrameHandles.value();
 
+    // SerializationOptions defaults: DOM depth 0, object depth unlimited, and no shadow-tree children.
+    // validateSerializationOptions() has already checked the values.
+    std::optional<double> maxObjectDepth;
+    std::optional<double> maxDomDepth { 0 };
+    String includeShadowTree = "none"_s;
+    if (optionalSerializationOptions) {
+        ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!updateValidatedDepthParameter(*optionalSerializationOptions, "maxObjectDepth"_s, maxObjectDepth), InvalidParameter);
+        ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!updateValidatedDepthParameter(*optionalSerializationOptions, "maxDomDepth"_s, maxDomDepth), InvalidParameter);
+        if (auto value = optionalSerializationOptions->getString("includeShadowTree"_s); !value.isNull())
+            includeShadowTree = value;
+    }
+
     ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(!sandbox.isEmpty(), NotImplemented, "Sandbox targets are not supported yet."_s);
-    ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(argumentsUseUnsupportedType, NotImplemented, "Remote references and channels are not supported yet."_s);
-    ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(optionalThis, NotImplemented, "Custom this values are not supported yet."_s);
+    // FIXME: Fail on a handle when it's deserialized, so that errors from earlier values come first. <https://webkit.org/b/328254>
+    ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(usesHandle, NoSuchHandle);
+    ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(usesUnsupportedType, NotImplemented, "Channels are not supported yet."_s);
 
     // FIXME: Handle the `resultOwnership` option.
     // https://bugs.webkit.org/show_bug.cgi?id=328254
-    // FIXME: Handle the custom `this` option.
-    // https://bugs.webkit.org/show_bug.cgi?id=328207
-    // FIXME: Route script.callFunction through the BiDi evaluation path.
-    // https://bugs.webkit.org/show_bug.cgi?id=313658
-    session->evaluateJavaScriptFunctionForBidi(topLevelContextHandle, frameHandle, functionDeclaration, WTF::move(argumentsArray), optionalUserActivation.value_or(false), [weakThis = WeakPtr { *this }, callback = WTF::move(callback), browsingContext = browsingContext.isolatedCopy()](Inspector::CommandResult<String>&& stringResult) mutable {
-        CheckedPtr protectedThis = weakThis;
-        if (!protectedThis) {
-            callback(makeUnexpected(STRING_FOR_PREDEFINED_ERROR_NAME(InternalError)));
-            return;
-        }
 
-        String realmID = protectedThis->generateRealmIdForBrowsingContext(browsingContext);
-        // FIXME: Properly serialize RemoteValue types according to WebDriver BiDi spec.
-        // https://bugs.webkit.org/show_bug.cgi?id=301159
-
-        // FIXME: Properly fill ExceptionDetails remaining fields once we have a way to get them instead of just the error message.
-        // https://bugs.webkit.org/show_bug.cgi?id=288058
-        if (!stringResult) {
-            if (stringResult.error().startsWith("JavaScriptError"_s)) {
-                String errorMessage = stringResult.error().substring("JavaScriptError;"_s.length());
-                auto exceptionValue = Inspector::Protocol::BidiScript::RemoteValue::create()
-                    .setType(Inspector::Protocol::BidiScript::RemoteValueType::Error)
-                    .release();
-                auto errorObject = JSON::Object::create();
-                errorObject->setString("message"_s, errorMessage);
-                exceptionValue->setValue(WTF::move(errorObject));
-                callback({ { EvaluateResultType::Exception, realmID, nullptr, createExceptionDetails(errorMessage, WTF::move(exceptionValue)) } });
+    session->evaluateBidiCallFunction(topLevelContextHandle, frameHandle, targetRealmIdentifier, functionDeclaration, WTF::move(argumentsArray), WTF::move(optionalThis), awaitPromise, maxObjectDepth, maxDomDepth, includeShadowTree, optionalUserActivation.value_or(false), std::nullopt,
+        [weakThis = WeakPtr { *this }, callback = WTF::move(callback)](Inspector::CommandResultOf<String, RealmIdentifier>&& result) mutable {
+            CheckedPtr protectedThis = weakThis;
+            if (!protectedThis) {
+                callback(makeUnexpected(STRING_FOR_PREDEFINED_ERROR_NAME(InternalError)));
+                return;
+            }
+            if (!result) {
+                callback(makeUnexpected(result.error()));
                 return;
             }
 
-            callback(makeUnexpected(stringResult.error()));
-            return;
-        }
-
-        auto resultValue = JSON::Value::parseJSON(stringResult.value());
-        ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(!resultValue, InternalError, "Failed to parse callFunction result as JSON"_s);
-
-        auto resultObject = Inspector::Protocol::BidiScript::RemoteValue::create()
-            .setType(Inspector::Protocol::BidiScript::RemoteValueType::Object)
-            .release();
-
-        resultObject->setValue(resultValue.releaseNonNull());
-
-        callback({ { EvaluateResultType::Success, realmID, WTF::move(resultObject), nullptr } });
-    });
+            auto [serializedResult, executionRealmIdentifier] = WTF::move(result.value());
+            protectedThis->finishEvaluateBidiScriptResult(protocolRealmIdentifierString(executionRealmIdentifier), WTF::move(serializedResult), WTF::move(callback));
+        });
 }
 
 void BidiScriptAgent::disown(Ref<JSON::Array>&& handles, Ref<JSON::Object>&& target, CommandCallback<void>&& callback)
 {
-    // FIXME: WebProcess forwarding to actually release JavaScript objects will be added
-    // once resultOwnership="root" support is implemented. https://bugs.webkit.org/show_bug.cgi?id=288059
-
     RefPtr session = m_session.get();
     ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!session, InternalError);
 
@@ -576,9 +559,10 @@ void BidiScriptAgent::disown(Ref<JSON::Array>&& handles, Ref<JSON::Object>&& tar
             ASYNC_FAIL_WITH_PREDEFINED_ERROR(InvalidParameter);
     }
 
-    // FIXME: Implement WebProcess forwarding to release JavaScript objects.
-    // https://bugs.webkit.org/show_bug.cgi?id=288059
-    ASYNC_FAIL_WITH_PREDEFINED_ERROR(NotImplemented);
+    // No handles exist yet, because resultOwnership="root" isn't implemented, and the spec
+    // ignores unknown handles. So there is nothing to release.
+    // FIXME: Release the handles in the WebProcess once they exist. <https://webkit.org/b/328254>
+    callback({ });
 }
 
 void BidiScriptAgent::evaluate(const String& expression, bool awaitPromise, Ref<JSON::Object>&& target, std::optional<Inspector::Protocol::BidiScript::ResultOwnership>&&, RefPtr<JSON::Object>&& optionalSerializationOptions, std::optional<bool>&&, CommandCallbackOf<Inspector::Protocol::BidiScript::EvaluateResultType, String, RefPtr<Inspector::Protocol::BidiScript::RemoteValue>, RefPtr<Inspector::Protocol::BidiScript::ExceptionDetails>>&& callback)
@@ -618,18 +602,18 @@ void BidiScriptAgent::evaluate(const String& expression, bool awaitPromise, Ref<
     }
 
     session->evaluateBidiScript(topLevelContextHandle, frameHandle, expression, awaitPromise, maxObjectDepth, maxDomDepth, includeShadowTree, std::nullopt,
-        [weakThis = WeakPtr { *this }, callback = WTF::move(callback), browsingContext = browsingContext->isolatedCopy(), expression = expression.isolatedCopy()](Inspector::CommandResult<String>&& result) mutable {
+        [weakThis = WeakPtr { *this }, callback = WTF::move(callback), browsingContext = browsingContext->isolatedCopy()](Inspector::CommandResult<String>&& result) mutable {
             CheckedPtr protectedThis = weakThis.get();
             if (!protectedThis) {
                 callback(makeUnexpected(STRING_FOR_PREDEFINED_ERROR_NAME(InternalError)));
                 return;
             }
             String realmID = protectedThis->generateRealmIdForBrowsingContext(browsingContext);
-            protectedThis->finishEvaluateBidiScriptResult(realmID, expression, WTF::move(result), WTF::move(callback));
+            protectedThis->finishEvaluateBidiScriptResult(realmID, WTF::move(result), WTF::move(callback));
         });
 }
 
-void BidiScriptAgent::finishEvaluateBidiScriptResult(const String& realmID, const String& expression, Inspector::CommandResult<String>&& result, Inspector::CommandCallbackOf<Inspector::Protocol::BidiScript::EvaluateResultType, String, RefPtr<Inspector::Protocol::BidiScript::RemoteValue>, RefPtr<Inspector::Protocol::BidiScript::ExceptionDetails>>&& callback)
+void BidiScriptAgent::finishEvaluateBidiScriptResult(const String& realmID, Inspector::CommandResult<String>&& result, Inspector::CommandCallbackOf<Inspector::Protocol::BidiScript::EvaluateResultType, String, RefPtr<Inspector::Protocol::BidiScript::RemoteValue>, RefPtr<Inspector::Protocol::BidiScript::ExceptionDetails>>&& callback)
 {
     using namespace Inspector::Protocol;
 
@@ -648,14 +632,14 @@ void BidiScriptAgent::finishEvaluateBidiScriptResult(const String& realmID, cons
 
     auto parsedResult = JSON::Value::parseJSON(result.value());
     auto resultObject = parsedResult ? parsedResult->asObject() : nullptr;
-    ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(!resultObject, InternalError, "Malformed script.evaluate result"_s);
+    ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(!resultObject, InternalError, "Malformed script result"_s);
 
     auto success = resultObject->getBoolean("success"_s);
-    ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(!success, InternalError, "Malformed script.evaluate result"_s);
+    ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(!success, InternalError, "Malformed script result"_s);
 
     if (!*success) {
         auto exceptionObject = resultObject->getObject("error"_s);
-        ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(!exceptionObject, InternalError, "Malformed script.evaluate result"_s);
+        ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(!exceptionObject, InternalError, "Malformed script result"_s);
         if (auto exception = exceptionObject->getValue("exception"_s))
             resolveWindowContexts(*exception, *session);
         auto exceptionDetails = buildExceptionDetailsFromExceptionObject(*exceptionObject);
@@ -664,7 +648,7 @@ void BidiScriptAgent::finishEvaluateBidiScriptResult(const String& realmID, cons
     }
 
     auto resultValue = resultObject->getValue("result"_s);
-    ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(!resultValue || !resultValue->asObject(), InternalError, "Malformed script.evaluate result"_s);
+    ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(!resultValue || !resultValue->asObject(), InternalError, "Malformed script result"_s);
     resolveWindowContexts(*resultValue, *session);
     auto remote = deserializeRemoteValue(resultValue.get());
     callback({ { BidiScript::EvaluateResultType::Success, realmID, WTF::move(remote), nullptr } });
@@ -1077,7 +1061,7 @@ bool BidiScriptAgent::isFrameExecutionReady(const FrameInfoData& frameInfo)
 
 std::optional<String> BidiScriptAgent::contextHandleForFrame(const FrameInfoData& frameInfo)
 {
-    RefPtr session = m_session.get();
+    RefPtr session = m_session;
     if (!session)
         return std::nullopt;
 

@@ -414,7 +414,7 @@ static AccessibilityObjectWrapper* AccessibilityUnignoredAncestor(AccessibilityO
         return nil;
 
     if (RetainPtr remoteElement = axObject->remoteFramePlatformElement())
-        return remoteElement.unsafeGet();
+        return remoteElement.autorelease();
 
     // If this is a good accessible object to return, no extra work is required.
     RetainPtr axObjectWrapper = axObject->wrapper();
@@ -683,7 +683,7 @@ static AccessibilityObjectWrapper *ancestorWithRole(const AXCoreObject& descenda
     RefPtr ancestor = Accessibility::findAncestor(descendant, false, [&roles] (const auto& object) {
         return roles.contains(object.role());
     });
-    return ancestor ? ancestor->wrapper() : nil;
+    return ancestor ? protect(ancestor->wrapper()).autorelease() : nil;
 }
 
 - (AccessibilityObjectWrapper *)_accessibilityTreeAncestor
@@ -746,7 +746,7 @@ static AccessibilityObjectWrapper *ancestorWithRole(const AXCoreObject& descenda
     RefPtr ancestor = Accessibility::findAncestor(protect(*self.axBackingObject).get(), false, [] (const auto& object) {
         return object.isFieldset();
     });
-    return ancestor ? ancestor->wrapper() : nil;
+    return ancestor ? protect(ancestor->wrapper()).autorelease() : nil;
 }
 
 // FIXME: Switch to exposing BEAccessibilityContainerTypeFieldset directly in the wrapper via browserAccessibilityContainerType.
@@ -1387,7 +1387,7 @@ static void appendStringToResult(NSMutableString *result, NSString *string)
 
     RefPtr titleElement = protect(self.axBackingObject)->titleUIElement();
     if (titleElement)
-        return titleElement->wrapper();
+        return protect(titleElement->wrapper()).autorelease();
 
     return nil;
 }
@@ -1449,7 +1449,7 @@ static void appendStringToResult(NSMutableString *result, NSString *string)
         return nil;
 
     RefPtr cell = table->cellForColumnAndRow(column, row);
-    return cell ? cell->wrapper() : nil;
+    return cell ? protect(cell->wrapper()).autorelease() : nil;
 }
 
 - (NSUInteger)accessibilityRowCount
@@ -1998,7 +1998,7 @@ static void appendStringToResult(NSMutableString *result, NSString *string)
     if (parent && is<SelectPopoverElement>(object->node()))
         parent = parent->crossFrameParentObjectUnignored();
     if (parent)
-        return parent->wrapper();
+        return protect(parent->wrapper()).autorelease();
 
     // Mock objects can have their parents detached but still exist in the cache.
     if (object->isDetachedFromParent())
@@ -2208,7 +2208,7 @@ static NSArray *accessibleElementsForObjects(const AXCoreObject::AccessibilityCh
         return nil;
 
     RefPtr owner = protect(self.axBackingObject)->formOwnerObject();
-    return owner ? owner->wrapper() : nil;
+    return owner ? protect(owner->wrapper()).autorelease() : nil;
 }
 
 - (id)accessibilityLinkedElement
@@ -2230,7 +2230,7 @@ static NSArray *accessibleElementsForObjects(const AXCoreObject::AccessibilityCh
     RefPtr linkedObject = firstAccessibleObjectFromNode(protect(linkedObjects[0]->node()), [] (const auto& accessible) {
         return [protect(accessible.wrapper()) isAccessibilityElement];
     });
-    return linkedObject ? linkedObject->wrapper() : nil;
+    return linkedObject ? protect(linkedObject->wrapper()).autorelease() : nil;
 }
 
 - (BOOL)isAttachment
@@ -2317,7 +2317,7 @@ static RenderObject* rendererForView(WAKView* view)
 
     RefPtr object = cache->getOrCreate(*renderer);
     RefPtr parent = object ? object->parentObjectUnignored() : nullptr;
-    return parent ? parent->wrapper() : nil;
+    return parent ? protect(parent->wrapper()).autorelease() : nil;
 }
 
 // These will be used by the UIKit wrapper to calculate an appropriate description of scroll status.
@@ -3307,8 +3307,8 @@ static RenderObject* rendererForView(WAKView* view)
     if (![self _prepareAccessibilityCall])
         return nil;
 
-    RefPtr<AccessibilityObject> object = self.axBackingObject;
-    return object->mathRootIndexObject() ? object->mathRootIndexObject()->wrapper() : 0;
+    RefPtr rootIndex = protect(self.axBackingObject)->mathRootIndexObject();
+    return rootIndex ? protect(rootIndex->wrapper()).autorelease() : nil;
 }
 
 - (NSArray *)accessibilityMathRadicand
@@ -3325,8 +3325,8 @@ static RenderObject* rendererForView(WAKView* view)
     if (![self _prepareAccessibilityCall])
         return nil;
 
-    RefPtr<AccessibilityObject> object = self.axBackingObject;
-    return object->mathNumeratorObject() ? object->mathNumeratorObject()->wrapper() : 0;
+    RefPtr numerator = protect(self.axBackingObject)->mathNumeratorObject();
+    return numerator ? protect(numerator->wrapper()).autorelease() : nil;
 }
 
 - (WebAccessibilityObjectWrapper *)accessibilityMathDenominatorObject
@@ -3334,8 +3334,8 @@ static RenderObject* rendererForView(WAKView* view)
     if (![self _prepareAccessibilityCall])
         return nil;
 
-    RefPtr<AccessibilityObject> object = self.axBackingObject;
-    return object->mathDenominatorObject() ? object->mathDenominatorObject()->wrapper() : 0;
+    RefPtr denominator = protect(self.axBackingObject)->mathDenominatorObject();
+    return denominator ? protect(denominator->wrapper()).autorelease() : nil;
 }
 
 - (WebAccessibilityObjectWrapper *)accessibilityMathBaseObject
@@ -3343,8 +3343,8 @@ static RenderObject* rendererForView(WAKView* view)
     if (![self _prepareAccessibilityCall])
         return nil;
 
-    RefPtr<AccessibilityObject> object = self.axBackingObject;
-    return object->mathBaseObject() ? object->mathBaseObject()->wrapper() : 0;
+    RefPtr base = protect(self.axBackingObject)->mathBaseObject();
+    return base ? protect(base->wrapper()).autorelease() : nil;
 }
 
 - (WebAccessibilityObjectWrapper *)accessibilityMathSubscriptObject
@@ -3352,8 +3352,8 @@ static RenderObject* rendererForView(WAKView* view)
     if (![self _prepareAccessibilityCall])
         return nil;
 
-    RefPtr<AccessibilityObject> object = self.axBackingObject;
-    return object->mathSubscriptObject() ? object->mathSubscriptObject()->wrapper() : 0;
+    RefPtr subscript = protect(self.axBackingObject)->mathSubscriptObject();
+    return subscript ? protect(subscript->wrapper()).autorelease() : nil;
 }
 
 - (WebAccessibilityObjectWrapper *)accessibilityMathSuperscriptObject
@@ -3361,8 +3361,8 @@ static RenderObject* rendererForView(WAKView* view)
     if (![self _prepareAccessibilityCall])
         return nil;
 
-    RefPtr<AccessibilityObject> object = self.axBackingObject;
-    return object->mathSuperscriptObject() ? object->mathSuperscriptObject()->wrapper() : 0;
+    RefPtr superscript = protect(self.axBackingObject)->mathSuperscriptObject();
+    return superscript ? protect(superscript->wrapper()).autorelease() : nil;
 }
 
 - (WebAccessibilityObjectWrapper *)accessibilityMathUnderObject
@@ -3370,8 +3370,8 @@ static RenderObject* rendererForView(WAKView* view)
     if (![self _prepareAccessibilityCall])
         return nil;
 
-    RefPtr<AccessibilityObject> object = self.axBackingObject;
-    return object->mathUnderObject() ? object->mathUnderObject()->wrapper() : 0;
+    RefPtr under = protect(self.axBackingObject)->mathUnderObject();
+    return under ? protect(under->wrapper()).autorelease() : nil;
 }
 
 - (WebAccessibilityObjectWrapper *)accessibilityMathOverObject
@@ -3379,8 +3379,8 @@ static RenderObject* rendererForView(WAKView* view)
     if (![self _prepareAccessibilityCall])
         return nil;
 
-    RefPtr<AccessibilityObject> object = self.axBackingObject;
-    return object->mathOverObject() ? object->mathOverObject()->wrapper() : 0;
+    RefPtr over = protect(self.axBackingObject)->mathOverObject();
+    return over ? protect(over->wrapper()).autorelease() : nil;
 }
 
 - (NSString *)accessibilityPlatformMathSubscriptKey

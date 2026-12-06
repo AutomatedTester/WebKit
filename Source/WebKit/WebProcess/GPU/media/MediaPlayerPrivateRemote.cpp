@@ -1070,20 +1070,6 @@ NSArray* MediaPlayerPrivateRemote::timedMetadata() const
     notImplemented();
     return nullptr;
 }
-
-String MediaPlayerPrivateRemote::accessLog() const
-{
-    auto sendResult = protect(connection())->sendSync(Messages::RemoteMediaPlayerProxy::AccessLog(), m_id);
-    auto [log] = sendResult.takeReplyOr(emptyString());
-    return log;
-}
-
-String MediaPlayerPrivateRemote::errorLog() const
-{
-    auto sendResult = protect(connection())->sendSync(Messages::RemoteMediaPlayerProxy::ErrorLog(), m_id);
-    auto [log] = sendResult.takeReplyOr(emptyString());
-    return log;
-}
 #endif
 
 void MediaPlayerPrivateRemote::setBufferingPolicy(MediaPlayer::BufferingPolicy policy)
@@ -1191,7 +1177,7 @@ RefPtr<WebCore::VideoFrame> MediaPlayerPrivateRemote::videoFrameForCurrentTime()
     auto [result, changed] = sendResult.takeReply();
     if (changed) {
         if (result)
-            m_videoFrameForCurrentTime = RemoteVideoFrameProxy::create(protect(connection()), protect(videoFrameObjectHeapProxy()), reference, WTF::move(*result));
+            m_videoFrameForCurrentTime = RemoteVideoFrameProxy::create(protect(connection()), videoFrameObjectHeapProxy(), reference, WTF::move(*result));
         else
             m_videoFrameForCurrentTime = nullptr;
     }

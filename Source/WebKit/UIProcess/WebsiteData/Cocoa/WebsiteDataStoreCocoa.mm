@@ -254,7 +254,7 @@ void WebsiteDataStore::platformSetNetworkParameters(WebsiteDataStoreParameters& 
     createHandleFromResolvedPathIfPossible(FileSystem::parentPath(cookieFile), parameters.cookieStoragePathExtensionHandle);
 
     if (m_uiProcessCookieStorageIdentifier.isEmpty()) {
-        auto utf8File = cookieFile.utf8();
+        auto utf8File = makeUTF8CString(cookieFile);
         RetainPtr url = adoptCF(CFURLCreateFromFileSystemRepresentation(kCFAllocatorDefault, byteCast<UInt8>(utf8File.span()).data(), static_cast<CFIndex>(utf8File.length()), true));
         RetainPtr cfCookieStorage = adoptCF(CFHTTPCookieStorageCreateFromFile(kCFAllocatorDefault, url.get(), nullptr));
         m_uiProcessCookieStorageIdentifier = identifyingDataFromCookieStorage(cfCookieStorage.get());
@@ -333,10 +333,10 @@ void WebsiteDataStore::removeDataStoreWithIdentifier(const WTF::UUID& identifier
     ASSERT(isMainRunLoop());
 
     auto completionHandler = [identifier, callback = WTF::move(callback)](const String& error) mutable {
-        RELEASE_LOG(Storage, "WebsiteDataStore::removeDataStoreWithIdentifier: Removal completed for identifier %" PUBLIC_LOG_STRING " (error '%" PUBLIC_LOG_STRING "')", identifier.toString().utf8(), error.isEmpty() ? "null"_s : error.utf8());
+        RELEASE_LOG(Storage, "WebsiteDataStore::removeDataStoreWithIdentifier: Removal completed for identifier %" PUBLIC_LOG_STRING " (error '%" PUBLIC_LOG_STRING "')", makeUTF8CString(identifier.toString()), error.isEmpty() ? "null"_s : makeUTF8CString(error));
         callback(error);
     };
-    RELEASE_LOG(Storage, "WebsiteDataStore::removeDataStoreWithIdentifier: Removal started for identifier %" PUBLIC_LOG_STRING, identifier.toString().utf8());
+    RELEASE_LOG(Storage, "WebsiteDataStore::removeDataStoreWithIdentifier: Removal started for identifier %" PUBLIC_LOG_STRING, makeUTF8CString(identifier.toString()));
     if (!identifier.isValid())
         return completionHandler("Identifier is invalid"_s);
 
@@ -825,8 +825,8 @@ void WebsiteDataStore::initializeManagedDomains(ForceReinitialization forceReini
         isSafari = WTF::MacApplication::isSafari();
         RetainPtr path = [adoptNS([[NSString alloc] initWithFormat:@"/Library/Managed Preferences/%@/%@.plist", RetainPtr { NSUserName() }.get(), managedSitesIdentifierSingleton()]) stringByStandardizingPath];
         RetainPtr managedSitesPrefs = adoptNS([[NSDictionary alloc] initWithContentsOfFile:path.get()]);
-        crossSiteTrackingPreventionRelaxedDomains = [managedSitesPrefs objectForKey:crossSiteTrackingPreventionRelaxedDomainsKeySingleton()];
-        crossSiteTrackingPreventionRelaxedApps = [managedSitesPrefs objectForKey:crossSiteTrackingPreventionRelaxedAppsKeySingleton()];
+        crossSiteTrackingPreventionRelaxedDomains = dynamic_objc_cast<NSArray>([managedSitesPrefs objectForKey:crossSiteTrackingPreventionRelaxedDomainsKeySingleton()]);
+        crossSiteTrackingPreventionRelaxedApps = dynamic_objc_cast<NSArray>([managedSitesPrefs objectForKey:crossSiteTrackingPreventionRelaxedAppsKeySingleton()]);
 #elif !PLATFORM(MACCATALYST)
         isSafari = WTF::IOSApplication::isMobileSafari();
         if ([PAL::getMCProfileConnectionClassSingleton() instancesRespondToSelector:@selector(crossSiteTrackingPreventionRelaxedDomains)])
@@ -836,7 +836,7 @@ void WebsiteDataStore::initializeManagedDomains(ForceReinitialization forceReini
 
         auto relaxedAppsSelector = NSSelectorFromString(@"crossSiteTrackingPreventionRelaxedApps");
         if ([PAL::getMCProfileConnectionClassSingleton() instancesRespondToSelector:relaxedAppsSelector])
-            crossSiteTrackingPreventionRelaxedApps = [[PAL::getMCProfileConnectionClassSingleton() sharedConnection] performSelector:relaxedAppsSelector];
+            crossSiteTrackingPreventionRelaxedApps = dynamic_objc_cast<NSArray>([[PAL::getMCProfileConnectionClassSingleton() sharedConnection] performSelector:relaxedAppsSelector]);
         else
             crossSiteTrackingPreventionRelaxedApps = @[];
 #endif
@@ -1071,7 +1071,7 @@ HashSet<WebCore::RegistrableDomain> WebsiteDataStore::platformAdditionalDomainsW
     return result;
 }
 
-EnhancedSecuritySitesHolder& WebsiteDataStore::enhancedSecuritySitesHolder()
+EnhancedSecuritySitesHolder& WebsiteDataStore::enhancedSecuritySitesHolder() LIFETIME_BOUND
 {
     ASSERT(isPersistent());
 

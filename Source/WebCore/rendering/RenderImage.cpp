@@ -116,7 +116,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderImage);
 // of the start and end, we need to know the whole Position.
 void RenderImage::collectSelectionGeometries(Vector<SelectionGeometry>& geometries, unsigned, unsigned)
 {
-    RenderBlock* containingBlock = this->containingBlock();
+    CheckedPtr containingBlock = this->containingBlock();
 
     IntRect imageRect;
     // FIXME: It doesn't make sense to package line bounds into SelectionGeometry. We should find
@@ -231,7 +231,7 @@ IntSize RenderImage::imageSizeForError(CachedImage* newImage) const
     FloatSize imageSize;
     if (newImage->willPaintBrokenImage()) {
         auto brokenImageAndImageScaleFactor = CachedImage::brokenImage(document().deviceScaleFactor());
-        imageSize = brokenImageAndImageScaleFactor.first->size();
+        imageSize = protect(brokenImageAndImageScaleFactor.first)->size();
         imageSize.scale(1 / brokenImageAndImageScaleFactor.second);
     } else if (newImage->hasImage()) {
         auto naturalDimensions = protect(newImage->image())->naturalDimensions(imageOrientation());
@@ -262,8 +262,9 @@ ImageSizeChangeType RenderImage::setImageSizeForAltText(CachedImage* newImage /*
 
     // we have an alt and the user meant it (its not a text we invented)
     if (auto alt = altText(); !alt.isEmpty()) {
-        const FontCascade& font = style().fontCascade();
-        IntSize paddedTextSize(paddingWidth + std::min(ceilf(font.width(RenderBlock::constructTextRun(alt, style()))), maxAltTextWidth), paddingHeight + std::min(font.metricsOfPrimaryFont().intHeight(), maxAltTextHeight));
+        CheckedRef style = this->style();
+        CheckedRef font = style->fontCascade();
+        IntSize paddedTextSize(paddingWidth + std::min(ceilf(font->width(RenderBlock::constructTextRun(alt, style))), maxAltTextWidth), paddingHeight + std::min(font->metricsOfPrimaryFont().intHeight(), maxAltTextHeight));
         imageSize = imageSize.expandedTo(paddedTextSize);
     }
 
@@ -323,20 +324,20 @@ void RenderImage::forEachStyleImage(NOESCAPE const ScopedLambda<void(Style::Imag
         function(*image);
 }
 
-void RenderImage::imageChanged(WrappedImagePtr newImage, const IntRect* rect)
+void RenderImage::imageChanged(const Style::Image& image, const IntRect* rect)
 {
     if (renderTreeBeingDestroyed())
         return;
 
     if (hasVisibleBoxDecorations() || hasMask() || hasShapeOutside())
-        RenderReplaced::imageChanged(newImage, rect);
+        RenderReplaced::imageChanged(image, rect);
 
     if (imageRepresentsNothing()) {
         // Image might need resizing when we are at the final state.
         setNeedsLayout();
     }
 
-    if (newImage != imageResource().imagePtr() || !newImage)
+    if (&image != imageResource().styleImage())
         return;
 
     auto paintedSize = imageResource().hasDecodedImage() ? ReplacedElementIntrinsicSizing { }.resolve(imageResource().naturalDimensions()).size() : FloatSize { };
@@ -357,9 +358,9 @@ void RenderImage::imageChanged(WrappedImagePtr newImage, const IntRect* rect)
     if (CheckedPtr cache = document().existingAXObjectCache())
         cache->deferRecomputeIsIgnoredIfNeeded(protect(element()));
 
-    if (RefPtr image = cachedImage(); image && image->currentFrameIsComplete()) {
+    if (RefPtr cachedImage = this->cachedImage(); cachedImage && cachedImage->currentFrameIsComplete()) {
         if (auto styleable = Styleable::fromRenderer(*this))
-            protect(document())->didLoadImage(styleable->element, image);
+            protect(document())->didLoadImage(styleable->element, cachedImage);
     }
 }
 
@@ -387,7 +388,12 @@ std::optional<FloatSize> RenderImage::usedImageSize() const
 
 ConcreteObjectSize RenderImage::concreteObjectSizeForPainting() const
 {
-    return ConcreteObjectSize::fixed(FloatSize(imageContainerSize()));
+    return concreteObjectSizeForPainting(replacedContentRect());
+}
+
+ConcreteObjectSize RenderImage::concreteObjectSizeForPainting(const LayoutRect& replacedContentRect)
+{
+    return ConcreteObjectSize::fixed(FloatSize(flooredIntSize(replacedContentRect.size())));
 }
 
 ConcreteObjectSize RenderImage::concreteObjectSizeForInteractionRegion() const
@@ -586,23 +592,33 @@ void RenderImage::repaintOrMarkForLayout(ImageSizeChangeType imageSizeChange, co
     contentChanged(ContentChangeType::Image);
 }
 
-void RenderImage::notifyFinished(CachedResource& newImage, const NetworkLoadMetrics& metrics, LoadWillContinueInAnotherProcess loadWillContinueInAnotherProcess)
+void RenderImage::imageFinishedLoading(const Style::Image& image)
 {
     if (renderTreeBeingDestroyed())
         return;
 
     invalidateBackgroundObscurationStatus();
 
-    if (&newImage == cachedImage()) {
+    if (&image == imageResource().styleImage()) {
         // tell any potential compositing layers
         // that the image is done and they can reference it directly.
         contentChanged(ContentChangeType::Image);
     }
 
-    if (RefPtr image = dynamicDowncast<HTMLImageElement>(element()))
-        protect(page())->didFinishLoadingImageForElement(*image);
+    if (RefPtr imageElement = dynamicDowncast<HTMLImageElement>(element()))
+        protect(page())->didFinishLoadingImageForElement(*imageElement);
 
-    RenderReplaced::notifyFinished(newImage, metrics, loadWillContinueInAnotherProcess);
+    RenderReplaced::imageFinishedLoading(image);
+}
+
+void RenderImage::intrinsicSizeChanged()
+{
+    if (RefPtr image = imageResource().styleImage()) {
+        imageChanged(*image);
+        return;
+    }
+    if (!renderTreeBeingDestroyed() && imageRepresentsNothing())
+        setNeedsLayout();
 }
 
 void RenderImage::setCurrentPixelDensity(float density)
@@ -721,13 +737,13 @@ void RenderImage::paintMissingImageState(PaintInfo& paintInfo, const LayoutPoint
     if (altText.isEmpty())
         return;
 
-    auto& style = this->style();
-    auto& fontCascade = style.fontCascade();
-    auto& fontMetrics = fontCascade.metricsOfPrimaryFont();
+    CheckedRef style = this->style();
+    CheckedRef fontCascade = style->fontCascade();
+    auto& fontMetrics = fontCascade->metricsOfPrimaryFont();
     auto isHorizontal = writingMode().isHorizontal();
     auto encodedDisplayString = protect(document())->displayStringModifiedByEncoding(altText);
     auto textRun = RenderBlock::constructTextRun(encodedDisplayString, style, ExpansionBehavior::defaultBehavior(), RespectDirection | RespectDirectionOverride);
-    auto textWidth = LayoutUnit { fontCascade.width(textRun) };
+    auto textWidth = LayoutUnit { fontCascade->width(textRun) };
 
     auto hasRoomForAltText = [&] {
         // Only draw the alt text if it fits within the content box (content width) and above the error image (content height).
@@ -742,12 +758,12 @@ void RenderImage::paintMissingImageState(PaintInfo& paintInfo, const LayoutPoint
     if (!hasRoomForAltText())
         return;
 
-    context.setFillColor(style.visitedDependentColorApplyingColorFilter());
+    context.setFillColor(style->visitedDependentColorApplyingColorFilter());
     if (isHorizontal) {
         auto altTextLocation = [&]() -> LayoutPoint {
             auto contentHorizontalOffset = LayoutUnit { borderWidths.left() + padding.left() + (paddingWidth / 2) - missingImageBorderWidth };
             auto contentVerticalOffset = LayoutUnit { borderWidths.top() + padding.top() + fontMetrics.ascent() + (paddingHeight / 2) - missingImageBorderWidth };
-            if (!style.writingMode().isInlineLeftToRight())
+            if (!style->writingMode().isInlineLeftToRight())
                 contentHorizontalOffset += contentSize.width() - textWidth;
             return paintOffset + LayoutPoint { contentHorizontalOffset, contentVerticalOffset };
         };
@@ -770,7 +786,7 @@ void RenderImage::paintMissingImageState(PaintInfo& paintInfo, const LayoutPoint
 
         auto rotationRect = LayoutRect { visualLeft, adjustedPaintOffset.y(), textWidth, contentLogicalHeight };
         context.concatCTM(Paint::rotation(rotationRect, RotationDirection::Clockwise));
-        auto textOrigin = LayoutPoint { visualLeft, adjustedPaintOffset.y() + fontCascade.metricsOfPrimaryFont().ascent() };
+        auto textOrigin = LayoutPoint { visualLeft, adjustedPaintOffset.y() + fontCascade->metricsOfPrimaryFont().ascent() };
         context.drawBidiText(fontCascade, textRun, roundPointToDevicePixels(textOrigin, document().deviceScaleFactor()));
         context.concatCTM(Paint::rotation(rotationRect, RotationDirection::Counterclockwise));
     }
@@ -782,8 +798,8 @@ void RenderImage::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOf
 
     GraphicsContext& context = paintInfo.context();
     if (context.invalidatingImagesWithAsyncDecodes()) {
-        if (cachedImage() && cachedImage()->isClientWaitingForAsyncDecoding(cachedImageClient()))
-            protect(cachedImage())->removeAllClientsWaitingForAsyncDecoding();
+        if (RefPtr styleImage = imageResource().styleImage(); styleImage && styleImage->isClientWaitingForAsyncDecoding(protect(styleImageClient())))
+            styleImage->removeAllClientsWaitingForAsyncDecoding();
         return;
     }
 
@@ -822,10 +838,12 @@ void RenderImage::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOf
 
     contentBoxRect.moveBy(paintOffset);
 
-    auto replacedContentRect = this->replacedContentRect();
-    replacedContentRect.moveBy(paintOffset);
+    auto naturalDimensions = zoomedNaturalDimensions();
+    auto replacedContentRect = this->replacedContentRect(naturalDimensions);
+    auto concreteObjectSize = concreteObjectSizeForPainting(replacedContentRect);
+    auto paintRect = replacedContentPaintRect(replacedContentRect, naturalDimensions);
 
-    auto paintRect = replacedContentPaintRect();
+    replacedContentRect.moveBy(paintOffset);
     paintRect.moveBy(paintOffset);
 
     float snappingScaleFactor = document().pixelSnappingScaleFactor();
@@ -834,7 +852,7 @@ void RenderImage::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOf
     if (clip)
         context.clip(snapRectToDevicePixels(contentBoxRect, snappingScaleFactor));
 
-    ImageDrawResult result = paintIntoRect(paintInfo, snapRectToDevicePixels(paintRect, snappingScaleFactor));
+    ImageDrawResult result = paintIntoRect(paintInfo, snapRectToDevicePixels(paintRect, snappingScaleFactor), concreteObjectSize);
 
     if (showBorderForIncompleteImage && (result != ImageDrawResult::DidDraw || (cachedImage() && cachedImage()->isLoading())))
         paintIncompleteImageOutline(paintInfo, paintOffset, missingImageBorderWidth);
@@ -858,27 +876,19 @@ void RenderImage::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOf
     }
 }
 
-void RenderImage::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-{
-    RenderReplaced::paint(paintInfo, paintOffset);
-
-    if (paintInfo.phase == PaintPhase::Outline)
-        paintAreaElementFocusRing(paintInfo, paintOffset);
-}
-
 void RenderImage::paintAreaElementFocusRing(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
 {
-    if (document().printing() || !frame().selection().isFocusedAndActive())
-        return;
-    
-    if (paintInfo.context().paintingDisabled() && !paintInfo.context().performingPaintInvalidation())
-        return;
-
     RefPtr areaElement = dynamicDowncast<HTMLAreaElement>(document().focusedElement());
     if (!areaElement || areaElement->imageElement() != element())
         return;
 
-    auto* areaElementStyle = areaElement->computedStyle();
+    if (document().printing() || !frame().selection().isFocusedAndActive())
+        return;
+
+    if (paintInfo.context().paintingDisabled() && !paintInfo.context().performingPaintInvalidation())
+        return;
+
+    CheckedPtr areaElementStyle = areaElement->computedStyle();
     if (!areaElementStyle)
         return;
 
@@ -945,14 +955,17 @@ RefPtr<NativeImage> RenderImage::createNativeImageAsPainted(float deviceScaleFac
 
 ImageDrawResult RenderImage::paintIntoRect(PaintInfo& paintInfo, const FloatRect& rect)
 {
+    return paintIntoRect(paintInfo, rect, concreteObjectSizeForPainting());
+}
+
+ImageDrawResult RenderImage::paintIntoRect(PaintInfo& paintInfo, const FloatRect& rect, const ConcreteObjectSize& concreteObjectSize)
+{
     if (isShowingMissingOrImageError() || rect.width() <= 0 || rect.height() <= 0)
         return ImageDrawResult::DidNothing;
 
     RefPtr styleImage = imageResource().styleImage();
     if (!styleImage || !styleImage->canDrawAtSize(*this, rect.size()))
         return ImageDrawResult::DidNothing;
-
-    auto concreteObjectSize = concreteObjectSizeForPainting();
 
 #if ENABLE(AX_CUSTOM_COLOR_MODE)
     auto invertContent = [&] {
@@ -995,7 +1008,7 @@ ImageDrawResult RenderImage::paintIntoRect(PaintInfo& paintInfo, const FloatRect
         drawResult = styleImage->draw(paintInfo.context(), *this, descriptor, rect, FloatRect { { }, concreteObjectSize.size() });
 
     if (drawResult == ImageDrawResult::DidRequestDecoding)
-        protect(imageResource().cachedImage())->addClientWaitingForAsyncDecoding(protect(cachedImageClient()));
+        protect(imageResource().styleImage())->addClientWaitingForAsyncDecoding(protect(styleImageClient()));
 
 #if USE(SYSTEM_PREVIEW)
     RefPtr imageElement = dynamicDowncast<HTMLImageElement>(element());

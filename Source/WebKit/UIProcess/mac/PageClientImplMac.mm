@@ -172,8 +172,8 @@ NSWindow *PageClientImpl::activeWindow() const
     if (CheckedPtr impl = m_impl.get()) {
         if (RetainPtr thumbnailView = impl->thumbnailView())
             return [thumbnailView window];
-        if (impl->targetWindowForMovePreparation())
-            return impl->targetWindowForMovePreparation();
+        if (RetainPtr window = impl->targetWindowForMovePreparation())
+            return window.autorelease();
     }
     return [m_view.get() window];
 }
@@ -1253,7 +1253,7 @@ bool PageClientImpl::appUsesCustomAccentColor()
         if ([accentColorName length])
             usesCustomAppAccentColor = !![NSColor colorNamed:accentColorName.get() bundle:bundleForAccentColor.get()];
 
-        if (!usesCustomAppAccentColor && [(accentColorName = info.get()[@"NSAppAccentColorName"]) length])
+        if (!usesCustomAppAccentColor && [(accentColorName = dynamic_objc_cast<NSString>(info.get()[@"NSAppAccentColorName"])) length])
             usesCustomAppAccentColor = !![NSColor colorNamed:accentColorName.get() bundle:bundleForAccentColor.get()];
         return usesCustomAppAccentColor;
     }();

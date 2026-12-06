@@ -34,8 +34,7 @@
 #include <wtf/text/StringBuilder.h>
 #include <wtf/unicode/CharacterNames.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 NODELETE static InlineRect mapLineRectLogicalToVisual(const InlineRect& lineLogicalRect, const LayoutSize formattingRootBorderBoxSize, WritingMode writingMode)
 {
@@ -163,7 +162,7 @@ InlineDisplay::Line InlineDisplayLineBuilder::build(const LineLayoutResult& line
     auto hasContentfulContent = [&] {
         if (lineLayoutResult.hasContentfulInFlowContent())
             return true;
-        return lineLayoutResult.isFirstLast.isFirstFormattedLine == IsFirstFormattedLine::Yes && !formattingContext().layoutState().excludedMarkerLayoutBounds().isEmpty();
+        return lineLayoutResult.isFirstLast.isFirstFormattedLine == IsFirstFormattedLine::Yes && !formattingContext().layoutState().outsideMarkerLayoutBounds().isEmpty();
     };
     auto hasInflowContent = [&] {
         if (hasContentfulContent())
@@ -715,5 +714,3 @@ bool InlineDisplayLineBuilder::hasTrailingLineWithBlockContent(const InlineDispl
 }
 
 }
-}
-

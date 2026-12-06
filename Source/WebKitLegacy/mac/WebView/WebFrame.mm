@@ -325,8 +325,8 @@ WebView *getWebView(WebFrame *webFrame)
     if (RefPtr parentLocalFrame = ownerElement.document().frame())
         effectiveSandboxFlags.add(parentLocalFrame->effectiveSandboxFlags());
     auto effectiveReferrerPolicy = ownerElement.referrerPolicy();
-    if (RefPtr localTopDocument = page.localTopDocument(); effectiveReferrerPolicy == WebCore::ReferrerPolicy::EmptyString && localTopDocument)
-        effectiveReferrerPolicy = localTopDocument->referrerPolicy();
+    if (RefPtr localTopDocument = page.localTopDocument())
+        effectiveReferrerPolicy = WebCore::resolveEmptyReferrerPolicy(effectiveReferrerPolicy, localTopDocument->referrerPolicy());
 
     auto coreFrame = WebCore::LocalFrame::createSubframe(page, [frame] (auto&, auto& frameLoader) {
         return makeUniqueRefWithoutRefCountedCheck<WebFrameLoaderClient>(frameLoader, frame.get());
@@ -915,7 +915,7 @@ static RetainPtr<NSURL> createUniqueWebDataURL();
     NSEnumerator *nodeEnum = [nodes objectEnumerator];
     Vector<RefPtr<WebCore::Node>> nodesVector;
     RetainPtr<DOMNode> node;
-    while ((node = [nodeEnum nextObject]))
+    while ((node = checked_objc_cast<DOMNode>([nodeEnum nextObject])))
         nodesVector.append(core(node));
 
     auto fragment = document->createDocumentFragment();
@@ -2212,7 +2212,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     if (rootAccessibilityObject && rootAccessibilityObject->isAttachment() && rootAccessibilityObject->firstChild())
         return rootAccessibilityObject->firstChild()->wrapper();
     
-    return rootObject->wrapper();
+    return protect(rootObject->wrapper()).autorelease();
 }
 
 - (void)_clearOpener

@@ -59,6 +59,7 @@ class DrawEllipse;
 class DrawFilteredImageBuffer;
 class DrawFocusRingPath;
 class DrawFocusRingRects;
+class DrawFreeformGradient;
 class DrawGlyphs;
 class DrawDisplayList;
 class DrawPlaceholder;
@@ -67,6 +68,7 @@ class DrawLine;
 class DrawLinesForText;
 class DrawMeshGradient;
 class DrawNativeImage;
+class DrawPDFPage;
 class DrawPath;
 class DrawPatternNativeImage;
 class DrawPatternImageBuffer;
@@ -128,6 +130,7 @@ using Item = Variant
     , DrawFilteredImageBuffer
     , DrawFocusRingPath
     , DrawFocusRingRects
+    , DrawFreeformGradient
     , DrawGlyphs
     , DrawDisplayList
     , DrawPlaceholder
@@ -136,6 +139,7 @@ using Item = Variant
     , DrawLinesForText
     , DrawMeshGradient
     , DrawNativeImage
+    , DrawPDFPage
     , DrawPath
     , DrawPatternNativeImage
     , DrawPatternImageBuffer

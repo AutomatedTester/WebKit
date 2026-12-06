@@ -303,7 +303,7 @@ Device::LibraryCompilation Device::asynchronousIfPossible()
 void Device::compileLibrary(const LibraryCompileRequest& request, LibraryCompilation libraryCompilation, CompletionHandler<void(id<MTLLibrary>, NSError *)>&& callback)
 {
     if (libraryCompilation == LibraryCompilation::Asynchronous) {
-        if (RefPtr protectedInstance = instance()) {
+        if (RefPtr protectedInstance = weakInstance()) {
             compileLibraryAsync(m_device, *protectedInstance, request, WTF::move(callback));
             return;
         }
@@ -322,7 +322,7 @@ void Device::createComputePipelineState(MTLComputePipelineDescriptor *descriptor
     };
 
     if (libraryCompilation == LibraryCompilation::Asynchronous) {
-        if (RefPtr protectedInstance = instance()) {
+        if (RefPtr protectedInstance = weakInstance()) {
             createComputePipelineStateAsync(m_device, *protectedInstance, descriptor, [reportError, callback = WTF::move(callback)](id<MTLComputePipelineState> computePipelineState, NSError *error) mutable {
                 reportError(error);
                 callback(computePipelineState);
@@ -454,7 +454,7 @@ static String psoPreamble()
 static void printPsoOnProgramExit(int sig)
 {
     if (psoReproStringBuilder().length())
-        /* NOLINT */ SAFE_WTFLOGALWAYS("// ------------------------------------------------------------------------\n// Dumping Metal repro case:\n// ------------------------------------------------------------------------\n%s\n// ------------------------------------------------------------------------\n// End of repro case\n// ------------------------------------------------------------------------", psoReproStringBuilder().toString().utf8());
+        /* NOLINT */ SAFE_WTFLOGALWAYS("// ------------------------------------------------------------------------\n// Dumping Metal repro case:\n// ------------------------------------------------------------------------\n%s\n// ------------------------------------------------------------------------\n// End of repro case\n// ------------------------------------------------------------------------", makeUTF8CString(psoReproStringBuilder().toString()));
 
     if (existingSigabortHandlers()[sig])
         existingSigabortHandlers()[sig](sig);

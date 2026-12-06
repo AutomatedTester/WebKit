@@ -403,7 +403,6 @@ void RenderDeprecatedFlexibleBox::layoutBlock(RelayoutChildren relayoutChildren,
             layoutOutOfFlowBoxes(RelayoutChildren::Yes);
         else
             layoutOutOfFlowBoxes(relayoutChildren);
-        updateOutOfFlowDescendantTransformsAfterLayout();
         addOverflowFromOutOfFlowBoxes();
     }
 
@@ -446,7 +445,6 @@ static void issueFullRepaintOnFirstLayout(RenderBox& flexItem, bool everHadLayou
         return;
 
     flexItem.repaint();
-    flexItem.repaintOverhangingFloats(true);
 }
 
 static void layoutChildIfNeededApplyingDelta(RenderBox* child, const LayoutSize& layoutDelta)
@@ -777,6 +775,7 @@ void RenderDeprecatedFlexibleBox::layoutSingleClampedFlexItem()
     setBorderBoxHeight(childBoxBottom + paddingBottom() + borderBottom());
     updateLogicalHeight();
 
+    updateInFlowDescendantTransformsAfterLayout();
     computeInFlowOverflow(blockStartRelativeContentBoxRect());
 
     endAndCommitUpdateScrollInfoAfterLayoutTransaction();

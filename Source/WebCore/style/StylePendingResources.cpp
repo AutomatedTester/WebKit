@@ -48,8 +48,7 @@
 #include "StyleImage.h"
 #include "StyleSVGMarkerResource.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // <https://html.spec.whatwg.org/multipage/urls-and-fetching.html#cors-settings-attributes>
 enum class LoadPolicy { CORS, NoCORS, Anonymous };
@@ -170,7 +169,7 @@ void loadPendingResources(const Style::ComputedStyle& style, Document& document,
     for (auto& maskLayer : style.maskLayers().usedValues())
         loadPendingImage(document, maskLayer.image().tryStyleImage().get(), element, LoadPolicy::CORS);
 
-    if (RefPtr shapeValueImage = style.shapeOutside().image())
+    if (RefPtr shapeValueImage = style.shapeOutside().tryStyleImage())
         loadPendingImage(document, shapeValueImage.get(), element, LoadPolicy::Anonymous);
 
     if (document.settings().svgExternalResourcesEnabled()) {
@@ -193,5 +192,4 @@ void loadPendingResources(const Style::ComputedStyle& style, Document& document,
         loadPendingResources(*firstLineStyle, document, element);
 }
 
-}
 }

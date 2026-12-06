@@ -407,13 +407,30 @@ double DateCache::parseDate(JSGlobalObject* globalObject, VM& vm, const String& 
     if (date == m_cachedDateString)
         return m_cachedDateStringValue;
 
+    auto parseDateImpl = [&](std::span<const Latin1Character> dateString) {
+        bool isLocalTime;
+        double value = WTF::parseES5Date(dateString, isLocalTime);
+        if (std::isnan(value))
+            value = WTF::parseDate(dateString, isLocalTime);
+
+        if (isLocalTime && JSDateMathInternal::canNarrowToInt64Milliseconds(value))
+            value -= localTimeOffset(static_cast<int64_t>(value), TimeType::LocalTime).offset;
+
+        m_cachedDateString = date;
+        m_cachedDateStringValue = value;
+        return value;
+    };
+
+    if (date.is8Bit() && date.containsOnlyASCII())
+        return parseDateImpl(date.span8());
+
     // After ICU 72, CLDR generates narrowNoBreakSpace for date time format. Thus, `new Date().toLocaleString('en-US')` starts generating
     // a string including narrowNoBreakSpaces instead of simple spaces. However since code in the wild assumes `new Date(new Date().toLocaleString('en-US'))`
     // works, we need to maintain the ability to parse string including narrowNoBreakSpaces. Rough consensus among implementaters is replacing narrowNoBreakSpaces
     // with simple spaces before parsing.
     String updatedString = makeStringByReplacingAll(date, narrowNoBreakSpace, space);
 
-    auto expectedString = updatedString.tryGetUTF8();
+    auto expectedString = tryMakeUTF8CString(updatedString);
     if (!expectedString) {
         if (expectedString.error() == UTF8ConversionError::OutOfMemory)
             throwOutOfMemoryError(globalObject, scope);
@@ -423,23 +440,8 @@ double DateCache::parseDate(JSGlobalObject* globalObject, VM& vm, const String& 
         return std::numeric_limits<double>::quiet_NaN();
     }
 
-    auto parseDateImpl = [this] (auto dateString) {
-        bool isLocalTime;
-        double value = WTF::parseES5Date(dateString, isLocalTime);
-        if (std::isnan(value))
-            value = WTF::parseDate(dateString, isLocalTime);
-
-        if (isLocalTime && JSDateMathInternal::canNarrowToInt64Milliseconds(value))
-            value -= localTimeOffset(static_cast<int64_t>(value), TimeType::LocalTime).offset;
-
-        return value;
-    };
-
     // FIXME: expectedString is UTF-8 but parseDateImpl requires Latin1. Which is correct?
-    double value = parseDateImpl(byteCast<Latin1Character>(expectedString.value().span()));
-    m_cachedDateString = date;
-    m_cachedDateStringValue = value;
-    return value;
+    return parseDateImpl(byteCast<Latin1Character>(expectedString.value().span()));
 }
 
 // https://tc39.es/ecma402/#sec-defaulttimezone
@@ -452,7 +454,7 @@ String DateCache::timeZoneDisplayName(bool isDST)
 {
     if (m_timeZoneStandardDisplayNameCache.isNull()) {
         auto& timeZoneCache = *this->timeZoneCache();
-        auto language = defaultLanguage().utf8();
+        auto language = makeUTF8CString(defaultLanguage());
         {
             Vector<char16_t, 32> standardDisplayNameBuffer;
             auto status = callBufferProducingFunction(ucal_getTimeZoneDisplayName, timeZoneCache.m_calendar.get(), UCAL_STANDARD, language.legacyCStringPointer(), standardDisplayNameBuffer);

@@ -24,9 +24,14 @@
 #include "config.h"
 #include "FloatingObjects.h"
 
-#include "PODIntervalTree.h"
+#include "FloatingContext.h"
+
+#include "PlacedFloats.h"
 #include "RenderBlockFlowInlines.h"
+#include "RenderBlockInlines.h"
 #include "RenderBox.h"
+#include "RenderBoxInlines.h"
+#include "RenderDescendantIterator.h"
 #include "RenderElementInlines.h"
 #include "RenderView.h"
 #include <wtf/HexNumber.h>
@@ -42,7 +47,6 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(FloatingObjects);
 struct SameSizeAsFloatingObject {
     SingleThreadWeakPtr<RenderBox> renderer;
     LayoutRect rect;
-    int paginationStrut;
     LayoutSize size;
     uint32_t bitfields : 8;
 };
@@ -61,19 +65,15 @@ FloatingObject::FloatingObject(RenderBox& renderer)
         m_type = FloatLeft;
     else if (type == UsedFloat::Right)
         m_type = FloatRight;
-    if (CheckedPtr containingBlock = renderer.containingBlock())
-        m_hasAncestorWithOverflowClip = containingBlock->effectiveOverflowX() == Overflow::Clip || containingBlock->effectiveOverflowY() == Overflow::Clip;
 }
 
-FloatingObject::FloatingObject(RenderBox& renderer, Type type, const LayoutRect& frameRect, const LayoutSize& marginOffset, bool shouldPaint, bool isDescendant, bool overflowClipped)
+FloatingObject::FloatingObject(RenderBox& renderer, Type type, const LayoutRect& frameRect, const LayoutSize& marginOffset, bool isDescendant)
     : m_renderer(renderer)
     , m_frameRect(frameRect)
     , m_marginOffset(marginOffset)
     , m_type(type)
-    , m_paintsFloat(shouldPaint)
     , m_isDescendant(isDescendant)
     , m_isPlaced(true)
-    , m_hasAncestorWithOverflowClip(overflowClipped)
 {
 }
 
@@ -84,33 +84,18 @@ std::unique_ptr<FloatingObject> FloatingObject::create(RenderBox& renderer)
     return object;
 }
 
-std::unique_ptr<FloatingObject> FloatingObject::copyToNewContainer(LayoutSize offset, bool shouldPaint, bool isDescendant, bool overflowClipped) const
+std::unique_ptr<FloatingObject> FloatingObject::copyToNewContainer(LayoutSize offset, bool isDescendant) const
 {
     ASSERT(renderer());
-    return makeUnique<FloatingObject>(*renderer(), type(), LayoutRect(frameRect().location() - offset, frameRect().size()), marginOffset(), shouldPaint, isDescendant, overflowClipped);
+    return makeUnique<FloatingObject>(*renderer(), type(), LayoutRect(frameRect().location() - offset, frameRect().size()), marginOffset(), isDescendant);
 }
 
 std::unique_ptr<FloatingObject> FloatingObject::cloneForNewParent() const
 {
     ASSERT(renderer());
-    auto cloneObject = makeUnique<FloatingObject>(*renderer(), type(), m_frameRect, m_marginOffset, m_paintsFloat, m_isDescendant, m_hasAncestorWithOverflowClip);
-    cloneObject->m_paginationStrut = m_paginationStrut;
+    auto cloneObject = makeUnique<FloatingObject>(*renderer(), type(), m_frameRect, m_marginOffset, m_isDescendant);
     cloneObject->m_isPlaced = m_isPlaced;
     return cloneObject;
-}
-
-bool FloatingObject::shouldPaint() const
-{
-    if (!m_renderer)
-        return false;
-
-    return !m_renderer->hasSelfPaintingLayer() && m_paintsFloat;
-}
-
-LayoutSize FloatingObject::translationOffsetToAncestor() const
-{
-    ASSERT(renderer());
-    return locationOffsetOfBorderBox() - renderer()->locationOffset();
 }
 
 #if ENABLE(TREE_DEBUGGING)
@@ -124,160 +109,45 @@ TextStream& operator<<(TextStream& stream, const FloatingObject& object)
         stream << " " << object.frameRect();
     else
         stream << " (not placed yet)";
-    return stream << " paintsFloat " << object.paintsFloat() << " shouldPaint " << object.shouldPaint();
+    return stream << " isDescendant " << object.isDescendant();
 }
 
 #endif
 
-NODELETE inline static bool rangesIntersect(LayoutUnit floatTop, LayoutUnit floatBottom, LayoutUnit objectTop, LayoutUnit objectBottom)
+static Layout::PlacedFloats::Item placedFloatItem(const RenderBlockFlow& block, const FloatingObject& floatingObject)
 {
-    if (objectTop >= floatBottom || objectBottom < floatTop)
-        return false;
+    CheckedRef floatBox = *floatingObject.renderer();
+    auto isHorizontalWritingMode = block.isHorizontalWritingMode();
+    auto isLeftToRight = block.writingMode().isLogicalLeftInlineStart();
 
-    // The top of the object overlaps the float
-    if (objectTop >= floatTop)
-        return true;
+    auto marginBoxLogicalLeft = block.logicalLeftForFloat(floatingObject);
+    auto marginBoxLogicalWidth = block.logicalWidthForFloat(floatingObject);
+    auto marginBoxLogicalHeight = block.logicalHeightForFloat(floatingObject);
+    auto borderBoxLogicalWidth = block.logicalWidthForChild(floatBox);
+    auto borderBoxLogicalHeight = block.logicalHeightForChild(floatBox);
 
-    // The object encloses the float
-    if (objectTop < floatTop && objectBottom > floatBottom)
-        return true;
+    auto marginOffset = floatingObject.marginOffset();
+    auto marginOnLogicalLeft = isHorizontalWritingMode ? marginOffset.width() : marginOffset.height();
+    auto marginOnLogicalRight = marginBoxLogicalWidth - marginOnLogicalLeft - borderBoxLogicalWidth;
+    auto marginStart = isLeftToRight ? marginOnLogicalLeft : marginOnLogicalRight;
+    auto marginEnd = isLeftToRight ? marginOnLogicalRight : marginOnLogicalLeft;
+    auto marginBefore = isHorizontalWritingMode ? marginOffset.height() : marginOffset.width();
 
-    // The bottom of the object overlaps the float
-    if (objectBottom > objectTop && objectBottom > floatTop && objectBottom <= floatBottom)
-        return true;
+    auto marginBoxInlineStart = isLeftToRight ? marginBoxLogicalLeft : block.logicalWidth() - (marginBoxLogicalLeft + marginBoxLogicalWidth);
+    auto borderBoxTopLeft = LayoutPoint { marginBoxInlineStart + marginStart, block.logicalTopForFloat(floatingObject) + marginBefore };
 
-    return false;
-}
+    auto boxGeometry = Layout::BoxGeometry { };
+    boxGeometry.setTopLeft(borderBoxTopLeft);
+    boxGeometry.setContentBoxWidth(borderBoxLogicalWidth);
+    boxGeometry.setContentBoxHeight(borderBoxLogicalHeight);
+    boxGeometry.setBorder({ });
+    boxGeometry.setPadding({ });
+    boxGeometry.setHorizontalMargin({ marginStart, marginEnd });
+    boxGeometry.setVerticalMargin({ marginBefore, marginBoxLogicalHeight - marginBefore - borderBoxLogicalHeight });
 
-template <FloatingObject::Type FloatTypeValue>
-class ComputeFloatOffsetAdapter {
-public:
-    typedef FloatingObjectInterval IntervalType;
-
-    ComputeFloatOffsetAdapter(const RenderBlockFlow& renderer, LayoutUnit lineTop, LayoutUnit lineBottom, LayoutUnit offset)
-        : m_renderer(renderer)
-        , m_lineTop(lineTop)
-        , m_lineBottom(lineBottom)
-        , m_offset(offset)
-        , m_outermostFloat(0)
-    {
-    }
-
-    virtual ~ComputeFloatOffsetAdapter() = default;
-
-    NODELETE LayoutUnit lowValue() const { return m_lineTop; }
-    NODELETE LayoutUnit highValue() const { return m_lineBottom; }
-    void collectIfNeeded(const IntervalType&);
-
-    NODELETE LayoutUnit offset() const { return m_offset; }
-
-protected:
-    virtual bool updateOffsetIfNeeded(const FloatingObject&) = 0;
-
-    SingleThreadWeakPtr<const RenderBlockFlow> m_renderer;
-    LayoutUnit m_lineTop;
-    LayoutUnit m_lineBottom;
-    LayoutUnit m_offset;
-    const FloatingObject* m_outermostFloat;
-};
-
-template <FloatingObject::Type FloatTypeValue>
-class ComputeFloatOffsetForFloatLayoutAdapter : public ComputeFloatOffsetAdapter<FloatTypeValue> {
-public:
-    ComputeFloatOffsetForFloatLayoutAdapter(const RenderBlockFlow& renderer, LayoutUnit lineTop, LayoutUnit lineBottom, LayoutUnit offset)
-        : ComputeFloatOffsetAdapter<FloatTypeValue>(renderer, lineTop, lineBottom, offset)
-    {
-    }
-
-    virtual ~ComputeFloatOffsetForFloatLayoutAdapter() = default;
-
-    NODELETE LayoutUnit heightRemaining() const;
-
-protected:
-    bool updateOffsetIfNeeded(const FloatingObject&) final;
-};
-
-template <FloatingObject::Type FloatTypeValue>
-class ComputeFloatOffsetForLineLayoutAdapter : public ComputeFloatOffsetAdapter<FloatTypeValue> {
-public:
-    ComputeFloatOffsetForLineLayoutAdapter(const RenderBlockFlow& renderer, LayoutUnit lineTop, LayoutUnit lineBottom, LayoutUnit offset)
-        : ComputeFloatOffsetAdapter<FloatTypeValue>(renderer, lineTop, lineBottom, offset)
-    {
-    }
-
-    virtual ~ComputeFloatOffsetForLineLayoutAdapter() = default;
-
-protected:
-    bool updateOffsetIfNeeded(const FloatingObject&) final;
-};
-
-class FindNextFloatLogicalBottomAdapter {
-public:
-    typedef FloatingObjectInterval IntervalType;
-
-    FindNextFloatLogicalBottomAdapter(const RenderBlockFlow& renderer, LayoutUnit belowLogicalHeight)
-        : m_renderer(renderer)
-        , m_belowLogicalHeight(belowLogicalHeight)
-    {
-    }
-
-    NODELETE LayoutUnit lowValue() const { return m_belowLogicalHeight; }
-    NODELETE LayoutUnit highValue() const { return LayoutUnit::max(); }
-    void collectIfNeeded(const IntervalType&);
-
-    NODELETE LayoutUnit nextLogicalBottom() const { return m_nextLogicalBottom.value_or(0); }
-    NODELETE LayoutUnit nextShapeLogicalBottom() const { return m_nextShapeLogicalBottom.value_or(nextLogicalBottom()); }
-
-private:
-    SingleThreadWeakPtr<const RenderBlockFlow> m_renderer;
-    LayoutUnit m_belowLogicalHeight;
-    std::optional<LayoutUnit> m_nextLogicalBottom;
-    std::optional<LayoutUnit> m_nextShapeLogicalBottom;
-};
-
-inline void FindNextFloatLogicalBottomAdapter::collectIfNeeded(const IntervalType& interval)
-{
-    const auto& floatingObject = *interval.data();
-    if (!floatingObject.height() || !rangesIntersect(interval.low(), interval.high(), m_belowLogicalHeight, LayoutUnit::max()))
-        return;
-
-    // All the objects returned from the tree should be already placed.
-    ASSERT(floatingObject.isPlaced());
-    // FIXME: Remove floor(). See <https://webkit.org/b/125831>.
-    ASSERT(rangesIntersect(m_renderer->logicalTopForFloat(floatingObject).floor(), m_renderer->logicalBottomForFloat(floatingObject).floor(), m_belowLogicalHeight, LayoutUnit::max()));
-
-    LayoutUnit floatBottom = m_renderer->logicalBottomForFloat(floatingObject);
-    if (m_nextLogicalBottom && m_nextLogicalBottom.value() < floatBottom)
-        return;
-
-    if (!floatingObject.renderer())
-        return;
-
-    if (ShapeOutsideInfo* shapeOutside = floatingObject.renderer()->shapeOutsideInfo()) {
-        LayoutUnit shapeBottom = m_renderer->logicalTopForFloat(floatingObject) + m_renderer->marginBeforeForChild(*floatingObject.renderer()) + shapeOutside->shapeLogicalBottom();
-        // Use the shapeBottom unless it extends outside of the margin box, in which case it is clipped.
-        m_nextShapeLogicalBottom = std::min(shapeBottom, floatBottom);
-    } else
-        m_nextShapeLogicalBottom = floatBottom;
-    m_nextLogicalBottom = floatBottom;
-}
-
-LayoutUnit FloatingObjects::findNextFloatLogicalBottomBelow(LayoutUnit logicalHeight)
-{
-    FindNextFloatLogicalBottomAdapter adapter(renderer(), logicalHeight);
-    if (const FloatingObjectTree* placedFloatsTree = this->placedFloatsTree())
-        placedFloatsTree->allOverlapsWithAdapter(adapter);
-
-    return adapter.nextShapeLogicalBottom();
-}
-
-LayoutUnit FloatingObjects::findNextFloatLogicalBottomBelowForBlock(LayoutUnit logicalHeight)
-{
-    FindNextFloatLogicalBottomAdapter adapter(renderer(), logicalHeight);
-    if (const FloatingObjectTree* placedFloatsTree = this->placedFloatsTree())
-        placedFloatsTree->allOverlapsWithAdapter(adapter);
-
-    return adapter.nextLogicalBottom();
+    auto position = (floatBox->usedStyle().floating() == UsedFloat::Left) == isLeftToRight ? Layout::PlacedFloats::Item::Position::Start : Layout::PlacedFloats::Item::Position::End;
+    auto marginBoxRect = Layout::Rect { block.logicalTopForFloat(floatingObject), marginBoxInlineStart, marginBoxLogicalWidth, marginBoxLogicalHeight };
+    return { floatBox->layoutBox(), position, marginBoxRect, boxGeometry, borderBoxTopLeft };
 }
 
 FloatingObjects::FloatingObjects(const RenderBlockFlow& renderer)
@@ -291,9 +161,22 @@ FloatingObjects::~FloatingObjects() = default;
 void FloatingObjects::clear()
 {
     m_set.clear();
-    m_placedFloatsTree = nullptr;
+    m_floatingContext = nullptr;
+    m_placedFloats = nullptr;
     m_leftObjectsCount = 0;
     m_rightObjectsCount = 0;
+}
+
+void FloatingObjects::clearInSkippedContent(RenderBlockFlow& skippedContentRoot)
+{
+    auto* floatingObjects = skippedContentRoot.floatingObjects();
+    if (!floatingObjects || floatingObjects->set().isEmpty())
+        return;
+    floatingObjects->clear();
+    for (CheckedRef descendant : descendantsOfType<RenderBlockFlow>(skippedContentRoot)) {
+        if (auto* descendantFloatingObjects = descendant->floatingObjects())
+            descendantFloatingObjects->clear();
+    }
 }
 
 void FloatingObjects::increaseObjectsCount(FloatingObject::Type type)
@@ -312,25 +195,14 @@ void FloatingObjects::decreaseObjectsCount(FloatingObject::Type type)
         m_rightObjectsCount--;
 }
 
-FloatingObjectInterval FloatingObjects::intervalForFloatingObject(FloatingObject* floatingObject)
-{
-    // FIXME: The endpoints of the floating object interval shouldn't need to be
-    // floored. See <https://webkit.org/b/125831> for more details.
-    if (m_horizontalWritingMode)
-        return FloatingObjectInterval(floatingObject->frameRect().y().floor(), floatingObject->frameRect().maxY().floor(), floatingObject);
-    return FloatingObjectInterval(floatingObject->frameRect().x().floor(), floatingObject->frameRect().maxX().floor(), floatingObject);
-}
-
 void FloatingObjects::addPlacedObject(FloatingObject* floatingObject)
 {
-    ASSERT(!floatingObject->isInPlacedTree());
-
     floatingObject->setIsPlaced(true);
-    if (m_placedFloatsTree) {
-        m_placedFloatsTree->add(intervalForFloatingObject(floatingObject));
-#if ASSERT_ENABLED
-        floatingObject->setIsInPlacedTree(true);
-#endif
+    if (m_placedFloats && floatingObject->renderer()) {
+        m_placedFloats->add(placedFloatItem(renderer(), *floatingObject));
+        // FloatingContext::constraints() skips the floats it found ending above its last position, and a float inserted among them would be skipped too.
+        if (m_floatingContext && &m_placedFloats->list().last().layoutBox() != &floatingObject->renderer()->layoutBox())
+            m_floatingContext = nullptr;
     }
 }
 
@@ -338,26 +210,20 @@ void FloatingObjects::removePlacedObject(FloatingObject* floatingObject)
 {
     ASSERT(floatingObject->isPlaced());
 
-    if (m_placedFloatsTree) {
-        auto removed = m_placedFloatsTree->remove(intervalForFloatingObject(floatingObject));
-        ASSERT_UNUSED(removed, removed);
-#if ASSERT_ENABLED
-        floatingObject->setIsInPlacedTree(false);
-#endif
+    if (m_placedFloats && floatingObject->renderer()) {
+        m_placedFloats->remove(floatingObject->renderer()->layoutBox());
+        m_floatingContext = nullptr;
     }
     floatingObject->setIsPlaced(false);
 }
 
 void FloatingObjects::place(FloatingObject& floatingObject, const LayoutRect& frameRect, LayoutSize marginOffset)
 {
-    // The float may already be in m_placedFloatsTree, indexed on the rect it had then. Take it out before
-    // changing the rect, so the entry is keyed on the rect the float actually has.
-    if (floatingObject.isPlaced())
-        removePlacedObject(&floatingObject);
-
     floatingObject.setFrameRect(frameRect);
     floatingObject.setMarginOffset(marginOffset);
-    addPlacedObject(&floatingObject);
+    floatingObject.setIsPlaced(true);
+    // Inline layout may have put the float anywhere in the list (see PlacedFloats::add()), where FloatingContext::constraints() may skip it.
+    m_floatingContext = nullptr;
 }
 
 FloatingObject* FloatingObjects::add(std::unique_ptr<FloatingObject> floatingObject)
@@ -372,73 +238,75 @@ void FloatingObjects::remove(FloatingObject* floatingObject)
 {
     ASSERT((m_set.contains(floatingObject)));
     decreaseObjectsCount(floatingObject->type());
-    ASSERT(floatingObject->isPlaced() || !floatingObject->isInPlacedTree());
     if (floatingObject->isPlaced())
         removePlacedObject(floatingObject);
     m_set.remove(floatingObject);
 }
 
-void FloatingObjects::computePlacedFloatsTree()
+std::unique_ptr<Layout::PlacedFloats> FloatingObjects::makePlacedFloats() const
 {
-    ASSERT(!m_placedFloatsTree);
-    if (m_set.isEmpty())
-        return;
-
-    m_placedFloatsTree = makeUnique<FloatingObjectTree>();
-    for (auto it = m_set.begin(), end = m_set.end(); it != end; ++it) {
-        FloatingObject* floatingObject = it->get();
-        if (floatingObject->isPlaced())
-            m_placedFloatsTree->add(intervalForFloatingObject(floatingObject));
+    auto placedFloats = makeUnique<Layout::PlacedFloats>(renderer().layoutBox());
+    for (auto& floatingObject : m_set) {
+        if (floatingObject->isPlaced() && floatingObject->renderer())
+            placedFloats->add(placedFloatItem(renderer(), *floatingObject));
     }
+    return placedFloats;
 }
 
-inline const FloatingObjectTree* FloatingObjects::placedFloatsTree()
+Layout::PlacedFloats& FloatingObjects::placedFloats()
 {
-    if (!m_placedFloatsTree)
-        computePlacedFloatsTree();
-    return m_placedFloatsTree.get();
+    if (!m_placedFloats)
+        m_placedFloats = makePlacedFloats();
+    return *m_placedFloats;
 }
 
-LayoutUnit FloatingObjects::logicalLeftOffsetForPositioningFloat(LayoutUnit fixedOffset, LayoutUnit logicalTop, LayoutUnit *heightRemaining)
+const Layout::FloatingContext& FloatingObjects::floatingContext()
 {
-    ComputeFloatOffsetForFloatLayoutAdapter<FloatingObject::FloatLeft> adapter(renderer(), logicalTop, logicalTop, fixedOffset);
-    if (const FloatingObjectTree* placedFloatsTree = this->placedFloatsTree())
-        placedFloatsTree->allOverlapsWithAdapter(adapter);
-
-    if (heightRemaining)
-        *heightRemaining = adapter.heightRemaining();
-
-    return adapter.offset();
+    if (!m_floatingContext)
+        m_floatingContext = makeUnique<Layout::FloatingContext>(renderer().layoutBox(), placedFloats(), Layout::Point<Layout::ParentFormattingContextRoot> { }, renderer().logicalWidth());
+    return *m_floatingContext;
 }
 
-LayoutUnit FloatingObjects::logicalRightOffsetForPositioningFloat(LayoutUnit fixedOffset, LayoutUnit logicalTop, LayoutUnit *heightRemaining)
+void FloatingObjects::clearFloatingContext()
 {
-    ComputeFloatOffsetForFloatLayoutAdapter<FloatingObject::FloatRight> adapter(renderer(), logicalTop, logicalTop, fixedOffset);
-    if (const FloatingObjectTree* placedFloatsTree = this->placedFloatsTree())
-        placedFloatsTree->allOverlapsWithAdapter(adapter);
-
-    if (heightRemaining)
-        *heightRemaining = adapter.heightRemaining();
-
-    return std::min(fixedOffset, adapter.offset());
+    m_floatingContext = nullptr;
 }
 
-LayoutUnit FloatingObjects::logicalLeftOffset(LayoutUnit fixedOffset, LayoutUnit logicalTop, LayoutUnit logicalHeight)
+void FloatingObjects::clearPlacedFloats()
 {
-    ComputeFloatOffsetForLineLayoutAdapter<FloatingObject::FloatLeft> adapter(renderer(), logicalTop, logicalTop + logicalHeight, fixedOffset);
-    if (const FloatingObjectTree* placedFloatsTree = this->placedFloatsTree())
-        placedFloatsTree->allOverlapsWithAdapter(adapter);
-
-    return adapter.offset();
+    m_floatingContext = nullptr;
+    m_placedFloats = nullptr;
 }
 
-LayoutUnit FloatingObjects::logicalRightOffset(LayoutUnit fixedOffset, LayoutUnit logicalTop, LayoutUnit logicalHeight)
+OffsetForPositioningFloat FloatingObjects::offsetForPositioningFloat(FloatingObject::Type type, LayoutUnit fixedOffset, LayoutUnit logicalTop)
 {
-    ComputeFloatOffsetForLineLayoutAdapter<FloatingObject::FloatRight> adapter(renderer(), logicalTop, logicalTop + logicalHeight, fixedOffset);
-    if (const FloatingObjectTree* placedFloatsTree = this->placedFloatsTree())
-        placedFloatsTree->allOverlapsWithAdapter(adapter);
-
-    return std::min(fixedOffset, adapter.offset());
+    CheckedRef block = renderer();
+    // The list is in the block's inline direction (see placedFloatItem()).
+    auto isLeftToRight = block->writingMode().isLogicalLeftInlineStart();
+    auto blockLogicalWidth = block->logicalWidth();
+    auto isHorizontalWritingMode = block->isHorizontalWritingMode();
+    auto isLeftFloat = type == FloatingObject::FloatLeft;
+    auto result = OffsetForPositioningFloat { fixedOffset, { } };
+    for (auto& floatItem : placedFloats().list()) {
+        if ((floatItem.isStartPositioned() == isLeftToRight) != isLeftFloat)
+            continue;
+        // As with FloatingObject::height(), which is physical, a float that takes no room vertically doesn't count.
+        auto marginBoxSize = floatItem.marginBoxSize();
+        if (!(isHorizontalWritingMode ? marginBoxSize.height() : marginBoxSize.width()))
+            continue;
+        // FIXME: The float's block axis edges shouldn't need to be floored. See <https://webkit.org/b/125831> for more details.
+        if (logicalTop < floatItem.marginBoxTop().value().floor() || logicalTop >= floatItem.marginBoxBottom().value().floor())
+            continue;
+        auto edge = [&] {
+            if (isLeftFloat)
+                return isLeftToRight ? floatItem.marginBoxRight().value() : blockLogicalWidth - floatItem.marginBoxLeft().value();
+            return isLeftToRight ? floatItem.marginBoxLeft().value() : blockLogicalWidth - floatItem.marginBoxRight().value();
+        }();
+        if (isLeftFloat ? edge <= result.offset : edge >= result.offset)
+            continue;
+        result = { edge, floatItem.marginBoxBottom().value() - logicalTop };
+    }
+    return result;
 }
 
 void FloatingObjects::shiftFloatsBy(LayoutUnit blockShift)
@@ -462,95 +330,6 @@ void FloatingObjects::shiftFloatsBy(LayoutUnit blockShift)
         if (isPlaced)
             addPlacedObject(floatBox.get());
     }
-}
-
-template<>
-inline bool ComputeFloatOffsetForFloatLayoutAdapter<FloatingObject::FloatLeft>::updateOffsetIfNeeded(const FloatingObject& floatingObject)
-{
-    LayoutUnit logicalRight = m_renderer->logicalRightForFloat(floatingObject);
-    if (logicalRight > m_offset) {
-        m_offset = logicalRight;
-        return true;
-    }
-    return false;
-}
-
-template<>
-inline bool ComputeFloatOffsetForFloatLayoutAdapter<FloatingObject::FloatRight>::updateOffsetIfNeeded(const FloatingObject& floatingObject)
-{
-    LayoutUnit logicalLeft = m_renderer->logicalLeftForFloat(floatingObject);
-    if (logicalLeft < m_offset) {
-        m_offset = logicalLeft;
-        return true;
-    }
-    return false;
-}
-
-template <FloatingObject::Type FloatTypeValue>
-LayoutUnit ComputeFloatOffsetForFloatLayoutAdapter<FloatTypeValue>::heightRemaining() const
-{
-    return this->m_outermostFloat ? this->m_renderer->logicalBottomForFloat(*this->m_outermostFloat) - this->m_lineTop : 1_lu;
-}
-
-template <FloatingObject::Type FloatTypeValue>
-inline void ComputeFloatOffsetAdapter<FloatTypeValue>::collectIfNeeded(const IntervalType& interval)
-{
-    const auto& floatingObject = *interval.data();
-    if (floatingObject.type() != FloatTypeValue || !floatingObject.height() || !rangesIntersect(interval.low(), interval.high(), m_lineTop, m_lineBottom))
-        return;
-
-    // All the objects returned from the tree should be already placed.
-    ASSERT(floatingObject.isPlaced());
-    // FIXME: Remove floor(). See <https://webkit.org/b/125831>.
-    ASSERT(rangesIntersect(m_renderer->logicalTopForFloat(floatingObject).floor(), m_renderer->logicalBottomForFloat(floatingObject).floor(), m_lineTop, m_lineBottom));
-
-    bool floatIsNewExtreme = updateOffsetIfNeeded(floatingObject);
-    if (floatIsNewExtreme)
-        m_outermostFloat = &floatingObject;
-}
-
-template<>
-inline bool ComputeFloatOffsetForLineLayoutAdapter<FloatingObject::FloatLeft>::updateOffsetIfNeeded(const FloatingObject& floatingObject)
-{
-    if (!floatingObject.renderer())
-        return false;
-
-    LayoutUnit logicalRight = m_renderer->logicalRightForFloat(floatingObject);
-    if (ShapeOutsideInfo* shapeOutside = floatingObject.renderer()->shapeOutsideInfo()) {
-        ShapeOutsideDeltas shapeDeltas = shapeOutside->computeDeltasForContainingBlockLine(*m_renderer, floatingObject, m_lineTop, m_lineBottom - m_lineTop);
-        if (!shapeDeltas.isValid() || !shapeDeltas.lineOverlapsShape())
-            return false;
-
-        logicalRight += shapeDeltas.rightMarginBoxDelta();
-    }
-    if (logicalRight > m_offset) {
-        m_offset = logicalRight;
-        return true;
-    }
-
-    return false;
-}
-
-template<>
-inline bool ComputeFloatOffsetForLineLayoutAdapter<FloatingObject::FloatRight>::updateOffsetIfNeeded(const FloatingObject& floatingObject)
-{
-    if (!floatingObject.renderer())
-        return false;
-
-    LayoutUnit logicalLeft = m_renderer->logicalLeftForFloat(floatingObject);
-    if (ShapeOutsideInfo* shapeOutside = floatingObject.renderer()->shapeOutsideInfo()) {
-        ShapeOutsideDeltas shapeDeltas = shapeOutside->computeDeltasForContainingBlockLine(*m_renderer, floatingObject, m_lineTop, m_lineBottom - m_lineTop);
-        if (!shapeDeltas.isValid() || !shapeDeltas.lineOverlapsShape())
-            return false;
-
-        logicalLeft += shapeDeltas.leftMarginBoxDelta();
-    }
-    if (logicalLeft < m_offset) {
-        m_offset = logicalLeft;
-        return true;
-    }
-
-    return false;
 }
 
 } // namespace WebCore

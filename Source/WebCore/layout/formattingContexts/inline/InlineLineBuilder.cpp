@@ -43,8 +43,7 @@
 #include <ranges>
 #include <wtf/unicode/CharacterNames.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 struct LineContent {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(LineContent);
@@ -698,7 +697,20 @@ UniqueRef<LineContent> LineBuilder::placeInlineAndFloatContent(const InlineItemR
                         ASSERT_NOT_REACHED();
                         return lineContent->range.end.index;
                     };
-                    lineContent->range.end.index = lineEndIndex();
+                    auto dropFloatsFromWrappedContent = [&](auto newLineEndIndex) {
+                        // These floats go to the next line with the rest of the content, and that line places them again.
+                        for (auto index = newLineEndIndex; index < lineContent->range.end.index; ++index) {
+                            auto& inlineItem = m_inlineItemList[index];
+                            if (!inlineItem.isFloat())
+                                continue;
+                            CheckedRef floatBox = inlineItem.layoutBox();
+                            if (!m_suspendedFloats.removeFirst(floatBox.ptr()))
+                                unplaceFloatBox(floatBox);
+                        }
+                    };
+                    auto newLineEndIndex = lineEndIndex();
+                    dropFloatsFromWrappedContent(newLineEndIndex);
+                    lineContent->range.end.index = newLineEndIndex;
                 }
             }
         };
@@ -1241,12 +1253,12 @@ LineBuilder::RectAndFloatConstraints LineBuilder::floatAvoidingRect(const Inline
         // text-indent acts as (start)margin on the line. When looking for intrusive floats we need to check against the line's _margin_ box.
         auto marginBoxRect = InlineRect { logicalRect.top(), logicalRect.left() - lineMarginStart, logicalRect.width() + lineMarginStart, logicalRect.height() };
 
-        if (constraints.start && constraints.start->x > marginBoxRect.left()) {
-            marginBoxRect.shiftLeftTo(constraints.start->x);
+        if (constraints.start && constraints.start->x().value() > marginBoxRect.left()) {
+            marginBoxRect.shiftLeftTo(constraints.start->x().value());
             constrainedSideSet.add(UsedFloat::Left);
         }
-        if (constraints.end && constraints.end->x < marginBoxRect.right()) {
-            marginBoxRect.setRight(std::max<InlineLayoutUnit>(marginBoxRect.left(), constraints.end->x));
+        if (constraints.end && constraints.end->x().value() < marginBoxRect.right()) {
+            marginBoxRect.setRight(std::max<InlineLayoutUnit>(marginBoxRect.left(), constraints.end->x().value()));
             constrainedSideSet.add(UsedFloat::Right);
         }
 
@@ -1377,12 +1389,12 @@ bool LineBuilder::tryPlacingFloatBox(const Box& floatBox, MayOverConstrainLine m
         return false;
 
     auto& floatingContext = this->floatingContext();
-    auto& boxGeometry = formattingContext().geometryForBox(floatBox);
     if (isInIntrinsicWidthMode()) {
         // The float is not given a position here, only listed with the line it is on, so that IntrinsicWidthHandler adds its width to that line.
-        m_placedFloats.append(PlacedFloats::Item { floatBox, floatingContext.isStartPositioned(floatBox) ? PlacedFloats::Item::Position::Start : PlacedFloats::Item::Position::End, boxGeometry, { }, { } });
+        m_placedFloats.append(PlacedFloats::Item { floatBox, floatingContext.isStartPositioned(floatBox) ? PlacedFloats::Item::Position::Start : PlacedFloats::Item::Position::End });
         return true;
     }
+    auto& boxGeometry = formattingContext().geometryForBox(floatBox);
 
     if (!shouldTryToPlaceFloatBox(floatBox, boxGeometry.marginBoxWidth(), mayOverConstrainLine))
         return false;
@@ -1398,7 +1410,7 @@ bool LineBuilder::tryPlacingFloatBox(const Box& floatBox, MayOverConstrainLine m
         staticPosition.move(boxGeometry.marginStart(), boxGeometry.marginBefore());
         boxGeometry.setTopLeft(staticPosition);
         // Compute float position by running float layout.
-        auto floatingPosition = floatingContext.positionForFloat(floatBox, boxGeometry, rootHorizontalConstraints());
+        auto floatingPosition = floatingContext.positionForFloat(floatBox, boxGeometry, { { }, rootHorizontalConstraints() });
         boxGeometry.setTopLeft(floatingPosition);
     };
     computeFloatBoxPosition();
@@ -1432,7 +1444,7 @@ bool LineBuilder::tryPlacingFloatBox(const Box& floatBox, MayOverConstrainLine m
 
     auto placeFloatBox = [&] {
         auto lineIndex = m_previousLine ? (m_previousLine->lineIndex + 1) : 0lu;
-        auto floatItem = floatingContext.makeFloatItem(floatBox, boxGeometry, lineIndex);
+        auto floatItem = floatingContext.makeFloatItem(floatBox, boxGeometry, { { }, rootHorizontalConstraints() }, lineIndex);
         layoutState().placedFloats().add(floatItem);
         m_placedFloats.append(floatItem);
     };
@@ -1935,7 +1947,7 @@ LineBuilder::Result LineBuilder::processLineBreakingResult(LineCandidate& lineCa
 bool LineBuilder::unplaceFloatBox(const Box& floatBox)
 {
     auto isPlacedOnThisLine = m_placedFloats.removeFirstMatching([&floatBox](auto& placedFloatItem) {
-        return placedFloatItem.layoutBox() == &floatBox;
+        return &placedFloatItem.layoutBox() == &floatBox;
     });
     if (isInIntrinsicWidthMode()) {
         // These floats were never added to the placed floats (see tryPlacingFloatBox).
@@ -2057,5 +2069,3 @@ bool LineBuilder::isLastLineWithInlineContent(const LineContent& lineContent, si
 }
 
 }
-}
-

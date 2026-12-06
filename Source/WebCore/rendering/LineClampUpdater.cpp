@@ -32,8 +32,8 @@
 #include "RenderBlockFlow.h"
 #include "RenderBlockFlowInlines.h"
 #include "RenderBoxInlines.h"
+#include "RenderButton.h"
 #include "RenderChildIterator.h"
-#include "RenderListOutsideMarker.h"
 #include "RenderObjectInlines.h"
 #include "RenderView.h"
 #include "StyleDisplay.h"
@@ -58,11 +58,39 @@ static bool shouldTrimEndAtClampPoint(const RenderBlock& blockContainer, bool pa
     return hasTextBoxTrimEnd(blockContainer) || (parentShouldTrimEnd && !blockContainer.borderAndPaddingAfter());
 }
 
+static bool canBeLineClampContainer(const RenderBlock& blockContainer)
+{
+    if (auto* blockFlow = dynamicDowncast<RenderBlockFlow>(blockContainer)) {
+        // "If the box is a multicol container, the behavior is the same as continue: auto."
+        // https://drafts.csswg.org/css-overflow-4/#continue
+        return !blockFlow->multiColumnFlow();
+    }
+    // "max-lines applies to block containers" (https://drafts.csswg.org/css-overflow-4/#max-lines), and a flex container is none.
+    // A button is, though, unless its display is flex or grid: it is expected to "behave as 'inline-block'" or "'flow-root'"
+    // (https://html.spec.whatwg.org/multipage/rendering.html#button-layout). RenderButton is a flex box that lays out the content
+    // of a button that way. <button> only gets a RenderButton when its display is not flex or grid, but <input type=button> (and
+    // submit and reset) always does, so the display has to be checked.
+    return is<RenderButton>(blockContainer) && !blockContainer.style().display().isFlexibleOrGridFormattingContextBox();
+}
+
 bool LineClampUpdater::shouldDiscardOverflow(const RenderBlock& blockContainer)
 {
     // FIXME: continue: discard should turn the box into a fragmentation container instead (https://drafts.csswg.org/css-overflow-4/#valdef-continue-discard).
     auto overflowContinue = blockContainer.style().overflowContinue();
     return overflowContinue == OverflowContinue::Discard || overflowContinue == OverflowContinue::Collapse;
+}
+
+static bool isSkippedOverWhileCountingLineBoxes(const RenderBlock& block)
+{
+    // "Only line boxes in the same block formatting context are counted: the contents of descendants that establish independent formatting contexts are skipped over while counting line boxes."
+    // https://drafts.csswg.org/css-overflow-4/#max-lines
+    if (block.establishesIndependentFormattingContext())
+        return true;
+    // So are the contents of flex containers (e.g. a <button>), table cells and table captions. A flex container with its own line-clamp is a line-clamp container, so its flex items still get its line clamp, just not the one of a line-clamp container around it.
+    if (block.isRenderFlexibleBox() || block.isRenderTableCell() || block.isRenderTableCaption())
+        return true;
+    // A ruby annotation belongs to the line of its base: it is clamped with that line, not line by line on its own.
+    return block.style().display() == Style::DisplayType::RubyText;
 }
 
 LineClampUpdater::LineClampUpdater(const RenderBlock& blockContainer)
@@ -74,9 +102,7 @@ LineClampUpdater::LineClampUpdater(const RenderBlock& blockContainer)
 
     m_previousLineClamp = layoutState->lineClamp();
     auto maximumLinesForBlockContainer = m_blockContainer->style().maxLines().tryValue();
-    // "If the box is a multicol container, the behavior is the same as continue: auto."
-    // https://drafts.csswg.org/css-overflow-4/#continue
-    if (auto* blockFlow = dynamicDowncast<RenderBlockFlow>(blockContainer); blockFlow && blockFlow->multiColumnFlow())
+    if (!canBeLineClampContainer(blockContainer))
         maximumLinesForBlockContainer = { };
     if (blockContainer.isFieldset() || (layoutState->legacyLineClamp() && blockContainer.isNonReplacedAtomicInlineLevelBox()) || blockContainer.isFloatingOrOutOfFlowPositioned()) {
         // Legacy line clamp does not cross into the interior of an atomic inline-level box.
@@ -109,14 +135,10 @@ LineClampUpdater::LineClampUpdater(const RenderBlock& blockContainer)
     if (m_previousLineClamp) {
         // Propagated line clamp.
         auto shouldIgnoreLineClamp = [&] {
-            // Contents of descendants that establish independent formatting contexts are skipped over while counting line boxes.
-            if (blockContainer.establishesIndependentFormattingContext())
+            if (isSkippedOverWhileCountingLineBoxes(blockContainer))
                 return true;
-            // A ruby annotation belongs to the line of its base: it is clamped with that line, not line by line on its own.
-            if (blockContainer.style().display() == Style::DisplayType::RubyText)
-                return true;
-            // An outside list marker's content is laid out like an inline-block (see RenderListOutsideMarker::layoutContentContainer).
-            return is<RenderListOutsideMarker>(blockContainer.parent());
+            // The list item's line clamp does not reach into its outside marker, whose own line would otherwise use up the list item's lines.
+            return blockContainer.isOutsideListMarker();
         };
         if (shouldIgnoreLineClamp()) {
             layoutState->setLineClamp({ });
@@ -166,11 +188,7 @@ bool LineClampUpdater::isAutoLineClampRoot() const
 {
     // line-clamp: auto (or just a block-ellipsis value) leaves max-lines at auto on a line-clamp container.
     auto& style = m_blockContainer->style();
-    if (!style.maxLines().isAuto() || !shouldDiscardOverflow(m_blockContainer))
-        return false;
-    // "If the box is a multicol container, the behavior is the same as continue: auto."
-    auto* blockFlow = dynamicDowncast<RenderBlockFlow>(m_blockContainer);
-    return !blockFlow || !blockFlow->multiColumnFlow();
+    return style.maxLines().isAuto() && shouldDiscardOverflow(m_blockContainer) && canBeLineClampContainer(m_blockContainer);
 }
 
 void LineClampUpdater::setMaximumLines(size_t maximumLines)
@@ -190,15 +208,6 @@ void LineClampUpdater::setClampAfterBox(const RenderBox& clampAfterBox)
     m_isLineClampRoot = true;
     // Lines before the clamp point do not run out of the budget (and no line gets the block ellipsis).
     layoutState->setLineClamp(RenderLayoutState::LineClamp { std::numeric_limits<size_t>::max(), shouldDiscardOverflow(m_blockContainer), &clampAfterBox, false, false, hasTextBoxTrimEnd(m_blockContainer) });
-}
-
-void LineClampUpdater::resetLineClamp()
-{
-    ASSERT(m_isLineClampRoot);
-    auto* layoutState = m_blockContainer->view().frameView().layoutContext().layoutState();
-    if (!layoutState)
-        return;
-    layoutState->setLineClamp({ });
 }
 
 // The content bottom of the box in its own coordinates, where its block-end padding (and scrollbar) starts.
@@ -240,13 +249,13 @@ Vector<LineClampUpdater::AutoClampPoint> LineClampUpdater::autoClampPoints() con
         size_t lineCount = 0;
         size_t fittingLineCount = 0;
         for (CheckedPtr<const RenderObject> descendant = &root; descendant;) {
-            CheckedPtr blockFlow = dynamicDowncast<RenderBlockFlow>(*descendant);
-            auto isSkippedOver = descendant != &lineClampContainer && (descendant->isFloatingOrOutOfFlowPositioned() || (blockFlow && (blockFlow->establishesIndependentFormattingContext() || blockFlow->style().display() == Style::DisplayType::RubyText)));
+            CheckedPtr block = dynamicDowncast<RenderBlock>(*descendant);
+            auto isSkippedOver = descendant != &lineClampContainer && (descendant->isFloatingOrOutOfFlowPositioned() || (block && isSkippedOverWhileCountingLineBoxes(*block)));
             if (isSkippedOver) {
                 descendant = descendant->nextInPreOrderAfterChildren(&root);
                 continue;
             }
-            if (blockFlow && blockFlow->inlineLayout()) {
+            if (CheckedPtr blockFlow = dynamicDowncast<RenderBlockFlow>(*descendant); blockFlow && blockFlow->inlineLayout()) {
                 // The line-clamp container's block size limit in this block's coordinates, less the border and padding (of the block and its ancestors) still following its lines.
                 auto availableHeightForLines = blockSizeLimit;
                 for (CheckedPtr<const RenderBlock> ancestor = blockFlow; ancestor && ancestor != &lineClampContainer; ancestor = ancestor->containingBlock())
@@ -293,10 +302,11 @@ Vector<LineClampUpdater::AutoClampPoint> LineClampUpdater::autoClampPoints() con
             auto overflows = !parentFits && childLogicalTop + child->logicalHeight() > blockSizeLimit;
             if (overflows) {
                 // A block keeps its set height whatever its content, and its min-height keeps it at least that tall, so no clamp point inside it fits either.
+                // A height that behaves as auto (e.g. an indefinite percentage, or min-content) is not a set height: it is the height of the content.
                 CheckedRef childStyle = child->style();
                 auto fixedMinimumHeight = childStyle->logicalMinHeight().tryFixed();
                 auto minimumHeightOverflows = fixedMinimumHeight && childLogicalTop + LayoutUnit { fixedMinimumHeight->resolveZoom(childStyle->usedZoomForLength()) } > blockSizeLimit;
-                if (!childStyle->logicalHeight().isAuto() || minimumHeightOverflows) {
+                if (!child->logicalHeightBehavesAsAuto() || minimumHeightOverflows) {
                     // Not even after the first line that only fits when trimmed (see appendFittingLineClampPoints): trimming does not make the block shorter.
                     return { };
                 }

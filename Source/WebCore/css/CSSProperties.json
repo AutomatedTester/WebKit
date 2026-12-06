@@ -2969,6 +2969,7 @@
                     "resolver": "bottom-left"
                 },
                 "disables-native-appearance": true,
+                "style-extractor-initial-value-if": "hidesThemeBorderRadius",
                 "computed-style-has-explicitly-set-policy": "all-border-radius",
                 "computed-style-has-explicitly-set-storage-path": ["m_nonInheritedData", "surroundData"],
                 "computed-style-storage-path": ["m_nonInheritedData", "surroundData", "border.radii"],
@@ -2994,6 +2995,7 @@
                     "resolver": "bottom-right"
                 },
                 "disables-native-appearance": true,
+                "style-extractor-initial-value-if": "hidesThemeBorderRadius",
                 "computed-style-has-explicitly-set-policy": "all-border-radius",
                 "computed-style-has-explicitly-set-storage-path": ["m_nonInheritedData", "surroundData"],
                 "computed-style-storage-path": ["m_nonInheritedData", "surroundData", "border.radii"],
@@ -3937,6 +3939,25 @@
                 "url": "https://www.w3.org/TR/css3-background/#the-border-color"
             }
         },
+        "-internal-border-radius-percentage-basis": {
+            "animation-type": "not animatable (internal)",
+            "initial": "normal",
+            "values": [
+                "normal",
+                "block-size"
+            ],
+            "codegen-properties": {
+                "computed-style-initial-constexpr": true,
+                "computed-style-storage-path": ["m_nonInheritedFlags"],
+                "computed-style-storage-container": "struct",
+                "computed-style-storage-kind": "enum",
+                "computed-style-type": "BorderRadiusPercentageBasis",
+                "computed-style-name-for-methods": "BorderRadiusPercentageBasis",
+                "parser-grammar": "<<values>>",
+                "internal-only": true
+            },
+            "status": "non-standard"
+        },
         "border-top-left-radius": {
             "animation-type": "by computed value",
             "initial": "0px",
@@ -3949,6 +3970,7 @@
                     "resolver": "top-left"
                 },
                 "disables-native-appearance": true,
+                "style-extractor-initial-value-if": "hidesThemeBorderRadius",
                 "computed-style-has-explicitly-set-policy": "all-border-radius",
                 "computed-style-has-explicitly-set-storage-path": ["m_nonInheritedData", "surroundData"],
                 "computed-style-storage-path": ["m_nonInheritedData", "surroundData", "border.radii"],
@@ -3987,6 +4009,7 @@
                     "resolver": "top-right"
                 },
                 "disables-native-appearance": true,
+                "style-extractor-initial-value-if": "hidesThemeBorderRadius",
                 "computed-style-has-explicitly-set-policy": "all-border-radius",
                 "computed-style-has-explicitly-set-storage-path": ["m_nonInheritedData", "surroundData"],
                 "computed-style-storage-path": ["m_nonInheritedData", "surroundData", "border.radii"],
@@ -8790,7 +8813,8 @@
                 "computed-style-storage-path": ["m_svgData", "strokeData"],
                 "computed-style-storage-kind": "reference",
                 "computed-style-type": "Style::SVGStrokeDashoffset",
-                "parser-grammar": "<length-percentage> | <number>"
+                "parser-grammar": "<number> | <length-percentage>",
+                "parser-grammar-comment": "Current spec grammar is '<length-percentage> | <number>'. <number> goes first so that 0 is a <number> (css-values-4 lengths)."
             },
             "specification": {
                 "category": "svg",
@@ -8918,7 +8942,8 @@
                 "computed-style-storage-path": ["m_inheritedRareData"],
                 "computed-style-storage-kind": "reference",
                 "computed-style-type": "Style::StrokeWidth",
-                "parser-grammar": "<length-percentage [0,inf]> | <number [0,inf]>",
+                "parser-grammar": "<number [0,inf]> | <length-percentage [0,inf]>",
+                "parser-grammar-comment": "Current spec grammar is '<length-percentage [0,inf]> | <number [0,inf]>'. <number> goes first so that 0 is a <number> (css-values-4 lengths).",
                 "applies-to-highlight-pseudo-elements": "yes"
             },
             "status": "supported",
@@ -14948,6 +14973,21 @@
             }
         },
         "@page": {
+            "page-orientation": {
+                "values": [
+                    "upright",
+                    "rotate-left",
+                    "rotate-right"
+                ],
+                "codegen-properties": {
+                    "parser-grammar": "<<values>>",
+                    "settings-flag": "cssPageOrientationEnabled"
+                },
+                "specification": {
+                    "category": "css-page",
+                    "url": "https://www.w3.org/TR/css-page-3/#page-orientation-prop"
+                }
+            },
             "page-size": {
                 "codegen-properties": {
                     "parser-grammar": "<length [0,inf]>{1,2}@(type=CSSValuePair) | auto | [ <page-size> || [ portrait | landscape ] ]@(type=CSSValuePair)"

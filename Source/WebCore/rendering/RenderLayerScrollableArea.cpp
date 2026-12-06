@@ -231,7 +231,8 @@ bool RenderLayerScrollableArea::forceUpdateScrollbarsOnMainThreadForPerformanceT
 // FIXME: this is only valid after we've made layers.
 bool RenderLayerScrollableArea::usesAsyncScrolling() const
 {
-    return m_layer.compositor().useCoordinatedScrollingForLayer(m_layer);
+    CheckedRef layer = m_layer;
+    return protect(layer->compositor())->useCoordinatedScrollingForLayer(layer);
 }
 
 void RenderLayerScrollableArea::setPostLayoutScrollPosition(std::optional<ScrollPosition> position)
@@ -664,7 +665,7 @@ IntPoint RenderLayerScrollableArea::convertFromContainingViewToScrollbar(const S
 
 IntSize RenderLayerScrollableArea::visibleSize() const
 {
-    return m_layer.visibleSize();
+    return protect(m_layer)->visibleSize();
 }
 
 IntSize RenderLayerScrollableArea::contentsSize() const
@@ -1011,7 +1012,7 @@ void RenderLayerScrollableArea::setHasVerticalScrollbar(bool hasScrollbar)
 
 ScrollableArea* RenderLayerScrollableArea::enclosingScrollableArea() const
 {
-    if (auto* scrollableLayer = m_layer.enclosingScrollableLayer(IncludeSelfOrNot::ExcludeSelf, CrossFrameBoundaries::No))
+    if (auto* scrollableLayer = protect(m_layer)->enclosingScrollableLayer(IncludeSelfOrNot::ExcludeSelf, CrossFrameBoundaries::No))
         return scrollableLayer->scrollableArea();
 
     auto& renderer = m_layer.renderer();
@@ -1671,6 +1672,12 @@ void RenderLayerScrollableArea::updateSnapOffsets()
     updateSnapOffsetsForScrollableArea(*this, *box, protect(box->style()), box->paddingBoxRect(), box->style().writingMode(), protect(m_layer.renderer().document().focusedElement()).get(), protect(m_layer.renderer().document().cssTarget()).get());
 }
 
+bool RenderLayerScrollableArea::prefersSmoothScrolling() const
+{
+    CheckedPtr box = m_layer.renderBox();
+    return box && useSmoothScrolling(ScrollBehavior::Auto, protect(box->element()));
+}
+
 bool RenderLayerScrollableArea::isScrollSnapInProgress() const
 {
     if (!scrollsOverflow())
@@ -2040,7 +2047,7 @@ void RenderLayerScrollableArea::logMockScrollbarsControllerMessage(const String&
 
 String RenderLayerScrollableArea::debugDescription() const
 {
-    return m_layer.debugDescription();
+    return protect(m_layer)->debugDescription();
 }
 
 void RenderLayerScrollableArea::didStartScrollAnimation()

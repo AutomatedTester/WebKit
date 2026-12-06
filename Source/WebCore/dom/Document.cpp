@@ -1286,7 +1286,7 @@ Editor& Document::ensureEditor()
 DeferredFetchRegistry& Document::ensureDeferredFetchRegistry()
 {
     if (!m_deferredFetchRegistry)
-        m_deferredFetchRegistry = DeferredFetchRegistry::create(*this);
+        lazyInitialize(m_deferredFetchRegistry, DeferredFetchRegistry::create(*this));
     return *m_deferredFetchRegistry;
 }
 
@@ -1995,7 +1995,7 @@ void Document::setReadyState(ReadyState readyState)
                 eventTiming->domLoading = now;
             // We do this here instead of in the Document constructor because monotonicTimestamp() is 0 when the Document constructor is running.
             if (!url().isEmpty())
-                WTFBeginSignpostWithTimeDelta(this, NavigationAndPaintTiming, -Seconds(monotonicTimestamp()), "Loading %" PRIVATE_LOG_STRING " | isMainFrame: %d", url().string().utf8(), frame() && frame()->isMainFrame());
+                WTFBeginSignpostWithTimeDelta(this, NavigationAndPaintTiming, -Seconds(monotonicTimestamp()), "Loading %" PRIVATE_LOG_STRING " | isMainFrame: %d", makeUTF8CString(url().string()), frame() && frame()->isMainFrame());
             WTFEmitSignpost(this, NavigationAndPaintTiming, "domLoading");
         }
         break;
@@ -2748,6 +2748,8 @@ void Document::updateRenderTree(std::unique_ptr<Style::Update> styleUpdate)
             RenderTreeUpdater updater(*this, callbackDisabler);
             updater.commit(WTF::move(styleUpdate));
         }
+        if (m_contentVisibilityDocumentState)
+            m_contentVisibilityDocumentState->finishRenderTreeUpdate();
     }
 }
 
@@ -3590,12 +3592,14 @@ void Document::destroyRenderTree()
             }
         }
 
+        // The RenderView is anonymous so RenderObject::willBeDestroyed() doesn't clear the
+        // Document's renderer. Clear it before destroying the RenderView.
+        Node::setRenderer(nullptr);
+
         // destroy() deletes the RenderView, so it cannot be protected.
         SUPPRESS_UNCHECKED_ARG m_renderView->destroy();
     }
     m_renderView.release();
-
-    Node::setRenderer(nullptr);
 
     m_textAutoSizing = nullptr;
 
@@ -3611,8 +3615,8 @@ void Document::willBeRemovedFromFrame()
     // Activate any pending fetchLater() requests before the document goes away.
     // Must happen before we start tearing down subsystems the load path relies on
     // (e.g. the CachedResourceLoader / DocumentLoader below).
-    if (RefPtr registry = m_deferredFetchRegistry)
-        registry->documentIsBeingDestroyed();
+    if (m_deferredFetchRegistry)
+        m_deferredFetchRegistry->documentIsBeingDestroyed();
 
 #if ENABLE(WEB_RTC)
     if (RefPtr rtcNetworkManager = m_rtcNetworkManager)
@@ -5552,7 +5556,7 @@ bool Document::isViewportDocument() const
         return false;
 
 #if ENABLE(FULLSCREEN_API)
-    if (auto* outermostFullscreenDocument = page->outermostFullscreenDocument())
+    if (RefPtr outermostFullscreenDocument = page->outermostFullscreenDocument())
         return outermostFullscreenDocument == this;
 #endif
 
@@ -6477,7 +6481,7 @@ void Document::screenshareCaptureStateDidChange()
     processCaptureStateDidChange([] (auto& page) {
         return page.mutedState().contains(MediaProducerMutedState::ScreenCaptureIsMuted) || page.mutedState().contains(MediaProducerMutedState::WindowCaptureIsMuted);
     }, [] (auto& source) {
-        return source.deviceType() == CaptureDevice::DeviceType::Screen || source.deviceType() == CaptureDevice::DeviceType::Window;
+        return CaptureDevice::isVideoScreenShare(source.deviceType());
     }, MediaSessionAction::Togglescreenshare);
 }
 
@@ -6548,6 +6552,7 @@ static void updateCaptureSourceToPageMutedState(Document& document, Page& page, 
         source.setMuted(page.mutedState().contains(MediaProducerMutedState::ScreenCaptureIsMuted));
         break;
     case CaptureDevice::DeviceType::Window:
+    case CaptureDevice::DeviceType::BrowserTab:
         source.setMuted(page.mutedState().contains(MediaProducerMutedState::WindowCaptureIsMuted));
         break;
     case CaptureDevice::DeviceType::SystemAudio:
@@ -7949,8 +7954,8 @@ void Document::setBackForwardCacheState(BackForwardCacheState state)
             idbConnectionProxy->setContextSuspended(*this, false);
         break;
     case AboutToEnterBackForwardCache:
-        if (RefPtr registry = m_deferredFetchRegistry)
-            registry->documentIsAboutToEnterBackForwardCache();
+        if (m_deferredFetchRegistry)
+            m_deferredFetchRegistry->documentIsAboutToEnterBackForwardCache();
         break;
     }
 }
@@ -8033,7 +8038,7 @@ void Document::resume(ReasonForSuspension reason)
     m_isSuspended = false;
 
     if (settings().serviceWorkersEnabled() && reason == ReasonForSuspension::BackForwardCache)
-        setServiceWorkerConnection(&ServiceWorkerProvider::singleton().serviceWorkerConnection());
+        setServiceWorkerConnection(ServiceWorkerProvider::singleton().serviceWorkerConnection());
 
 #if ENABLE(MODEL_ELEMENT_IMMERSIVE)
     if (reason == ReasonForSuspension::BackForwardCache) {
@@ -8096,8 +8101,8 @@ void Document::storageBlockingStateDidChange()
 // Used only by WebKitLegacy.
 void Document::privateBrowsingStateDidChange(PAL::SessionID sessionID)
 {
-    if (RefPtr logger = m_logger)
-        logger->setEnabled(this, isAlwaysOnLoggingAllowed());
+    if (m_logger)
+        m_logger->setEnabled(this, isAlwaysOnLoggingAllowed());
 
 #if ENABLE(VIDEO)
     forEachMediaElement([sessionID] (HTMLMediaElement& element) {
@@ -10087,7 +10092,7 @@ bool Document::allowsContentJavaScript() const
     return protect(frame()->loader().client())->allowsContentJavaScriptFromMostRecentNavigation() == AllowsContentJavaScript::Yes;
 }
 
-Element* eventTargetElementForDocument(Document* document)
+RefPtr<Element> eventTargetElementForDocument(Document* document)
 {
     if (!document)
         return nullptr;
@@ -10095,7 +10100,7 @@ Element* eventTargetElementForDocument(Document* document)
     if (RefPtr documentFullscreen = document->fullscreenIfExists(); documentFullscreen && documentFullscreen->isFullscreen() && is<HTMLVideoElement>(documentFullscreen->fullscreenElement()))
         return documentFullscreen->fullscreenElement();
 #endif
-    CheckedPtr element = document->focusedElement();
+    RefPtr element = document->focusedElement();
     if (!element) {
         if (auto* pluginDocument = dynamicDowncast<PluginDocument>(*document))
             element = pluginDocument->pluginElement();
@@ -10104,7 +10109,7 @@ Element* eventTargetElementForDocument(Document* document)
         element = document->bodyOrFrameset();
     if (!element)
         element = document->documentElement();
-    return element.unsafeGet();
+    return element;
 }
 
 // get(Bounding)ClientRect APIs now returns scaled (=zoomed) rect.
@@ -11196,8 +11201,7 @@ static bool isSourceMatchingMediaCaptureKind(const RealtimeMediaSource& source, 
     case MediaProducerMediaCaptureKind::Camera:
         return source.deviceType() == CaptureDevice::DeviceType::Camera;
     case MediaProducerMediaCaptureKind::Display: {
-        auto deviceType = source.deviceType();
-        return deviceType == CaptureDevice::DeviceType::Screen || deviceType == CaptureDevice::DeviceType::Window;
+        return CaptureDevice::isVideoScreenShare(source.deviceType());
     }
     case MediaProducerMediaCaptureKind::SystemAudio:
         return source.deviceType() == CaptureDevice::DeviceType::SystemAudio;
@@ -11320,7 +11324,7 @@ Logger& Document::logger()
 {
     if (!m_logger) {
         Ref logger = Logger::create(this);
-        m_logger = logger.copyRef();
+        lazyInitialize(m_logger, logger.copyRef());
         RefPtr page = this->page();
         logger->setEnabled(this, isAlwaysOnLoggingAllowed());
         logger->addObserver(*this);
@@ -12870,8 +12874,8 @@ ResourceMonitor* Document::parentResourceMonitorIfExists()
 double Document::lookupCSSRandomBaseValue(const CSSCalc::RandomCachingKey& key) const
 {
     if (!m_randomCachingKeyMap)
-        m_randomCachingKeyMap = CSSCalc::RandomCachingKeyMap::create();
-    return protect(m_randomCachingKeyMap)->lookupCSSRandomBaseValue(key);
+        lazyInitialize(m_randomCachingKeyMap, CSSCalc::RandomCachingKeyMap::create());
+    return m_randomCachingKeyMap->lookupCSSRandomBaseValue(key);
 }
 
 void Document::prefetch(const URL& url, const Vector<String>& tags, std::optional<ReferrerPolicy> referrerPolicy, bool lowPriority)

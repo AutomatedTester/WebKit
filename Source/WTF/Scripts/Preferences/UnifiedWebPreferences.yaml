@@ -1167,6 +1167,14 @@ CSSOverflowClipMarginEnabled:
   humanReadableDescription: "Enable CSS overflow-clip-margin"
   defaultValue: false
 
+CSSPageOrientationEnabled:
+  type: bool
+  status: testable
+  category: css
+  humanReadableName: "CSS @page page-orientation"
+  humanReadableDescription: "Enable the CSS page-orientation descriptor in @page"
+  defaultValue: false
+
 CSSPaintingAPIEnabled:
   type: bool
   status: testable
@@ -1940,7 +1948,7 @@ DamageRectangleThreshold:
   category: dom
   humanReadableName: "Damage Rectangle Threshold"
   humanReadableDescription: "Maximum number of damage rectangles to track before damaged regions are unified into their bounding box"
-  condition: ENABLE(DAMAGE_TRACKING)
+  condition: USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)
   defaultValue: 4
 
 DataDetectorTypes:
@@ -2262,7 +2270,10 @@ EnhancedSecurityEnabledByDefault:
   humanReadableDescription: "Enables Enhanced Security by default for WebViews that do not explicitly set it"
   webKitLegacyExposed: false
   excludeFrom: [ WebCore ]
-  defaultValue: false
+  defaultValue:
+    "PLATFORM(WATCHOS)": true
+    "PLATFORM(APPLETV)": true
+    default: false
 
 EnhancedSecurityEnabledByDefaultForSystemApps:
   type: bool
@@ -5244,7 +5255,7 @@ PropagateDamagingInformation:
   category: dom
   humanReadableName: "Propagate Damaging Information"
   humanReadableDescription: "Propagate Damaging Information"
-  condition: ENABLE(DAMAGE_TRACKING)
+  condition: USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)
   defaultValue:
     default: false
     WebKit:
@@ -5524,6 +5535,14 @@ SVGExternalResourcesEnabled:
   humanReadableDescription: "Enable referencing SVG resources (paint servers, etc.) via external or data: URLs"
   defaultValue: true
 
+SVGSpatialMediaFragmentsEnabled:
+  type: bool
+  status: preview
+  category: css
+  humanReadableName: "SVG spatial media fragments"
+  humanReadableDescription: "Enable #xywh= spatial media fragments on SVG documents"
+  defaultValue: false
+
 SWVPDecodersAlwaysEnabled:
   type: bool
   status: internal
@@ -5562,16 +5581,6 @@ SansSerifFontFamily:
   defaultValue:
     default: '"Helvetica"_str'
     WebCore: '""_str'
-
-ScopedCustomElementRegistryEnabled:
-  type: bool
-  status: stable
-  category: dom
-  humanReadableName: "Scoped custom element registry"
-  humanReadableDescription: "Enable scoped custom element registry"
-  defaultValue:
-    "PLATFORM(COCOA)": true
-    default: false
 
 # FIXME: Is this implemented for WebKitLegacy? If not, this should be excluded from WebKitLegacy entirely.
 # FIXME: This should have it's own ENABLE.
@@ -6739,7 +6748,7 @@ UnifyDamagedRegions:
   category: dom
   humanReadableName: "Unify Damaged Regions"
   humanReadableDescription: "Unify Damaged Regions"
-  condition: ENABLE(DAMAGE_TRACKING)
+  condition: USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)
   defaultValue:
     default: false
     WebKit:
@@ -6784,9 +6793,7 @@ UseAVCaptureDeviceRotationCoordinatorAPI:
   humanReadableDescription: "Use AVCaptureDeviceRotationCoordinator API"
   condition: HAVE(AVCAPTUREDEVICEROTATIONCOORDINATOR)
   excludeFrom: [ WebKitLegacy, WebCore ]
-  defaultValue:
-    "PLATFORM(APPLETV)": true
-    default: false
+  defaultValue: true
 
 UseAlternatePDFHUD:
   type: bool
@@ -6824,7 +6831,7 @@ UseDamagingInformationForCompositing:
   category: dom
   humanReadableName: "Use the Damaging Information to optimize compositing"
   humanReadableDescription: "Use the Damaging Information to optimize compositing"
-  condition: ENABLE(DAMAGE_TRACKING)
+  condition: USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)
   defaultValue:
     default: false
     WebKit:
@@ -7359,6 +7366,7 @@ WebAuthenticationEnabled:
   humanReadableDescription: "Enable Web Authentication support"
   condition: ENABLE(WEB_AUTHN)
   defaultValue:
+    "PLATFORM(GTK) || PLATFORM(WPE)": false
     default: true
     WebKitLegacy: false
   sharedPreferenceForWebProcess: true
@@ -7444,12 +7452,14 @@ WebCodecsVideoEnabled:
 
 WebCodecsVideoFrameRotationEnabled:
   type: bool
-  status: testable
+  status: stable
   category: media
   humanReadableName: "WebCodecs VideoFrame rotation"
   humanReadableDescription: "Enable the rotation attribute and init members of WebCodecs VideoFrame"
   condition: ENABLE(WEB_CODECS)
-  defaultValue: false
+  defaultValue:
+    "PLATFORM(COCOA)": true
+    default: false
 
 WebContentRestrictionsAskToEnabled:
   type: bool
@@ -7532,6 +7542,17 @@ WebGLEnabled:
   sharedPreferenceForWebProcess: true
   richJavaScript: true
 
+WebGLOnWebGPUEnabled:
+  type: bool
+  status: internal
+  category: dom
+  humanReadableName: "WebGL on WebGPU"
+  humanReadableDescription: "Run WebGL with ANGLE in the Web Process on WebGPU, which runs in the GPU Process"
+  condition: ENABLE(WEBGL_WEBGPU)
+  defaultValue: false
+  disableInLockdownMode: true
+  sharedPreferenceForWebProcess: true
+
 WebGLTimerQueriesEnabled:
   type: bool
   status: developer
@@ -7565,6 +7586,15 @@ WebGPUHDREnabled:
   disableInLockdownMode: true
   sharedPreferenceForWebProcess: true
 
+WebGPUImportLinearHeadroomEnabled:
+  type: bool
+  status: testable
+  category: dom
+  humanReadableName: "WebGPU linearHeadroom for imported or copied video"
+  humanReadableDescription: "Prototype of linearHeadroom for GPUDevice.importExternalTexture and GPUQueue.copyExternalImageToTexture"
+  defaultValue: false
+  disableInLockdownMode: true
+
 WebInspectorEngineeringSettingsAllowed:
   type: bool
   status: internal
@@ -7594,6 +7624,15 @@ WebLocksAPIEnabled:
   disableInLockdownMode: true
   sharedPreferenceForWebProcess: true
   richJavaScript: true
+
+WebProcessGPUProcessTimeoutForTesting:
+  comment: Overrides the GPU process IPC timeout of the web process
+  type: double
+  status: internal
+  humanReadableName: "Web Process GPU Process Timeout For Testing"
+  humanReadableDescription: "Test override for the GPU process IPC timeout, in seconds (0 keeps the default)"
+  webKitLegacyExposed: false
+  defaultValue: 0
 
 WebRTCAV1CodecEnabled:
   type: bool

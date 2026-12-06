@@ -46,8 +46,7 @@
 #include "StylePrimitiveNumericTypes+Conversions.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Font Metric Zoom
 
@@ -226,7 +225,7 @@ static double resolveViewportUnit(const auto& adaptor)
 {
     adaptor.setUsesViewportUnits();
 
-    auto* renderView = adaptor.renderViewForViewportUnits();
+    CheckedPtr renderView = adaptor.renderViewForViewportUnits();
     if (!renderView) {
         if constexpr (axis == ViewportDimension::Max || axis == ViewportDimension::Min)
             return 1;
@@ -848,5 +847,4 @@ double emToPxDoubleZoomed(double value, const ComputedStyle& style)
     return value * style.fontCascade().fontDescription().usedSize();
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

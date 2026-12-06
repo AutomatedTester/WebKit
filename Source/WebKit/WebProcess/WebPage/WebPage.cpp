@@ -43,6 +43,7 @@
 #include "DrawingArea.h"
 #include "DrawingAreaMessages.h"
 #include "EditorState.h"
+#include "EmulationManager.h"
 #include "EventDispatcher.h"
 #include "FindController.h"
 #include "FocusedElementInformation.h"
@@ -996,8 +997,13 @@ WebPage::WebPage(PageIdentifier pageID, WebPageCreationParameters&& parameters)
         // first frame commit. This sets the gate so ensurePageInstrumentationForFrame() registers
         // a per-frame proxy when the provisional LocalFrame is created (WebFrame::createProvisionalFrame),
         // delivering the child's initial frameNavigated to the UIProcess ProxyingPageAgent.
-        if (RefPtr backend = inspector(LazyCreationPolicy::CreateIfNeeded))
+        // The emulated-media override is stored as state only: no frame has committed yet, and
+        // the per-frame PageAgentProxy reads it from the EmulationManager at first style resolution.
+        if (RefPtr backend = inspector(LazyCreationPolicy::CreateIfNeeded)) {
+            if (auto& media = parameters.emulationOverrides.emulatedMedia)
+                backend->emulationManager().setEmulatedMedia(*media);
             backend->enablePageInstrumentation();
+        }
     }
 
 #if PLATFORM(IOS_FAMILY) || ENABLE(ROUTING_ARBITRATION)
@@ -1026,6 +1032,7 @@ WebPage::WebPage(PageIdentifier pageID, WebPageCreationParameters&& parameters)
         drawingArea->sendEnterAcceleratedCompositingModeIfNeeded();
 #endif
     drawingArea->setShouldScaleViewToFitDocument(parameters.shouldScaleViewToFitDocument);
+    m_shouldDispatchFakeMouseMoveEvents = parameters.shouldDispatchFakeMouseMoveEvents;
 
     if (parameters.isProcessSwap)
         freezeLayerTree(LayerTreeFreezeReason::ProcessSwap);
@@ -1845,6 +1852,7 @@ void WebPage::reinitializeWebPage(WebPageCreationParameters&& parameters)
     ASSERT(m_drawingArea);
 
     setSize(parameters.viewSize);
+    m_shouldDispatchFakeMouseMoveEvents = parameters.shouldDispatchFakeMouseMoveEvents;
 
     // If the UIProcess created a new DrawingArea, then we need to do the same.
     if (m_drawingArea->identifier() != parameters.drawingAreaIdentifier) {
@@ -1938,7 +1946,7 @@ bool WebPage::isThrottleable() const
     return m_isAppNapEnabled && !isActive && isVisuallyIdle;
 }
 
-NetworkInterceptionSink& WebPage::networkInterceptionSink()
+NetworkInterceptionSink& WebPage::networkInterceptionSink() LIFETIME_BOUND
 {
     if (!m_networkInterceptionSink)
         m_networkInterceptionSink = makeUnique<NetworkInterceptionSink>(*this);
@@ -3095,7 +3103,7 @@ static bool didApplyTraversal(LocalFrame& frame, HistoryItem& item)
 
 void WebPage::goToBackForwardItem(GoToBackForwardItemParameters&& parameters, CompletionHandler<void(FrameTraversalResult)>&& completionHandler)
 {
-    WEBPAGE_RELEASE_LOG(Loading, "goToBackForwardItem: navigationID=%" PRIu64 ", backForwardItemID=%s, shouldTreatAsContinuingLoad=%u, lastNavigationWasAppInitiated=%d, existingNetworkResourceLoadIdentifierToResume=%" PRIu64, parameters.navigationID.object().toUInt64(), parameters.frameState->itemID->toString().utf8(), static_cast<unsigned>(parameters.shouldTreatAsContinuingLoad), parameters.lastNavigationWasAppInitiated, parameters.existingNetworkResourceLoadIdentifierToResume ? parameters.existingNetworkResourceLoadIdentifierToResume->toUInt64() : 0);
+    WEBPAGE_RELEASE_LOG(Loading, "goToBackForwardItem: navigationID=%" PRIu64 ", backForwardItemID=%s, shouldTreatAsContinuingLoad=%u, lastNavigationWasAppInitiated=%d, existingNetworkResourceLoadIdentifierToResume=%" PRIu64, parameters.navigationID.object().toUInt64(), makeUTF8CString(parameters.frameState->itemID->toString()), static_cast<unsigned>(parameters.shouldTreatAsContinuingLoad), parameters.lastNavigationWasAppInitiated, parameters.existingNetworkResourceLoadIdentifierToResume ? parameters.existingNetworkResourceLoadIdentifierToResume->toUInt64() : 0);
     SendStopResponsivenessTimer stopper;
 
     m_sandboxExtensionTracker.beginLoad(WTF::move(parameters.sandboxExtensionHandle));
@@ -3153,7 +3161,7 @@ void WebPage::goToBackForwardItem(GoToBackForwardItemParameters&& parameters, Co
             completionHandler(didApplyTraversal(*targetLocalFrame, item) ? FrameTraversalResult::Taken : FrameTraversalResult::NotTaken);
         });
     } else {
-        WEBPAGE_RELEASE_LOG_ERROR(ProcessSwapping, "goToBackForwardItem: No target local frame found for navigationID=%" PRIu64 ", backForwardItemID=%s — navigation silently dropped", parameters.navigationID.object().toUInt64(), parameters.frameState->itemID->toString().utf8());
+        WEBPAGE_RELEASE_LOG_ERROR(ProcessSwapping, "goToBackForwardItem: No target local frame found for navigationID=%" PRIu64 ", backForwardItemID=%s — navigation silently dropped", parameters.navigationID.object().toUInt64(), makeUTF8CString(parameters.frameState->itemID->toString()));
         completionHandler(FrameTraversalResult::NotTaken);
     }
 }
@@ -4178,7 +4186,7 @@ void WebPage::setHasActiveAnimatedScrolls(bool hasActiveAnimatedScrolls)
 }
 
 #if ENABLE(CONTEXT_MENUS)
-WebContextMenu& WebPage::contextMenu()
+WebContextMenu& WebPage::contextMenu() LIFETIME_BOUND
 {
     if (!m_contextMenu)
         m_contextMenu = WebContextMenu::create(*this);
@@ -4979,6 +4987,11 @@ void WebPage::setNetworkInterception(Inspector::NetworkInterception&& configurat
     completionHandler();
 }
 
+void WebPage::resolveNetworkInterception(WebCore::ResourceLoaderIdentifier identifier, Inspector::NetworkInterceptOwner owner, Inspector::NetworkInterceptionPhase phase, Inspector::NetworkInterceptionResolution&& resolution)
+{
+    networkInterceptionSink().resolveInterception(identifier, owner, phase, WTF::move(resolution));
+}
+
 CheckedRef<PageInspectorTarget> WebPage::ensureInspectorTarget()
 {
     if (!m_inspectorTarget)
@@ -5503,7 +5516,7 @@ void WebPage::runJavaScriptInFrameInScriptWorld(RunJavaScriptParameters&& parame
         UNUSED_PARAM(this);
 #endif
         if (!result && result.error())
-            WEBPAGE_RELEASE_LOG_ERROR(Process, "runJavaScriptInFrameInScriptWorld: Request to run JavaScript failed with error %" PRIVATE_LOG_STRING, result.error()->message.utf8());
+            WEBPAGE_RELEASE_LOG_ERROR(Process, "runJavaScriptInFrameInScriptWorld: Request to run JavaScript failed with error %" PRIVATE_LOG_STRING, makeUTF8CString(result.error()->message));
         else
             WEBPAGE_RELEASE_LOG(Process, "runJavaScriptInFrameInScriptWorld: Request to run JavaScript succeeded");
 #if PLATFORM(IOS_FAMILY)
@@ -5516,7 +5529,7 @@ void WebPage::runJavaScriptInFrameInScriptWorld(RunJavaScriptParameters&& parame
 void WebPage::clearContentWorld(ContentWorldIdentifier worldIdentifier, CompletionHandler<void()>&& completionHandler)
 {
     if (RefPtr world = m_userContentController->worldForIdentifier(worldIdentifier); world && world->coreWorld().allowNodeSnapshotCreation()) {
-        WEBPAGE_RELEASE_LOG(Loading, "clearContentWorld: id=%" PUBLIC_LOG_STRING " name=%" PUBLIC_LOG_STRING, worldIdentifier.loggingString().utf8(), world->name().utf8());
+        WEBPAGE_RELEASE_LOG(Loading, "clearContentWorld: id=%" PUBLIC_LOG_STRING " name=%" PUBLIC_LOG_STRING, makeUTF8CString(worldIdentifier.loggingString()), makeUTF8CString(world->name()));
         world->clearWrappers();
     }
     completionHandler();
@@ -5665,7 +5678,7 @@ void WebPage::getAccessibilityTreeData(CompletionHandler<void(const std::optiona
         CFWriteStreamOpen(stream.get());
 
         auto writeTreeToStream = [&stream](auto& tree) {
-            auto utf8 = tree.utf8();
+            auto utf8 = makeUTF8CString(tree);
             auto utf8Span = utf8.span();
             CFWriteStreamWrite(stream.get(), byteCast<UInt8>(utf8Span.data()), utf8Span.size());
         };
@@ -6130,14 +6143,14 @@ void WebPage::inspectorFrontendCountChanged(unsigned count)
 }
 
 #if ENABLE(VIDEO_PRESENTATION_MODE)
-PlaybackSessionManager& WebPage::playbackSessionManager()
+PlaybackSessionManager& WebPage::playbackSessionManager() LIFETIME_BOUND
 {
     if (!m_playbackSessionManager)
         lazyInitialize(m_playbackSessionManager, PlaybackSessionManager::create(*this));
     return *m_playbackSessionManager;
 }
 
-VideoPresentationManager& WebPage::videoPresentationManager()
+VideoPresentationManager& WebPage::videoPresentationManager() LIFETIME_BOUND
 {
     if (!m_videoPresentationManager)
         lazyInitialize(m_videoPresentationManager, VideoPresentationManager::create(*this, protect(playbackSessionManager())));
@@ -6242,7 +6255,7 @@ void WebPage::setAllowsMediaDocumentInlinePlayback(bool allows)
 #endif
 
 #if ENABLE(FULLSCREEN_API)
-WebFullScreenManager& WebPage::fullScreenManager()
+WebFullScreenManager& WebPage::fullScreenManager() LIFETIME_BOUND
 {
     if (!m_fullScreenManager)
         m_fullScreenManager = WebFullScreenManager::create(*this);
@@ -7741,6 +7754,26 @@ void WebPage::paintRemoteFrameContents(FrameIdentifier frameID, const IntRect& r
 #endif
 }
 
+#if ENABLE(GPU_PROCESS) && ENABLE(PDF_PLUGIN)
+bool WebPage::recordPDFPageIntoRemoteSnapshot(GraphicsContext& context, PDFPluginIdentifier pluginIdentifier, NOESCAPE const Function<RefPtr<SharedBuffer>()>& documentData, unsigned pageIndex, const FloatRect& pageRect, ImageBuffer& fallback)
+{
+    if (!m_remoteSnapshotState || m_remoteSnapshotState->recorder.ptr() != &context || context.renderingMode() != RenderingMode::PDFDocument)
+        return false;
+
+    RefPtr<SharedBuffer> data;
+    auto documentIdentifier = m_remoteSnapshotState->recordedPDFDocuments.getOptional(pluginIdentifier);
+    if (!documentIdentifier) {
+        data = documentData();
+        if (!data)
+            return false;
+        documentIdentifier = RenderingResourceIdentifier::generate();
+        m_remoteSnapshotState->recordedPDFDocuments.add(pluginIdentifier, *documentIdentifier);
+    }
+    m_remoteSnapshotState->recorder->drawPDFPage(*documentIdentifier, WTF::move(data), pageIndex, pageRect, fallback.copyNativeImage());
+    return true;
+}
+#endif
+
 #if ENABLE(GPU_PROCESS)
 
 bool WebPage::recordRemoteSnapshot(RemoteSnapshotIdentifier snapshotIdentifier, FrameIdentifier frameIdentifier, RemoteSnapshotRole role, RenderingMode renderingMode, const FloatRect& initialClip, const FloatSize& scale, const FloatSize& rootSize, Ref<MainRunLoopSuccessCallbackAggregator>&& callback, NOESCAPE const Function<void(GraphicsContext&)>& paint)
@@ -7947,7 +7980,7 @@ void WebPage::addResourceRequest(WebCore::ResourceLoaderIdentifier identifier, c
     // See 283102@main for an explanation for how we handle main resource loads. We also ignore
     // very low priority loads like ping and beacon requests to match previous PLT heuristics.
     // We consider file requests as part of the PLT network heuristic for ease of API testing.
-    if (frame && request.requester() != ResourceRequestRequester::Main && request.priority() != WebCore::ResourceLoadPriority::VeryLow && (isHTTPRequest || request.url().protocolIsFile())) {
+    if (frame && request.requester() != ResourceRequestRequester::Main && request.internalPriority() != WebCore::ResourceLoadPriority::VeryLow && (isHTTPRequest || request.url().protocolIsFile())) {
         auto frameID = frame->frameID();
         auto& identifiers = m_networkResourceRequestIdentifiersForPageLoadTiming.ensure(frameID, [] {
             return HashSet<WebCore::ResourceLoaderIdentifier> { };
@@ -8946,29 +8979,31 @@ void WebPage::didCommitLoad(WebFrame* frame)
 
     RefPtr coreFrame = frame->coreLocalFrame();
 #if ENABLE(META_VIEWPORT)
-    m_isMobileDoctype = false;
-    resetViewportDefaultConfiguration(frame);
+    if (frame->isMainFrame()) {
+        m_isMobileDoctype = false;
+        resetViewportDefaultConfiguration(frame);
 
-    bool viewportChanged = false;
+        bool viewportChanged = false;
 
-    setCanIgnoreViewportArgumentsToAvoidExcessiveZoomIfNeeded(m_viewportConfiguration, coreFrame.get(), shouldIgnoreMetaViewport());
-    setCanIgnoreViewportArgumentsToAvoidEnlargedViewIfNeeded(m_viewportConfiguration, coreFrame.get());
-    setUseDynamicViewportUnitsAsDefaultIfNeeded(coreFrame.get());
+        setCanIgnoreViewportArgumentsToAvoidExcessiveZoomIfNeeded(m_viewportConfiguration, coreFrame.get(), shouldIgnoreMetaViewport());
+        setCanIgnoreViewportArgumentsToAvoidEnlargedViewIfNeeded(m_viewportConfiguration, coreFrame.get());
+        setUseDynamicViewportUnitsAsDefaultIfNeeded(coreFrame.get());
 
-    m_viewportConfiguration.setPrefersHorizontalScrollingBelowDesktopViewportWidths(shouldEnableViewportBehaviorsForResizableWindows());
+        m_viewportConfiguration.setPrefersHorizontalScrollingBelowDesktopViewportWidths(shouldEnableViewportBehaviorsForResizableWindows());
 
-    LOG_WITH_STREAM(VisibleRects, stream << "WebPage " << m_identifier.toUInt64() << " didCommitLoad setting content size to " << coreFrame->view()->contentsSize());
-    if (m_viewportConfiguration.setContentsSize(protect(coreFrame->view())->contentsSize()))
-        viewportChanged = true;
+        LOG_WITH_STREAM(VisibleRects, stream << "WebPage " << m_identifier.toUInt64() << " didCommitLoad setting content size to " << coreFrame->view()->contentsSize());
+        if (m_viewportConfiguration.setContentsSize(protect(coreFrame->view())->contentsSize()))
+            viewportChanged = true;
 
-    if (m_viewportConfiguration.setViewportArguments(protect(coreFrame->document())->viewportArguments()))
-        viewportChanged = true;
+        if (m_viewportConfiguration.setViewportArguments(protect(coreFrame->document())->viewportArguments()))
+            viewportChanged = true;
 
-    if (m_viewportConfiguration.setIsKnownToLayOutWiderThanViewport(false))
-        viewportChanged = true;
+        if (m_viewportConfiguration.setIsKnownToLayOutWiderThanViewport(false))
+            viewportChanged = true;
 
-    if (viewportChanged)
-        viewportConfigurationChanged();
+        if (viewportChanged)
+            viewportConfigurationChanged();
+    }
 #endif // ENABLE(META_VIEWPORT)
 
     m_textAutoSizingAdjustmentTimer.stop();
@@ -9621,7 +9656,7 @@ void WebPage::stopAllURLSchemeTasks()
 
 void WebPage::registerURLSchemeHandler(WebURLSchemeHandlerIdentifier handlerIdentifier, const String& scheme)
 {
-    WEBPAGE_RELEASE_LOG(Process, "registerURLSchemeHandler: Registered handler %" PRIu64 " for the '%s' scheme", handlerIdentifier.toUInt64(), scheme.utf8());
+    WEBPAGE_RELEASE_LOG(Process, "registerURLSchemeHandler: Registered handler %" PRIu64 " for the '%s' scheme", handlerIdentifier.toUInt64(), makeUTF8CString(scheme));
     WebCore::LegacySchemeRegistry::registerURLSchemeAsHandledBySchemeHandler(scheme);
     WebCore::LegacySchemeRegistry::registerURLSchemeAsCORSEnabled(scheme);
     auto schemeResult = m_schemeToURLSchemeHandlerProxyMap.add(scheme, WebURLSchemeHandlerProxy::create(*this, handlerIdentifier));
@@ -9902,7 +9937,7 @@ void WebPage::clearLoadedSubresourceDomains()
     m_internals->loadedSubresourceDomains.clear();
 }
 
-const HashSet<WebCore::RegistrableDomain>& WebPage::loadedSubresourceDomains() const
+const HashSet<WebCore::RegistrableDomain>& WebPage::loadedSubresourceDomains() const LIFETIME_BOUND
 {
     return m_internals->loadedSubresourceDomains;
 }
@@ -10850,7 +10885,7 @@ void WebPage::notifyPageOfAppBoundBehavior()
 #endif
 
 #if ENABLE(GPU_PROCESS)
-RemoteRenderingBackendProxy& WebPage::ensureRemoteRenderingBackendProxy()
+RemoteRenderingBackendProxy& WebPage::ensureRemoteRenderingBackendProxy() LIFETIME_BOUND
 {
     if (!m_remoteRenderingBackendProxy)
         lazyInitialize(m_remoteRenderingBackendProxy, RemoteRenderingBackendProxy::create(*this));

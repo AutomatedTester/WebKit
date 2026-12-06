@@ -53,7 +53,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderCounter);
 using CounterMap = HashMap<AtomString, Ref<CounterNode>>;
 using CounterMaps = SingleThreadWeakHashMap<RenderElement, std::unique_ptr<CounterMap>>;
 
-static CounterNode* makeCounterNode(RenderElement&, const AtomString& identifier, bool alwaysCreateCounter);
+static RefPtr<CounterNode> makeCounterNode(RenderElement&, const AtomString& identifier, bool alwaysCreateCounter);
 
 NODELETE static CounterMaps& counterMaps()
 {
@@ -361,7 +361,7 @@ static CounterInsertionPoint findPlaceForCounter(RenderElement& counterOwner, co
     return { };
 }
 
-static CounterNode* makeCounterNode(RenderElement& renderer, const AtomString& identifier, bool alwaysCreateCounter)
+static RefPtr<CounterNode> makeCounterNode(RenderElement& renderer, const AtomString& identifier, bool alwaysCreateCounter)
 {
     if (renderer.hasCounterNodeMap()) {
         ASSERT(counterMaps().contains(renderer));
@@ -383,10 +383,13 @@ static CounterNode* makeCounterNode(RenderElement& renderer, const AtomString& i
         protect(place.parent)->insertAfter(newNode, place.previousSibling.get(), identifier);
 
     maps.add(renderer, makeUnique<CounterMap>()).iterator->value->add(identifier, newNode.copyRef());
-    renderer.setHasCounterNodeMap(true);
+    if (!renderer.hasCounterNodeMap()) {
+        renderer.setHasCounterNodeMap(true);
+        renderer.view().incrementRenderersWithCounterNodes();
+    }
 
     if (newNode->parent() || renderer.shouldApplyStyleContainment())
-        return newNode.unsafePtr();
+        return newNode;
 
     // Check if some nodes that were previously root nodes should become children of this node now.
     CheckedPtr currentRenderer = &renderer;
@@ -407,7 +410,7 @@ static CounterNode* makeCounterNode(RenderElement& renderer, const AtomString& i
         newNode->insertAfter(*currentCounter, protect(newNode->lastChild()), identifier);
     }
 
-    return newNode.unsafePtr();
+    return newNode;
 }
 
 RenderCounter::RenderCounter(Document& document, const Style::Content::Counter& counter)
@@ -494,6 +497,12 @@ static void destroyCounterNodeWithoutMapRemoval(const AtomString& identifier, Co
         parent->removeChild(node);
 }
 
+void RenderCounter::createCounterNodes(RenderElement& owner)
+{
+    for (auto& identifier : owner.style().usedCounterDirectives().map.keys())
+        makeCounterNode(owner, identifier, false);
+}
+
 void RenderCounter::destroyCounterNodes(RenderElement& owner)
 {
     ASSERT(owner.hasCounterNodeMap());
@@ -503,6 +512,7 @@ void RenderCounter::destroyCounterNodes(RenderElement& owner)
     for (auto& counterMapEntry : *counterMap)
         destroyCounterNodeWithoutMapRemoval(counterMapEntry.key, counterMapEntry.value);
     owner.setHasCounterNodeMap(false);
+    owner.view().decrementRenderersWithCounterNodes();
 }
 
 void RenderCounter::destroyCounterNode(RenderElement& owner, const AtomString& identifier)
@@ -555,12 +565,10 @@ void RenderCounter::rendererStyleChangedSlowCase(RenderElement& renderer, const 
         if (renderer.hasCounterNodeMap())
             RenderCounter::destroyCounterNodes(renderer);
 
-        for (auto& key : newStyle.usedCounterDirectives().map.keys()) {
-            // We must create this node here, because the added node may be a node with no display such as
-            // as those created by the increment or reset directives and the re-layout that will happen will
-            // not catch the change if the node had no children.
-            makeCounterNode(renderer, key, false);
-        }
+        // We must create these nodes here, because the added node may be a node with no display such as
+        // as those created by the increment or reset directives and the re-layout that will happen will
+        // not catch the change if the node had no children.
+        createCounterNodes(renderer);
     }
 }
 

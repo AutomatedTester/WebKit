@@ -24,15 +24,26 @@
 
 #pragma once
 
-#include <WebCore/LoadedFromOpaqueSource.h>
+#include <WebCore/ReferrerPolicy.h>
 #include <wtf/Forward.h>
+#include <wtf/URL.h>
 
 namespace WebCore::CSS {
 
 // Implicit information from the context a url() was parsed with.
 // https://drafts.csswg.org/css-values-4/#fetch-a-style-resource
 struct URLProvenance {
-    LoadedFromOpaqueSource loadedFromOpaqueSource { LoadedFromOpaqueSource::No };
+    // The location of the style sheet containing the url().
+    // https://drafts.csswg.org/cssom/#concept-css-style-sheet-location
+    WTF::URL styleSheetURL { };
+
+    // The referrer policy of the style sheet containing the url().
+    // https://w3c.github.io/webappsec-referrer-policy/#integration-with-css
+    ReferrerPolicy styleSheetReferrerPolicy { ReferrerPolicy::EmptyString };
+
+    // The origin-clean flag of the style sheet containing the url().
+    // https://drafts.csswg.org/cssom/#concept-css-style-sheet-origin-clean-flag
+    bool isStyleSheetOriginClean { true };
 
     bool operator==(const URLProvenance&) const = default;
 };

@@ -75,9 +75,9 @@ public:
 
     NODELETE inline LocalFrameView& frameView() const LIFETIME_BOUND; // Defined in LocalFrameViewInlines.h.
 
-    Layout::InitialContainingBlock& initialContainingBlock() { return m_initialContainingBlock.get(); }
-    const Layout::InitialContainingBlock& initialContainingBlock() const { return m_initialContainingBlock.get(); }
-    Layout::LayoutState& layoutState() { return m_layoutState; }
+    Layout::InitialContainingBlock& initialContainingBlock() LIFETIME_BOUND { return m_initialContainingBlock.get(); }
+    const Layout::InitialContainingBlock& initialContainingBlock() const LIFETIME_BOUND { return m_initialContainingBlock.get(); }
+    Layout::LayoutState& layoutState() LIFETIME_BOUND { return m_layoutState; }
     void updateQuirksMode();
 
     bool needsRepaintHackAfterCompositingLayerUpdateForDebugOverlaysOnly() const { return m_needsRepaintHackAfterCompositingLayerUpdateForDebugOverlaysOnly; };
@@ -140,21 +140,6 @@ public:
 
     NODELETE unsigned pageCount() const;
 
-    // FIXME: These functions are deprecated. No code should be added that uses these.
-    int bestTruncatedAt() const { return m_legacyPrinting.m_bestTruncatedAt; }
-    void setBestTruncatedAt(int y, RenderBoxModelObject* forRenderer, bool forcedBreak = false);
-    int truncatedAt() const { return m_legacyPrinting.m_truncatedAt; }
-    void setTruncatedAt(int y)
-    { 
-        m_legacyPrinting.m_truncatedAt = y;
-        m_legacyPrinting.m_bestTruncatedAt = 0;
-        m_legacyPrinting.m_truncatorWidth = 0;
-        m_legacyPrinting.m_forcedPageBreak = false;
-    }
-    const IntRect& printRect() const LIFETIME_BOUND { return m_legacyPrinting.m_printRect; }
-    void setPrintRect(const IntRect& r) { m_legacyPrinting.m_printRect = r; }
-    // End deprecated functions.
-
     // Notification that this view moved into or out of a native window.
     void setIsInWindow(bool);
 
@@ -184,6 +169,9 @@ public:
     void addCounterNeedingUpdate(RenderCounter&);
     SingleThreadWeakHashSet<RenderCounter> takeCountersNeedingUpdate();
 
+    void addRendererNeedingCounterNodes(RenderElement&);
+    SingleThreadWeakHashSet<RenderElement> takeRenderersNeedingCounterNodes();
+
     bool hasCounterTreeNeedingUpdate() const { return m_hasCounterTreeNeedingUpdate; }
     void setHasCounterTreeNeedingUpdate(bool hasCounterTreeNeedingUpdate) { m_hasCounterTreeNeedingUpdate = hasCounterTreeNeedingUpdate; }
 
@@ -193,6 +181,9 @@ public:
     void incrementRenderersWithPixelMovingFilter() { ++m_renderersWithPixelMovingFilterCount; }
     void decrementRenderersWithPixelMovingFilter() { ASSERT(m_renderersWithPixelMovingFilterCount > 0); --m_renderersWithPixelMovingFilterCount; }
     bool hasRenderersWithPixelMovingFilter() const { return m_renderersWithPixelMovingFilterCount; }
+    void incrementRenderersWithCounterNodes() { ++m_renderersWithCounterNodesCount; }
+    void decrementRenderersWithCounterNodes() { ASSERT(m_renderersWithCounterNodesCount > 0); --m_renderersWithCounterNodesCount; }
+    bool hasRenderersWithCounterNodes() const { return m_renderersWithCounterNodesCount; }
 
     ImageQualityController& imageQualityController() LIFETIME_BOUND;
 
@@ -286,17 +277,6 @@ private:
     mutable std::unique_ptr<Region> m_accumulatedRepaintRegion;
     RenderSelection m_selection;
 
-    // FIXME: Only used by embedded WebViews inside AppKit NSViews.  Find a way to remove.
-    struct LegacyPrinting {
-        int m_bestTruncatedAt { 0 };
-        int m_truncatedAt { 0 };
-        int m_truncatorWidth { 0 };
-        IntRect m_printRect;
-        bool m_forcedPageBreak { false };
-    };
-    LegacyPrinting m_legacyPrinting;
-    // End deprecated members.
-
     NODELETE bool shouldUsePrintingLayout() const;
 
     const std::unique_ptr<ImageQualityController> m_imageQualityController;
@@ -307,9 +287,11 @@ private:
     bool m_hasQuotesNeedingUpdate { false };
 
     SingleThreadWeakHashSet<RenderCounter> m_countersNeedingUpdate;
+    SingleThreadWeakHashSet<RenderElement> m_renderersNeedingCounterNodes;
     bool m_hasCounterTreeNeedingUpdate { false };
     unsigned m_renderersWithOutlineCount { 0 };
     unsigned m_renderersWithPixelMovingFilterCount { 0 };
+    unsigned m_renderersWithCounterNodesCount { 0 };
     bool m_needsRepaintHackAfterCompositingLayerUpdateForDebugOverlaysOnly { false };
     bool m_needsEventRegionUpdateForNonCompositedFrame { false };
 

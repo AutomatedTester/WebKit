@@ -400,6 +400,7 @@
 
 #if ENABLE(WEB_AUDIO)
 #include "AudioContext.h"
+#include "AudioWorkletGlobalScope.h"
 #include "WaveShaperDSPKernel.h"
 #endif
 
@@ -692,6 +693,7 @@ void Internals::resetToConsistentState(Page& page)
         return;
 
     localMainFrame->setTextZoomFactor(1.0f);
+    localMainFrame->loader().setDocumentVisualUpdatesAllowed(true);
 
     page.setCompositingPolicyOverride(WebCore::CompositingPolicy::Normal);
 
@@ -835,7 +837,7 @@ void Internals::resetToConsistentState(Page& page)
 
     Paint::TextPainter::setForceUseGlyphDisplayListForTesting(false);
 
-#if ENABLE(DAMAGE_TRACKING)
+#if ENABLE(DAMAGE_TESTING)
     page.chrome().client().resetDamageHistoryForTesting();
 #endif
 
@@ -890,7 +892,7 @@ Internals::Internals(Document& document)
 
     Scrollbar::setShouldUseFixedPixelsPerLineStepForTesting(true);
 
-#if ENABLE(DAMAGE_TRACKING)
+#if ENABLE(DAMAGE_TESTING)
     document.page()->chrome().client().resetDamageHistoryForTesting();
 #endif
 
@@ -1028,7 +1030,7 @@ String Internals::description(JSC::JSValue value)
 
 void Internals::log(const String& value)
 {
-    SAFE_WTFLOGALWAYS("%s", value.utf8());
+    SAFE_WTFLOGALWAYS("%s", makeUTF8CString(value));
 }
 
 bool Internals::isPreloaded(const String& url)
@@ -3728,6 +3730,11 @@ bool Internals::isBaseAudioContextAlive(uint64_t contextID)
     ASSERT(contextID);
     return BaseAudioContext::isContextAlive(contextID);
 }
+
+bool Internals::hasAudioWorkletGlobalScope(const Document& document)
+{
+    return AudioWorkletGlobalScope::hasScopeForDocument(document.identifier());
+}
 #endif // ENABLE(WEB_AUDIO)
 
 unsigned Internals::numberOfIntersectionObservers(const Document& document) const
@@ -4562,6 +4569,16 @@ ExceptionOr<void> Internals::setFixedLayoutSize(int width, int height)
         return Exception { ExceptionCode::InvalidAccessError };
 
     protect(document->view())->setFixedLayoutSize(IntSize(width, height));
+    return { };
+}
+
+ExceptionOr<void> Internals::setVisualUpdatesAllowed(bool allowed)
+{
+    RefPtr document = contextDocument();
+    if (!document || !document->frame())
+        return Exception { ExceptionCode::InvalidAccessError };
+
+    protect(document->frame())->loader().setDocumentVisualUpdatesAllowed(allowed);
     return { };
 }
 
@@ -6720,7 +6737,7 @@ String Internals::createTemporaryFile(const String& name, const String& contents
     if (!file)
         return nullString();
 
-    file.write(byteCast<uint8_t>(contents.utf8().span()));
+    file.write(utf8Bytes(contents));
     return path;
 }
 
@@ -6943,7 +6960,7 @@ void Internals::setPageHasRefreshControllerForTesting(bool hasRefreshController)
 
 String Internals::userVisibleString(const DOMURL& url)
 {
-    return WTF::URLHelpers::userVisibleURL(url.href().string().utf8().span());
+    return WTF::URLHelpers::userVisibleURL(makeUTF8CString(url.href().string()).span());
 }
 
 #endif
@@ -7958,7 +7975,7 @@ void Internals::hasServiceWorkerRegistration(const String& clientURL, HasRegistr
 
     URL parsedURL = contextDocument->encodingParseURL(clientURL);
 
-    return protect(ServiceWorkerProvider::singleton().serviceWorkerConnection())->matchRegistration(SecurityOriginData { contextDocument->topOrigin().data() }, parsedURL, [promise = WTF::move(promise)] (auto&& result) mutable {
+    return ServiceWorkerProvider::singleton().serviceWorkerConnection()->matchRegistration(SecurityOriginData { contextDocument->topOrigin().data() }, parsedURL, [promise = WTF::move(promise)](auto&& result) mutable {
         promise.resolve(!!result);
     });
 }
@@ -7972,7 +7989,7 @@ void Internals::terminateServiceWorker(ServiceWorker& worker, DOMPromiseDeferred
 
 void Internals::whenServiceWorkerIsTerminated(ServiceWorker& worker, DOMPromiseDeferred<void>&& promise)
 {
-    return protect(ServiceWorkerProvider::singleton().serviceWorkerConnection())->whenServiceWorkerIsTerminatedForTesting(worker.identifier(), [promise = WTF::move(promise)]() mutable {
+    return ServiceWorkerProvider::singleton().serviceWorkerConnection()->whenServiceWorkerIsTerminatedForTesting(worker.identifier(), [promise = WTF::move(promise)] mutable {
         promise.resolve();
     });
 }
@@ -8550,7 +8567,7 @@ bool Internals::hasSandboxMachLookupAccessToGlobalName(const String& process, co
     else
         RELEASE_ASSERT_NOT_REACHED();
 
-    return !sandboxCheck(pid, "mach-lookup", static_cast<enum sandbox_filter_type>(SANDBOX_FILTER_GLOBAL_NAME | SANDBOX_CHECK_NO_REPORT), service.utf8());
+    return !sandboxCheck(pid, "mach-lookup", static_cast<enum sandbox_filter_type>(SANDBOX_FILTER_GLOBAL_NAME | SANDBOX_CHECK_NO_REPORT), makeUTF8CString(service));
 #else
     UNUSED_PARAM(process);
     UNUSED_PARAM(service);
@@ -8567,7 +8584,7 @@ bool Internals::hasSandboxMachLookupAccessToXPCServiceName(const String& process
     else
         RELEASE_ASSERT_NOT_REACHED();
 
-    return !sandboxCheck(pid, "mach-lookup", static_cast<enum sandbox_filter_type>(SANDBOX_FILTER_XPC_SERVICE_NAME | SANDBOX_CHECK_NO_REPORT), service.utf8());
+    return !sandboxCheck(pid, "mach-lookup", static_cast<enum sandbox_filter_type>(SANDBOX_FILTER_XPC_SERVICE_NAME | SANDBOX_CHECK_NO_REPORT), makeUTF8CString(service));
 #else
     UNUSED_PARAM(process);
     UNUSED_PARAM(service);
@@ -9543,7 +9560,7 @@ Vector<String> Internals::activeQuirkNames() const
     return document->quirks().activeQuirkNames();
 }
 
-#if ENABLE(DAMAGE_TRACKING)
+#if ENABLE(DAMAGE_TESTING)
 ExceptionOr<Vector<Internals::FrameDamage>> Internals::getFrameDamageHistory() const
 {
     RefPtr document = contextDocument();

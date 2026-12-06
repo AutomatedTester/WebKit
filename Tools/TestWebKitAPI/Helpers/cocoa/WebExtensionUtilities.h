@@ -51,7 +51,7 @@ NS_SWIFT_UI_ACTOR
 - (instancetype)initWithManifest:(NSDictionary<NSString *, id> *)manifest resources:(nullable NSDictionary<NSString *, id> *)resources;
 - (instancetype)initWithManifest:(NSDictionary<NSString *, id> *)manifest resources:(nullable NSDictionary<NSString *, id> *)resources extensionControllerConfiguration:(nullable WKWebExtensionControllerConfiguration *)configuration usesEnhancedSecurity:(BOOL)usesEnhancedSecurity;
 
-// The equivalent of Util::shouldEnableSiteIsolationForWebExtensionsTest for callers that cannot reach C++ globals, such as Swift.
+// Whether managers and tabs created afterwards enable site isolation.
 @property (class, nonatomic) BOOL shouldEnableSiteIsolation;
 
 @property (nonatomic, strong) WKWebExtension *extension;
@@ -94,9 +94,7 @@ NS_SWIFT_UI_ACTOR
 - (void)unload;
 
 - (void)run NS_SWIFT_UNAVAILABLE("Spins the run loop; use run() async instead.");
-- (void)runForTimeInterval:(NSTimeInterval)interval NS_SWIFT_UNAVAILABLE("Spins the run loop; add an async variant instead.");
 - (id)runUntilTestMessage:(NSString *)message NS_SWIFT_UNAVAILABLE("Spins the run loop; use waitForTestMessage(_:) async instead.");
-- (void)runUntilContextError NS_SWIFT_UNAVAILABLE("Spins the run loop; use waitForContextError() async instead.");
 
 - (void)runWithCompletionHandler:(void (^)(NSError * _Nullable error))completionHandler;
 - (void)waitForTestMessage:(NSString *)message completionHandler:(void (^)(id _Nullable argument, NSError * _Nullable error))completionHandler NS_SWIFT_NAME(waitForTestMessage(_:completionHandler:));
@@ -224,8 +222,6 @@ namespace TestWebKitAPI::Util {
 inline NSString * _Nonnull constructScript(NSArray * _Nonnull lines) { return [lines componentsJoinedByString:@"\n"]; }
 
 #endif
-
-extern bool shouldEnableSiteIsolationForWebExtensionsTest;
 
 RetainPtr<TestWebExtensionManager> parseExtension(NSDictionary * _Nonnull manifest, NSDictionary * _Nonnull resources, WKWebExtensionControllerConfiguration * _Nullable = nil, BOOL usesEnhancedSecurity = NO);
 RetainPtr<TestWebExtensionManager> loadExtension(NSDictionary * _Nonnull manifest, NSDictionary * _Nonnull resources, WKWebExtensionControllerConfiguration * _Nullable = nil, BOOL usesEnhancedSecurity = NO);

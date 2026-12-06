@@ -116,7 +116,6 @@
 #include "RenderLineBreak.h"
 #include "RenderListBox.h"
 #include "RenderListItem.h"
-#include "RenderListOutsideMarker.h"
 #include "RenderMathMLBlock.h"
 #include "RenderObjectInlines.h"
 #include "RenderSVGInlineText.h"
@@ -284,8 +283,8 @@ AccessibilityObject* AccessibilityRenderObject::parentObject() const
     // FIXME: This compiler directive can be removed after https://bugs.webkit.org/show_bug.cgi?id=282117 is fixed.
     RefPtr node = this->node();
     if (RefPtr parentNode = composedParentIgnoringDocumentFragments(node.get())) {
-        if (RefPtr parent = cache->getOrCreate(*parentNode))
-            return parent.unsafeGet();
+        if (auto* parent = cache->getOrCreate(*parentNode))
+            return parent;
     }
 
     if (CheckedPtr renderElement = dynamicDowncast<RenderElement>(m_renderer.get()); renderElement && renderElement->isBeforeOrAfterContent()) {
@@ -293,8 +292,8 @@ AccessibilityObject* AccessibilityRenderObject::parentObject() const
         // and ::after as children, so we must match that here by making sure ::before and ::after regard the
         // generating element as their parent rather than their "natural" render tree parent. This avoids
         // a parent-child mismatch which can cause issues for ATs.
-        if (RefPtr parent = cache->getOrCreate(protect(renderElement->generatingElement())))
-            return parent.unsafeGet();
+        if (auto* parent = cache->getOrCreate(protect(renderElement->generatingElement())))
+            return parent;
     }
 #endif // !USE(ATSPI)
 
@@ -302,7 +301,7 @@ AccessibilityObject* AccessibilityRenderObject::parentObject() const
     if (m_renderer->isListMarkerBox()) {
         if (CheckedPtr listItem = RenderListItem::listItemForMarker(protect(*m_renderer))) {
             if (RefPtr parent = cache->getOrCreate(*listItem); parent && parent->isListItem())
-                return parent.unsafeGet();
+                return cache->get(*listItem);
         }
     }
 
@@ -362,7 +361,7 @@ bool AccessibilityRenderObject::isOffScreen() const
     return viewRect.isEmpty();
 }
 
-Element* AccessibilityRenderObject::anchorElement() const
+RefPtr<Element> AccessibilityRenderObject::anchorElement() const
 {
     if (!m_renderer)
         return AccessibilityNodeObject::anchorElement();
@@ -383,12 +382,12 @@ Element* AccessibilityRenderObject::anchorElement() const
     // Search up the DOM tree for an anchor element.
     // NOTE: this assumes that any non-image with an anchor is an HTMLAnchorElement.
     for (RefPtr node = currentRenderer->node(); node; node = node->parentNode()) {
-        if (auto* anchor = dynamicDowncast<HTMLAnchorElement>(node.get()))
+        if (RefPtr anchor = dynamicDowncast<HTMLAnchorElement>(*node))
             return anchor;
 
         RefPtr object = cache ? cache->getOrCreate(*node) : nullptr;
         if (object && object->isLink())
-            return dynamicDowncast<Element>(node.unsafeGet());
+            return dynamicDowncast<Element>(WTF::move(node));
     }
 
     return nullptr;
@@ -414,7 +413,7 @@ String AccessibilityRenderObject::textUnderElement(TextUnderElementMode mode) co
     if (CheckedPtr fileUpload = dynamicDowncast<RenderFileUploadControl>(*m_renderer))
         return fileUpload->buttonValue();
 
-    if (CheckedPtr markerInlineBox = m_renderer->parent(); is<RenderText>(*m_renderer) && markerInlineBox && markerInlineBox->style().isListMarkerStyle()) {
+    if (CheckedPtr markerInlineBox = m_renderer->parent(); is<RenderText>(*m_renderer) && markerInlineBox && markerInlineBox->isInlineBox() && markerInlineBox->style().isListMarkerStyle()) {
         if (mode.includeListMarkers == IncludeListMarkerText::Yes)
             return downcast<RenderText>(*m_renderer).text();
         return { };
@@ -915,7 +914,7 @@ void AccessibilityRenderObject::labelText(Vector<AccessibilityText>& textOrder) 
     AccessibilityNodeObject::labelText(textOrder);
 }
 
-AccessibilityObject* AccessibilityRenderObject::titleUIElement() const
+RefPtr<AXCoreObject> AccessibilityRenderObject::titleUIElement() const
 {
     if (is<RenderTableCell>(m_renderer.get())) {
         // Try to find if the first cell in this row is a <th>. If it is,
@@ -953,7 +952,7 @@ AccessibilityObject* AccessibilityRenderObject::titleUIElement() const
         return cache ? cache->getOrCreate(*headerCell) : nullptr;
     }
 
-    return downcast<AccessibilityObject>(AccessibilityNodeObject::titleUIElement());
+    return AccessibilityNodeObject::titleUIElement();
 }
 
 bool AccessibilityRenderObject::isAllowedChildOfTree() const
@@ -1574,14 +1573,6 @@ AXTextRuns AccessibilityRenderObject::textRuns()
             return { };
     }
 
-    for (CheckedPtr ancestor = renderText->parent(); ancestor && !ancestor->element(); ancestor = ancestor->parent()) {
-        // A marker that needs renderers for its content (a synthesized glyph, bidi text, or a `content`
-        // value) puts them in an anonymous inline-block inside the outside marker, and that anonymous
-        // style carries no pseudo type for the ::marker case above to catch. We do so here instead.
-        if (ancestor->isOutsideListMarker())
-            return { };
-    }
-
     // FIXME: Need to handle PseudoElementType::FirstLetter. Right now, it will be chopped off from the other
     // other text in the line, and AccessibilityRenderObject::computeIsIgnored ignores the
     // first-letter RenderText, meaning we can't recover it later by combining text across AX objects.
@@ -1621,11 +1612,13 @@ AXTextRuns AccessibilityRenderObject::textRuns()
         if (text.isEmpty())
             return;
 
+        String untransformedText;
         CheckedRef textBoxStyle = textBox->style();
         if (textBoxStyle->textTransform().contains(Style::TextTransformValue::FullSizeKana)) {
             // We don't want to serve transformed kana text to AT since it is a visual affordance.
             // Using the original text from the renderer provides the untransformed string.
-            text = protect(textBox->renderer())->originalText().substring(textBox->start(), textBox->length());
+            untransformedText = protect(textBox->renderer())->originalText().substring(textBox->start(), textBox->length());
+            text = untransformedText;
         }
 
         bool collapseTabs = textBoxStyle->collapseWhiteSpace();
@@ -2333,7 +2326,7 @@ RefPtr<AccessibilityObject> AccessibilityRenderObject::elementAccessibilityHitTe
             }
 
             if (listBoxOption && !listBoxOption->isIgnored())
-                return listBoxOption.unsafeGet();
+                return listBoxOption;
 
             CheckedPtr cache = axObjectCache();
             return cache ? cache->getOrCreate(*renderListBox) : nullptr;
@@ -2424,11 +2417,11 @@ bool AccessibilityRenderObject::renderObjectIsObservable(RenderObject& renderer)
     return contentEditableAttributeIsEnabled(*element) || hasRole(*element, "textbox"_s);
 }
 
-AccessibilityObject* AccessibilityRenderObject::observableObject() const
+RefPtr<AccessibilityObject> AccessibilityRenderObject::observableObject() const
 {
     // This allows the table to be the one who sends notifications about tables.
     if (RefPtr parentTable = parentTableIfExposedTableRow())
-        return dynamicDowncast<AccessibilityObject>(parentTable.unsafeGet());
+        return dynamicDowncast<AccessibilityObject>(WTF::move(parentTable));
 
     // Find the object going up the parent chain that is used in accessibility to monitor certain notifications.
     for (CheckedPtr renderer = this->renderer(); renderer && renderer->node(); renderer = renderer->parent()) {
@@ -2753,7 +2746,7 @@ void AccessibilityRenderObject::addTextFieldChildren()
 
 bool AccessibilityRenderObject::isSVGImage() const
 {
-    return remoteSVGRootElement(CreateIfNecessary::Yes);
+    return !!remoteSVGRootElement(CreateIfNecessary::Yes);
 }
 
 void AccessibilityRenderObject::detachRemoteSVGRoot()
@@ -2762,7 +2755,7 @@ void AccessibilityRenderObject::detachRemoteSVGRoot()
         root->setParent(nullptr);
 }
 
-AccessibilitySVGObject* AccessibilityRenderObject::remoteSVGRootElement(CreateIfNecessary createIfNecessary) const
+RefPtr<AccessibilitySVGObject> AccessibilityRenderObject::remoteSVGRootElement(CreateIfNecessary createIfNecessary) const
 {
     CheckedPtr renderImage = dynamicDowncast<RenderImage>(renderer());
     if (!renderImage)
@@ -2800,7 +2793,7 @@ AccessibilitySVGObject* AccessibilityRenderObject::remoteSVGRootElement(CreateIf
 
     RefPtr rootSVGObject = createIfNecessary == CreateIfNecessary::Yes ? cache->getOrCreate(*rendererRoot) : cache->get(rendererRoot.get());
     AX_ASSERT(createIfNecessary == CreateIfNecessary::No || rootSVGObject);
-    return dynamicDowncast<AccessibilitySVGObject>(rootSVGObject.unsafeGet());
+    return dynamicDowncast<AccessibilitySVGObject>(WTF::move(rootSVGObject));
 }
 
 void AccessibilityRenderObject::addRemoteSVGChildren()

@@ -154,6 +154,7 @@ BasicBlock* CloneHelper::cloneBlock(BasicBlock* const block, NOESCAPE const Cust
     CLONE_STATUS(ArithPow, Common) \
     CLONE_STATUS(ArithRandom, Common) \
     CLONE_STATUS(ArithRound, Common) \
+    CLONE_STATUS(ArithSign, Common) \
     CLONE_STATUS(ArithSqrt, Common) \
     CLONE_STATUS(ArithSub, Common) \
     CLONE_STATUS(ArithTrunc, Common) \
@@ -299,6 +300,7 @@ BasicBlock* CloneHelper::cloneBlock(BasicBlock* const block, NOESCAPE const Cust
     CLONE_STATUS(NewArrayWithButterfly, Common) \
     CLONE_STATUS(NewArrayWithSize, Common) \
     CLONE_STATUS(NewArrayWithSpread, Common) \
+    CLONE_STATUS(NewButterflyWithSize, Common) \
     CLONE_STATUS(NewFunction, Common) \
     CLONE_STATUS(NewInternalFieldObject, Common) \
     CLONE_STATUS(NewPromise, Common) \

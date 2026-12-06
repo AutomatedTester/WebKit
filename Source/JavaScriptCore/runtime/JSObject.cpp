@@ -2445,6 +2445,10 @@ bool JSObject::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Proper
     return true;
 }
 
+// The DeleteByVal IC inlines this for FinalObjectType and ArrayType. A subclass of JSArray that overrides it must use DerivedArrayType.
+static_assert(JSFinalObject::deletePropertyByIndex == JSObject::deletePropertyByIndex);
+static_assert(JSArray::deletePropertyByIndex == JSObject::deletePropertyByIndex);
+
 bool JSObject::deletePropertyByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned i)
 {
     VM& vm = globalObject->vm();
@@ -4432,7 +4436,7 @@ constexpr unsigned butterflyInButterflySpace = 10; // out-of-line only: in vm.au
 constexpr unsigned butterflyOutOfLineStorageIsZeroFilled = 11; // out-of-line only
 constexpr unsigned structureIsDictionary = 12;
 constexpr unsigned structureIsUncacheableDictionary = 13; // the kind flattenDictionaryStructure() renumbers
-constexpr unsigned structureHasBeenFlattenedBefore = 14; // ineligible for further flattening
+constexpr unsigned structureHasBeenFlattenedBefore = 14;
 constexpr unsigned structureInlineCapacity = 15; // saturated to 4 bits
 }
 

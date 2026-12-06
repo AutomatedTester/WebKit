@@ -164,6 +164,18 @@ auto RemoteImageBufferSet::frontBufferSendRightForExternalRead(const Vector<uint
     return { WTF::move(*sendRight), bufferIdentifier };
 }
 
+RemoteImageBufferSet::ExternalReadResult RemoteImageBufferSet::frontBufferSurfaceForExternalRead(const Vector<uint64_t>& alreadyMappedBuffers)
+{
+    auto [sendRight, bufferIdentifier, isBusy] = frontBufferSendRightForExternalRead(alreadyMappedBuffers);
+    if (!sendRight)
+        return { nullptr, bufferIdentifier, isBusy };
+
+    RetainPtr surface = adoptCF(IOSurfaceLookupFromMachPort(sendRight->sendRight()));
+    if (!surface)
+        return { };
+
+    return { WTF::move(surface), bufferIdentifier };
+}
 #endif
 
 #if ENABLE(MODEL_PROCESS) && ENABLE(SPATIAL_PORTAL)
@@ -236,7 +248,7 @@ void RemoteImageBufferSet::ensureBufferForDisplay(ImageBufferSetPrepareBufferFor
             stream << "size " << m_configuration.logicalSize << " scale " << m_configuration.resolutionScale << " colorSpace " << m_configuration.colorSpace
                 << " pixelFormat " << m_configuration.bufferFormat.pixelFormat << " lossless " << (m_configuration.bufferFormat.useLosslessCompression == WebCore::UseLosslessCompression::Yes)
                 << " renderingMode " << m_configuration.renderingMode << " renderingPurpose " << m_configuration.renderingPurpose;
-            RELEASE_LOG_ERROR(RemoteLayerBuffers, "RemoteImageBufferSet %" PRIu64 " failed to allocate front buffer: %" PUBLIC_LOG_STRING, m_identifier.toUInt64(), stream.release().utf8());
+            RELEASE_LOG_ERROR(RemoteLayerBuffers, "RemoteImageBufferSet %" PRIu64 " failed to allocate front buffer: %" PUBLIC_LOG_STRING, m_identifier.toUInt64(), makeUTF8CString(stream.release()));
         }
         m_frontBufferIsCleared = true;
     }

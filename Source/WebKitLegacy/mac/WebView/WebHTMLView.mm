@@ -75,6 +75,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <WebCore/CSSStyleProperties.h>
 #import <WebCore/CachedImage.h>
+#import <WebCore/CachedImageClient.h>
 #import <WebCore/CachedResourceClient.h>
 #import <WebCore/Chrome.h>
 #import <WebCore/ColorMac.h>
@@ -2513,22 +2514,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 
 - (CGFloat)_adjustedBottomOfPageWithTop:(CGFloat)top bottom:(CGFloat)bottom limit:(CGFloat)bottomLimit
 {
-    RefPtr frame = core([self _frame]);
-    if (!frame)
-        return bottom;
-
-    RefPtr view = frame->view();
-    if (!view)
-        return bottom;
-
-    float newBottom;
-    view->adjustPageHeightDeprecated(&newBottom, top, bottom, bottomLimit);
-
-    // If the new bottom is equal to the old bottom (when both are treated as floats), we just return the original
-    // bottom. This prevents rounding errors that can occur when converting newBottom to a double.
-    if (WTF::areEssentiallyEqual(static_cast<float>(bottom), newBottom))
-        return bottom;
-    return newBottom;
+    return bottom;
 }
 
 #if PLATFORM(IOS_FAMILY)
@@ -3960,7 +3946,7 @@ static BOOL currentScrollIsBlit(NSView *clipView)
 
 #ifdef LOG_TIMES
     double thisTime = CFAbsoluteTimeGetCurrent() - start;
-    LOG(Timing, "%s draw seconds = %f", widget->part()->baseURL().URL().utf8(), thisTime);
+    LOG(Timing, "%s draw seconds = %f", makeUTF8CString(widget->part()->baseURL().URL()), thisTime);
 #endif
 
 #if PLATFORM(MAC)
@@ -4741,17 +4727,15 @@ static RefPtr<WebCore::KeyboardEvent> currentKeyboardEvent(WebCore::LocalFrame* 
     return YES;
 }
 
-// This is needed for the case where the webview is embedded in the view that's being printed.
-// It shouldn't be called when the webview is being printed directly.
+// AppKit calls this when the webview is embedded in the view being printed. Entering print mode
+// applies print styles. Page breaks are left to AppKit.
 - (void)adjustPageHeightNew:(CGFloat *)newBottom top:(CGFloat)oldTop bottom:(CGFloat)oldBottom limit:(CGFloat)bottomLimit
 {
-    // This helps when we print as part of a larger print process.
-    // If the WebHTMLView itself is what we're printing, then we will never have to do this.
     BOOL wasInPrintingMode = _private->printing;
     if (!wasInPrintingMode)
         [self _setPrinting:YES minimumPageLogicalWidth:0 logicalHeight:0 originalPageWidth:0 originalPageHeight:0 maximumShrinkRatio:0 adjustViewSize:NO paginateScreenContent:[self _isInScreenPaginationMode]];
 
-    *newBottom = [self _adjustedBottomOfPageWithTop:oldTop bottom:oldBottom limit:bottomLimit];
+    *newBottom = oldBottom;
 
     if (!wasInPrintingMode) {
         NSPrintOperation *currenPrintOperation = [NSPrintOperation currentOperation];
@@ -6565,7 +6549,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 #if PLATFORM(MAC)
     if (isAttributedString) {
         // FIXME: We ignore most attributes from the string, so an input method cannot specify e.g. a font or a glyph variation.
-        text = [string string];
+        text = [checked_objc_cast<NSAttributedString>(string) string];
         NSString *rangeString = [string attribute:NSTextInputReplacementRangeAttributeName atIndex:0 longestEffectiveRange:0 inRange:NSMakeRange(0, [text length])];
         LOG(TextInput, "    ReplacementRange: %@", rangeString);
         // The AppKit adds a 'secret' property to the string that contains the replacement range.
@@ -6681,7 +6665,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
         registerUndoGroup = WebCore::shouldRegisterInsertionUndoGroup(checked_objc_cast<NSAttributedString>(string));
         // FIXME: We ignore most attributes from the string, so for example inserting from Character Palette loses font and glyph variation data.
         // It does not look like any input methods ever use insertText: with attributes other than NSTextInputReplacementRangeAttributeName.
-        text = [string string];
+        text = [checked_objc_cast<NSAttributedString>(string) string];
         NSString *rangeString = [string attribute:NSTextInputReplacementRangeAttributeName atIndex:0 longestEffectiveRange:0 inRange:NSMakeRange(0, [text length])];
         LOG(TextInput, "    ReplacementRange: %@", rangeString);
         if (rangeString) {

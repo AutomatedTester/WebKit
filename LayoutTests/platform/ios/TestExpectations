@@ -36,6 +36,7 @@ system-preview [ Pass ]
 remote-layer-tree [ Pass ]
 swipe [ Pass ]
 webanimations/threaded-animations [ Pass ]
+webanimations/threaded-animations/mac [ Skip ]
 
 fast/events/ios [ Pass ]
 fast/events/ios/single-tap-verify-user-gesture.html [ Skip ]
@@ -1166,6 +1167,7 @@ svg/custom/viewBox-hit.svg [ Skip ]
 svg/text/foreignObject-repaint.xml [ Skip ]
 svg/text/select-text-svgfont.html [ Skip ]
 svg/text/selection-doubleclick.svg [ Skip ]
+svg/text/selection-repaint-rect.html [ Skip ]
 svg/text/selection-tripleclick.svg [ Skip ]
 imported/w3c/web-platform-tests/css/css-shadow/part/invalidation-part-pseudo.html [ Skip ]
 imported/w3c/web-platform-tests/html/semantics/forms/the-select-element/customizable-select/selectedcontent-list-box-pick.html [ Skip ]
@@ -3999,6 +4001,7 @@ imported/w3c/web-platform-tests/html/canvas/element/manual/line-styles/canvas_li
 imported/w3c/web-platform-tests/html/canvas/element/manual/line-styles/lineto_a.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/html/canvas/element/manual/the-canvas-state/canvas_state_restore_001.htm [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/html/canvas/element/manual/transformations/canvas_transformations_reset_001.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/html/canvas/element/manual/imagebitmap/createImageBitmap-svg-resize.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/html/canvas/element/manual/transformations/canvas_transformations_scale_001.htm [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/html/canvas/element/manual/transformations/transform_a.html [ ImageOnlyFailure ]
 
@@ -5103,6 +5106,9 @@ imported/w3c/web-platform-tests/css/filter-effects/filter-function/filter-functi
 imported/w3c/web-platform-tests/css/filter-effects/filter-function/filter-function-repeating-radial-gradient.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/filter-effects/backdrop-filter-plus-mask-large.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/filter-effects/filters-drop-shadow-003.html [ Pass ImageOnlyFailure ]
+
+# Canvas content is upscaled from a 1x backing store at device scale 2, blurring the edge of the square.
+imported/w3c/web-platform-tests/css/filter-effects/fecolormatrix-display-p3.html [ ImageOnlyFailure ]
 
 http/tests/site-isolation/mouse-events/ [ Skip ]
 webkit.org/b/257904 http/tests/site-isolation/draw-after-navigation.html [ Skip ]
@@ -7512,7 +7518,6 @@ webkit.org/b/231959 imported/w3c/web-platform-tests/html/canvas/element/manual/w
 webkit.org/b/231959 imported/w3c/web-platform-tests/html/canvas/element/manual/wide-gamut-canvas/canvas-display-p3-drawImage-video.html [ Pass ]
 imported/w3c/web-platform-tests/html/canvas/element/manual/wide-gamut-canvas/canvas-display-p3-pattern-canvas.html [ Pass ]
 imported/w3c/web-platform-tests/html/canvas/element/manual/wide-gamut-canvas/canvas-display-p3-pattern-image.html [ Pass ]
-imported/w3c/web-platform-tests/html/canvas/element/manual/wide-gamut-canvas/canvas-display-p3-settings.html [ Pass ]
 imported/w3c/web-platform-tests/html/canvas/element/wide-gamut-canvas/2d.color.space.p3.fillText.html [ Pass ]
 imported/w3c/web-platform-tests/html/canvas/element/wide-gamut-canvas/2d.color.space.p3.fillText.shadow.html [ Pass ]
 imported/w3c/web-platform-tests/html/canvas/element/wide-gamut-canvas/2d.color.space.p3.strokeText.html [ Pass ]
@@ -8921,8 +8926,6 @@ fast/forms/ios/insert-autofill-suggestion.html [ Failure ] # webkit.org/b/318249
 fast/forms/ios/suppress-software-keyboard-while-focusing-input.html [ Failure ] # webkit.org/b/318249
 webkit.org/b/326103 editing/selection/ios/do-not-hide-selection-in-visible-field.html [ Failure ]
 editing/selection/ios/update-selection-after-iframe-scroll.html [ Timeout ] # webkit.org/b/318250
-fast/events/ios/autocorrect-with-apostrophe.html [ Timeout ] # webkit.org/b/318251
-fast/events/ios/do-not-show-keyboard-when-focusing-after-blur.html [ Pass Failure Timeout ] # webkit.org/b/318251
 fast/forms/ios/hide-keyboard-on-node-removal.html [ Timeout ] # webkit.org/b/318252
 fast/forms/ios/zoom-to-reveal-focused-element-after-delay.html [ Timeout ] # webkit.org/b/318252
 editing/caret/ios/place-caret-after-autocorrected-word.html [ Pass Failure Timeout ] # webkit.org/b/318253, rdar://177981437
@@ -9319,11 +9322,6 @@ imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-blob-timecode.
 imported/w3c/web-platform-tests/paint-timing/fcp-only/fcp-video-frame.html [ Failure ] # rdar://178008235
 
 imported/w3c/web-platform-tests/preload/preload-referrer-policy.html [ Failure ] # rdar://178008433
-
-# After these upgrade-insecure-requests tests, later subresource loads from http://web-platform.test:8800
-# go out over TLS, so the tests that follow on the same simulator fail.
-imported/w3c/web-platform-tests/referrer-policy/generic/iframe-upgrade-request-to-cross-origin.sub.html [ Skip ]
-imported/w3c/web-platform-tests/referrer-policy/generic/iframe-upgrade-request-to-same-origin.sub.https.html [ Skip ]
 
 imported/w3c/web-platform-tests/service-workers/service-worker/controlled-iframe-postMessage.https.html [ Failure ] # rdar://178008306
 
@@ -10257,24 +10255,6 @@ webkit.org/b/325029 [ Release ] http/wpt/user-activation/bless.html [ Pass Failu
 webkit.org/b/325029 [ Release ] http/wpt/user-activation/bless-edge-cases.sub.html [ Pass Failure ]
 webkit.org/b/325029 [ Release ] http/wpt/user-activation/bless-nested.sub.html [ Pass Failure ]
 
-# webkit.org/b/324372 [ EWS UAT ] [ iOS 27 ] 11X fast/text-extraction/ (layout-tests) are constant timeouts
-fast/text-extraction/debug-text-extraction-all-container-uids.html [ Timeout ]
-fast/text-extraction/debug-text-extraction-basic.html [ Timeout ]
-fast/text-extraction/debug-text-extraction-click-offscreen-element.html [ Timeout ]
-fast/text-extraction/debug-text-extraction-data-detectors.html [ Timeout ]
-fast/text-extraction/debug-text-extraction-form-controls-2.html [ Timeout ]
-fast/text-extraction/debug-text-extraction-hidden-radio-checkbox.html [ Timeout ]
-fast/text-extraction/debug-text-extraction-markdown.html [ Timeout ]
-fast/text-extraction/debug-text-extraction-max-depth-no-crash.html [ Timeout ]
-fast/text-extraction/debug-text-extraction-offscreen-password-fields.html [ Timeout ]
-fast/text-extraction/debug-text-extraction-shorten-urls.html [ Timeout ]
-fast/text-extraction/text-extraction-scroll-to-next-page.html [ Timeout ]
-fast/text-extraction/debug-text-extraction-autofilled-attributes.html [ Timeout ]
-fast/text-extraction/debug-text-extraction-highlight-text.html [ Timeout ]
-fast/text-extraction/debug-text-extraction-offscreen-button.html [ Timeout ]
-fast/text-extraction/debug-text-extraction-body-shadow-root.html [ Pass Timeout ]
-fast/text-extraction/debug-text-extraction-lightweight.html [ Pass Timeout ]
-
 webkit.org/b/325809 fast/scrolling/ios/overflow-scrolling-touch-enabled-stacking.html [ Pass ImageOnlyFailure ]
 
 webkit.org/b/325810 editing/async-clipboard/clipboard-change-data-while-getting-type.html [ Pass Timeout ]
@@ -10297,21 +10277,11 @@ fast/media/mq-any-pointer-matchMedia.html [ Failure ]
 fast/media/mq-any-pointer-styling.html [ Failure ]
 fast/text/combining-mark-on-space-paint-offset.html [ Failure ]
 js/dom/navigator-maxtouchpoints.html [ Failure ]
-fast/text-extraction/debug-text-extraction-autofill-button.html [ Skip ]
-fast/text-extraction/debug-text-extraction-bare-images.html [ Skip ]
-fast/text-extraction/debug-text-extraction-covered-button.html [ Skip ]
-fast/text-extraction/debug-text-extraction-interactions.html [ Skip ]
-fast/text-extraction/debug-text-extraction-markup.html [ Skip ]
-fast/text-extraction/debug-text-extraction-svg-sprite-sheet.html [ Skip ]
 http/tests/cookies/max-partitioned-cookies.https.html [ Skip ]
-http/tests/text-extraction/debug-text-extraction-subframes.html [ Skip ]
 editing/async-clipboard/sanitize-when-reading-and-writing-svg.html [ Pass Failure ]
 editing/pasteboard/copying-html-strips-javascript-url-and-event-handler.html  [ Pass Failure ]
 editing/pasteboard/get-data-text-plain-paste.html  [ Pass Failure ]
 fast/canvas/image-buffer-resource-limits.html [ Pass Timeout ]
-fast/text-extraction/debug-text-extraction-ignore-autofilled-fields.html [ Pass Timeout ]
-fast/text-extraction/debug-text-extraction-lightweight-discretionary.html [ Pass Timeout ]
-fast/text-extraction/debug-text-extraction-role-suppression.html [ Pass Timeout ]
 fast/visual-viewport/ios/interactive-widget/overlays-content-orientation-rotations.html  [ Pass Failure ]
 
 webkit.org/b/327433 http/wpt/background-fetch/background-fetch-click.window.html [ Pass Failure ]
@@ -10425,3 +10395,21 @@ imported/w3c/web-platform-tests/css/css-overscroll-behavior/overscroll-behavior-
 imported/w3c/web-platform-tests/css/css-overscroll-behavior/overscroll-behavior-without-overflow.html [ Skip ]
 imported/w3c/web-platform-tests/css/css-borders/corner-shape/render-corner-shape.html?corner-shape=2.3&border-radius=40% [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-borders/corner-shape/render-corner-shape.html?corner-shape=squircle&border-radius=50% [ ImageOnlyFailure ]
+
+# The input is too wide to fit the block ellipsis after it, and with no soft wrap opportunity before it, the whole line is displaced.
+# The test expects the input to stay with the ellipsis after it (https://github.com/w3c/csswg-drafts/issues/14448).
+imported/w3c/web-platform-tests/css/css-overflow/line-clamp/line-clamp-form-input-003.tentative.html [ ImageOnlyFailure ]
+# line-clamp on form controls.
+imported/w3c/web-platform-tests/css/css-overflow/line-clamp/line-clamp-form-select-001.tentative.html [ Pass ]
+
+# Legacy SVG engine: textPath resolves transform-box: fill-box before the referenced path, which follows the text, is laid out.
+webkit.org/b/332613 imported/w3c/web-platform-tests/svg/text/reftests/text-path-transformed-fill-box-path-after-text.html [ ImageOnlyFailure ]
+
+webkit.org/b/332874 imported/w3c/web-platform-tests/css/CSS2/floats-clear/clear-clearance-calculation-001.xht [ ImageOnlyFailure ]
+webkit.org/b/332874 imported/w3c/web-platform-tests/css/CSS2/floats-clear/clear-clearance-calculation-002.xht [ ImageOnlyFailure ]
+webkit.org/b/332874 imported/w3c/web-platform-tests/css/CSS2/floats-clear/clear-clearance-calculation-003.xht [ ImageOnlyFailure ]
+webkit.org/b/332874 imported/w3c/web-platform-tests/css/CSS2/floats-clear/floats-005.xht [ ImageOnlyFailure ]
+webkit.org/b/332874 imported/w3c/web-platform-tests/css/CSS2/floats-clear/margin-collapse-018.xht [ ImageOnlyFailure ]
+webkit.org/b/332874 imported/w3c/web-platform-tests/css/CSS2/floats-clear/margin-collapse-023.xht [ ImageOnlyFailure ]
+webkit.org/b/332874 imported/w3c/web-platform-tests/css/CSS2/floats-clear/margin-collapse-024.xht [ ImageOnlyFailure ]
+webkit.org/b/332874 imported/w3c/web-platform-tests/css/CSS2/floats-clear/margin-collapse-027.xht [ ImageOnlyFailure ]

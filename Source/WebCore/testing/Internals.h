@@ -688,6 +688,7 @@ public:
     // BaseAudioContext lifetime testing.
     NODELETE static uint64_t baseAudioContextIdentifier(const BaseAudioContext&);
     static bool isBaseAudioContextAlive(uint64_t contextID);
+    static bool hasAudioWorkletGlobalScope(const Document&);
 
     Vector<float> waveShaperProcessCurveWithData(Vector<float> source, Vector<float> curve);
 
@@ -733,6 +734,7 @@ public:
 
     ExceptionOr<void> setUseFixedLayout(bool);
     ExceptionOr<void> setFixedLayoutSize(int width, int height);
+    ExceptionOr<void> setVisualUpdatesAllowed(bool);
     ExceptionOr<void> setViewExposedRect(float left, float top, float width, float height);
     void setPrinting(int width, int height);
 
@@ -1787,14 +1789,14 @@ public:
     bool isNetworkInterceptionConfiguredForTesting(const String& url);
     ExceptionOr<void> lowerAllFrameMemoryMonitorLimits();
 
-#if ENABLE(DAMAGE_TRACKING)
+#if ENABLE(DAMAGE_TESTING)
     struct FrameDamage {
         unsigned sequenceId { 0 };
         RefPtr<DOMRectReadOnly> bounds;
         Vector<Ref<DOMRectReadOnly>> rects;
     };
     ExceptionOr<Vector<FrameDamage>> getFrameDamageHistory() const;
-#endif // ENABLE(DAMAGE_TRACKING)
+#endif
 
     ExceptionOr<Ref<ReadableStream>> readableStreamFromMessagePort(JSDOMGlobalObject&, MessagePort&);
     ExceptionOr<Ref<WritableStream>> writableStreamFromMessagePort(JSDOMGlobalObject&, MessagePort&);

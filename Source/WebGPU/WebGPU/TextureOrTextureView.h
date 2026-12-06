@@ -31,8 +31,6 @@
 
 #import "Texture.h"
 #import "TextureView.h"
-
-#import "WebGPUCppConversions.h"
 #import <WebGPU/WebGPU.h>
 #import <wtf/Ref.h>
 
@@ -86,6 +84,11 @@ public:
 
     TEXTURE_OR_VIEW_HELPER_REF(apiParentTexture)
     TEXTURE_OR_VIEW_HELPER_REF(device)
+
+    Texture* parentTextureObject() const
+    {
+        return m_view ? &protect(m_view)->apiParentTexture() : m_texture.get();
+    }
 
     void setCommandEncoder(CommandEncoder& encoder)
     {

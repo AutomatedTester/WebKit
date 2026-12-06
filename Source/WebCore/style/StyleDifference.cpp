@@ -31,8 +31,7 @@
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleExtractor.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 NODELETE static Visibility visibilityIncludingForceHidden(const ComputedStyle& style)
 {
@@ -87,6 +86,12 @@ public:
                         return true;
                 }
             }
+
+            // A border-shape can paint outside the border box, so changing it requires recomputing visual overflow (which also repaints).
+            // FIXME: Make border-shape contribute to visual overflow (webkit.org/b/332330).
+            if (a.nonInheritedData().rareData.ptr() != b.nonInheritedData().rareData.ptr()
+                && a.nonInheritedData().rareData->borderShape != b.nonInheritedData().rareData->borderShape)
+                return true;
 
             if (a.nonInheritedData().backgroundData.ptr() != b.nonInheritedData().backgroundData.ptr()) {
                 auto aHasOutlineInVisualOverflow = a.hasOutlineInVisualOverflow();
@@ -874,7 +879,8 @@ public:
 
         if (visibilityIncludingForceHidden(a) != visibilityIncludingForceHidden(b)
             || a.inheritedFlags().printColorAdjust != b.inheritedFlags().printColorAdjust
-            || a.inheritedFlags().insideLink != b.inheritedFlags().insideLink)
+            || a.inheritedFlags().insideLink != b.inheritedFlags().insideLink
+            || a.nonInheritedFlags().borderRadiusPercentageBasis != b.nonInheritedFlags().borderRadiusPercentageBasis)
             return true;
 
 
@@ -1148,5 +1154,4 @@ void dumpDifferences(TextStream& ts, const Style::ComputedStyle& a, const Style:
 
 #endif
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

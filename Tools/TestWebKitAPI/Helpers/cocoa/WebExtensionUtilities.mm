@@ -49,6 +49,12 @@
 - (nullable NSError *)_collectedFailuresError;
 @end
 
+namespace TestWebKitAPI::Util {
+
+static bool shouldEnableSiteIsolationForWebExtensionsTest = false;
+
+} // namespace TestWebKitAPI::Util
+
 static NSError *managerError(NSString *description)
 {
     return [NSError errorWithDomain:@"TestWebExtensionManager" code:1 userInfo:@{ NSLocalizedDescriptionKey: description }];
@@ -349,31 +355,6 @@ NSExceptionName testExceptionRaisedBySettingValue(id object, NSString *key, id v
     TestWebKitAPI::Util::run(&_done);
 }
 
-- (void)runForTimeInterval:(NSTimeInterval)interval
-{
-    _done = false;
-
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(interval * NSEC_PER_SEC)), mainDispatchQueueSingleton(), ^{
-        self->_done = true;
-    });
-
-    TestWebKitAPI::Util::run(&_done);
-}
-
-- (void)runUntilContextError
-{
-    if (_context.errors.count)
-        return;
-
-    id observer = [NSNotificationCenter.defaultCenter addObserverForName:WKWebExtensionContextErrorsDidUpdateNotification object:_context queue:nil usingBlock:^(NSNotification *) {
-        self->_done = true;
-    }];
-
-    [self runForTimeInterval:5];
-
-    [NSNotificationCenter.defaultCenter removeObserver:observer];
-}
-
 - (id)runUntilTestMessage:(NSString *)message
 {
     if (id result = [self _takeTestMessage:message])
@@ -450,7 +431,7 @@ NSExceptionName testExceptionRaisedBySettingValue(id object, NSString *key, id v
         finish();
     }];
 
-    // Like -runUntilContextError, stop waiting after 5 seconds, so that a test whose error never arrives fails its own expectations instead of hanging.
+    // Stop waiting after 5 seconds, so that a test whose error never arrives fails its own expectations instead of hanging.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)), mainDispatchQueueSingleton(), finish);
 }
 
@@ -1245,8 +1226,6 @@ static WKUserContentController *userContentController(BOOL usingPrivateBrowsing)
 
 namespace TestWebKitAPI {
 namespace Util {
-
-bool shouldEnableSiteIsolationForWebExtensionsTest = false;
 
 RetainPtr<TestWebExtensionManager> parseExtension(NSDictionary *manifest, NSDictionary *resources, WKWebExtensionControllerConfiguration *configuration, BOOL usesEnhancedSecurity)
 {
