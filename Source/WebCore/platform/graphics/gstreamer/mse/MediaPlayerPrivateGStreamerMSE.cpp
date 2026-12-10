@@ -145,7 +145,7 @@ void MediaPlayerPrivateGStreamerMSE::load(const String&)
 void MediaPlayerPrivateGStreamerMSE::load(const URL& url, const LoadOptions&, MediaSourcePrivateClient& mediaSource)
 {
     auto urlString = makeString("mediasource"_s, url.string().isEmpty() ? "blob://"_s : url.string());
-    GST_DEBUG("Loading %s", urlString.ascii().data());
+    GST_DEBUG("Loading %s", makeUTF8CString(urlString));
     if (RefPtr mediaSourcePrivate = downcast<MediaSourcePrivateGStreamer>(mediaSource.mediaSourcePrivate())) {
         mediaSourcePrivate->setPlayer(this);
         m_mediaSourcePrivate = WTF::move(mediaSourcePrivate);
@@ -648,20 +648,18 @@ MediaPlayer::SupportsType MediaPlayerPrivateGStreamerMSE::supportsType(const Med
     if (!ensureGStreamerInitialized())
         return result;
 
-    auto containerType = parameters.type.containerType();
-
     // YouTube TV provides empty types for some videos and we want to be selected as best media engine for them.
-    if (containerType.isEmpty()) {
+    if (!parameters.type) {
         result = MediaPlayer::SupportsType::MayBeSupported;
-        GST_DEBUG("mime-type \"%s\" supported: %s", makeUTF8CString(parameters.type.raw()), makeUTF8CString(convertEnumerationToString(result)));
+        GST_DEBUG("Empty mime-type supported: %s", makeUTF8CString(convertEnumerationToString(result)));
         return result;
     }
 
     registerWebKitGStreamerElements();
 
-    GST_DEBUG("Checking mime-type \"%s\"", makeUTF8CString(parameters.type.raw()));
+    GST_DEBUG("Checking mime-type \"%s\"", makeUTF8CString(parameters.type->serialize()));
     auto& gstRegistryScanner = GStreamerRegistryScannerMSE::singleton();
-    result = gstRegistryScanner.isContentTypeSupported(GStreamerRegistryScanner::Configuration::Decoding, parameters.type, parameters.contentTypesRequiringHardwareSupport);
+    result = gstRegistryScanner.isMIMETypeSupported(GStreamerRegistryScanner::Configuration::Decoding, *parameters.type, parameters.contentTypesRequiringHardwareSupport);
 
     GST_DEBUG("Supported: %s", makeUTF8CString(convertEnumerationToString(result)));
     return result;

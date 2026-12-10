@@ -8,13 +8,13 @@
 #include "common/unsafe_buffers.h"
 
 #include <algorithm>
+#include <cstring>
 
 #include "common/PackedGLEnums_autogen.h"
 #include "dawn/dawn_proc_table.h"
 #include "libANGLE/formatutils.h"
 #include "libANGLE/renderer/wgpu/ContextWgpu.h"
 #include "libANGLE/renderer/wgpu/DisplayWgpu.h"
-#include "libANGLE/renderer/wgpu/FramebufferWgpu.h"
 #include "libANGLE/renderer/wgpu/wgpu_utils.h"
 #include "webgpu/webgpu.h"
 
@@ -192,15 +192,12 @@ angle::Result ImageHelper::flushStagedUpdates(ContextWgpu *contextWgpu)
     for (gl::LevelIndex currentMipLevel = mFirstAllocatedLevel;
          currentMipLevel < mFirstAllocatedLevel + getLevelCount(); ++currentMipLevel)
     {
-        ANGLE_TRY(flushSingleLevelUpdates(contextWgpu, currentMipLevel, nullptr, 0));
+        ANGLE_TRY(flushSingleLevelUpdates(contextWgpu, currentMipLevel));
     }
     return angle::Result::Continue;
 }
 
-angle::Result ImageHelper::flushSingleLevelUpdates(ContextWgpu *contextWgpu,
-                                                   gl::LevelIndex levelGL,
-                                                   ClearValuesArray *deferredClears,
-                                                   uint32_t deferredClearIndex)
+angle::Result ImageHelper::flushSingleLevelUpdates(ContextWgpu *contextWgpu, gl::LevelIndex levelGL)
 {
     std::vector<SubresourceUpdate> *currentLevelQueue = getLevelUpdates(levelGL);
     if (!currentLevelQueue || currentLevelQueue->empty())
@@ -217,23 +214,17 @@ angle::Result ImageHelper::flushSingleLevelUpdates(ContextWgpu *contextWgpu,
 
     WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
     dst.texture                  = mTexture.get();
-    std::vector<PackedRenderPassColorAttachment> colorAttachments;
-    TextureViewHandle textureView;
-    // Create a texture view of the entire level, layers and all.
-    ANGLE_TRY(createTextureView(levelGL, /*levelCount=*/1, /*layerIndex*/ 0,
-                                mTextureDescriptor.size.depthOrArrayLayers, textureView,
-                                WGPUTextureViewDimension_Undefined, WGPUTextureAspect_All,
-                                WGPUTextureFormat_Undefined));
-    bool updateDepth      = false;
-    bool updateStencil    = false;
-    float depthValue      = 1;
-    uint32_t stencilValue = 0;
+    size_t flushedCount          = 0;
     for (const SubresourceUpdate &srcUpdate : *currentLevelQueue)
     {
-        if (!isTextureLevelInAllocatedImage(srcUpdate.targetLevel))
+        // An update that doesn't fit the image is for a redefinition of the level that the image
+        // doesn't have yet. Keep it and the updates after it staged, in order, for the image that
+        // replaces this one.
+        if (!isUpdateInImage(srcUpdate))
         {
-            continue;
+            break;
         }
+        ++flushedCount;
         switch (srcUpdate.updateSource)
         {
             case UpdateSource::Texture:
@@ -267,54 +258,153 @@ angle::Result ImageHelper::flushSingleLevelUpdates(ContextWgpu *contextWgpu,
             break;
 
             case UpdateSource::Clear:
-                if (deferredClears)
-                {
-                    if (deferredClearIndex == kUnpackedDepthIndex)
-                    {
-                        if (srcUpdate.clearData.hasStencil)
-                        {
-                            deferredClears->store(kUnpackedStencilIndex,
-                                                  srcUpdate.clearData.clearValues);
-                        }
-                        if (!srcUpdate.clearData.hasDepth)
-                        {
-                            break;
-                        }
-                    }
-                    deferredClears->store(deferredClearIndex, srcUpdate.clearData.clearValues);
-                }
-                else
-                {
-                    colorAttachments.push_back(CreateNewClearColorAttachment(
-                        srcUpdate.clearData.clearValues.clearColor,
-                        srcUpdate.clearData.clearValues.depthSlice, textureView));
-                    if (srcUpdate.clearData.hasDepth)
-                    {
-                        updateDepth = true;
-                        depthValue  = srcUpdate.clearData.clearValues.depthValue;
-                    }
-                    if (srcUpdate.clearData.hasStencil)
-                    {
-                        updateStencil = true;
-                        stencilValue  = srcUpdate.clearData.clearValues.stencilValue;
-                    }
-                }
+                // Recorded in order with the copies, so that a clear staged before an upload (such
+                // as robust resource initialization before glTexSubImage) doesn't overwrite it.
+                ANGLE_TRY(encodeClear(contextWgpu, srcUpdate));
                 break;
         }
     }
-    FramebufferWgpu *frameBuffer =
-        GetImplAs<FramebufferWgpu>(contextWgpu->getState().getDrawFramebuffer());
+    currentLevelQueue->erase(currentLevelQueue->begin(), currentLevelQueue->begin() + flushedCount);
 
-    if (!colorAttachments.empty())
+    return angle::Result::Continue;
+}
+
+angle::Result ImageHelper::flushSingleSubresourceStagedUpdates(
+    ContextWgpu *contextWgpu,
+    gl::LevelIndex levelGL,
+    uint32_t layer,
+    bool renderPassHasDepth,
+    bool renderPassHasStencil,
+    std::optional<ClearUpdate> *loadOpClearOut)
+{
+    *loadOpClearOut =
+        getStagedClearForRenderPass(levelGL, layer, renderPassHasDepth, renderPassHasStencil);
+    if (loadOpClearOut->has_value())
     {
-        frameBuffer->addNewColorAttachments(colorAttachments);
+        // All the updates of the layer are the clears, which the load operations replace.
+        removeSingleSubresourceStagedUpdates(levelGL, layer, 1);
+        return angle::Result::Continue;
     }
-    if (updateDepth || updateStencil)
+    return flushSingleLevelUpdates(contextWgpu, levelGL);
+}
+
+std::optional<ClearUpdate> ImageHelper::getStagedClearForRenderPass(gl::LevelIndex levelGL,
+                                                                    uint32_t layer,
+                                                                    bool renderPassHasDepth,
+                                                                    bool renderPassHasStencil)
+{
+    // A render pass draws into one slice of a 3D texture, and its clears are recorded on their own.
+    std::vector<SubresourceUpdate> *levelUpdates = getLevelUpdates(levelGL);
+    if (!levelUpdates || mTextureDescriptor.dimension == WGPUTextureDimension_3D ||
+        !isTextureLevelInAllocatedImage(levelGL))
     {
-        frameBuffer->updateDepthStencilAttachment(CreateNewClearDepthStencilAttachment(
-            depthValue, stencilValue, textureView, updateDepth, updateStencil));
+        return std::nullopt;
     }
-    currentLevelQueue->clear();
+
+    const WGPUExtent3D levelSize = getLevelSize(toWgpuLevel(levelGL));
+    const gl::Box layerBox(0, 0, 0, static_cast<int>(levelSize.width),
+                           static_cast<int>(levelSize.height), 1);
+    const SubresourceUpdate *lastClear = nullptr;
+    for (const SubresourceUpdate &update : *levelUpdates)
+    {
+        if (layer < update.layerIndex || layer - update.layerIndex >= update.layerCount)
+        {
+            continue;
+        }
+        // Staged clears clear all channels. The load operations can do a clear of exactly this
+        // layer, of aspects that the render pass has. The clears must be of the same aspects, as
+        // the render pass loads the aspects that the last one doesn't clear.
+        const bool isLoadOpClear =
+            update.updateSource == UpdateSource::Clear && update.layerIndex == layer &&
+            update.layerCount == 1 && update.box == layerBox &&
+            (!update.clearData.hasDepth || renderPassHasDepth) &&
+            (!update.clearData.hasStencil || renderPassHasStencil) &&
+            (!lastClear || (lastClear->clearData.hasDepth == update.clearData.hasDepth &&
+                            lastClear->clearData.hasStencil == update.clearData.hasStencil));
+        if (!isLoadOpClear)
+        {
+            // Other updates, such as uploads after the clear, are recorded in order.
+            return std::nullopt;
+        }
+        lastClear = &update;
+    }
+
+    if (!lastClear)
+    {
+        return std::nullopt;
+    }
+    return lastClear->clearData;
+}
+
+bool ImageHelper::isUpdateInImage(const SubresourceUpdate &update) const
+{
+    if (!isTextureLevelInAllocatedImage(update.targetLevel))
+    {
+        return false;
+    }
+    const WGPUExtent3D levelSize = getLevelSize(toWgpuLevel(update.targetLevel));
+    if (mTextureDescriptor.dimension != WGPUTextureDimension_3D &&
+        static_cast<uint64_t>(update.layerIndex) + update.layerCount > levelSize.depthOrArrayLayers)
+    {
+        return false;
+    }
+    const gl::Box &box = update.box;
+    return box.x >= 0 && box.y >= 0 && box.z >= 0 &&
+           static_cast<uint64_t>(box.x) + box.width <= levelSize.width &&
+           static_cast<uint64_t>(box.y) + box.height <= levelSize.height &&
+           (mTextureDescriptor.dimension != WGPUTextureDimension_3D ||
+            static_cast<uint64_t>(box.z) + box.depth <= levelSize.depthOrArrayLayers);
+}
+
+angle::Result ImageHelper::encodeClear(ContextWgpu *contextWgpu, const SubresourceUpdate &update)
+{
+    if ((mTextureDescriptor.usage & WGPUTextureUsage_RenderAttachment) == 0)
+    {
+        // All images that the backend creates can be render attachments.
+        UNIMPLEMENTED();
+        return angle::Result::Continue;
+    }
+
+    CommandEncoderHandle encoder;
+    ANGLE_TRY(contextWgpu->getCurrentCommandEncoder(webgpu::RenderPassClosureReason::StagedClear,
+                                                    &encoder));
+
+    const ClearUpdate &clearData = update.clearData;
+    const bool isDepthStencil    = clearData.hasDepth || clearData.hasStencil;
+    const bool is3D              = mTextureDescriptor.dimension == WGPUTextureDimension_3D;
+    // Each layer, or slice of a 3D texture, is cleared in a render pass of its own.
+    const uint32_t firstLayer = is3D ? static_cast<uint32_t>(update.box.z) : update.layerIndex;
+    const uint32_t clearCount = is3D ? static_cast<uint32_t>(update.box.depth) : update.layerCount;
+    TextureViewHandle textureView;
+    for (uint32_t i = 0; i < clearCount; ++i)
+    {
+        // A 3D texture is rendered to through a view of the whole level and a depth slice.
+        if (!is3D || i == 0)
+        {
+            ANGLE_TRY(createTextureViewSingleLevel(update.targetLevel, is3D ? 0 : firstLayer + i,
+                                                   textureView, WGPUTextureAspect_All,
+                                                   WGPUTextureFormat_Undefined));
+        }
+
+        PackedRenderPassDescriptor clearRenderPassDesc;
+        if (isDepthStencil)
+        {
+            clearRenderPassDesc.depthStencilAttachment = CreateNewClearDepthStencilAttachment(
+                clearData.clearValues.depthValue, clearData.clearValues.stencilValue, textureView,
+                clearData.hasDepth, clearData.hasStencil);
+        }
+        else
+        {
+            clearRenderPassDesc.colorAttachments.push_back(CreateNewClearColorAttachment(
+                clearData.clearValues.clearColor,
+                is3D ? firstLayer + i : WGPU_DEPTH_SLICE_UNDEFINED, textureView));
+        }
+
+        // The clear is not a draw, so it is not counted by occlusion queries.
+        RenderPassEncoderHandle renderPass =
+            CreateRenderPass(mProcTable, encoder, clearRenderPassDesc, QuerySetHandle());
+        mProcTable->renderPassEncoderEnd(renderPass.get());
+    }
 
     return angle::Result::Continue;
 }
@@ -362,10 +452,10 @@ angle::Result ImageHelper::stageTextureUpload(ContextWgpu *contextWgpu,
     ANGLE_TRY(
         bufferHelper.initBuffer(mProcTable, device, allocationSize, usage, MapAtCreation::Yes));
     LoadImageFunctionInfo loadFunctionInfo = webgpuFormat.getTextureLoadFunction(type);
-    uint8_t *data                          = bufferHelper.getMapWritePointer(0, allocationSize);
+    angle::Span<uint8_t> data              = bufferHelper.getMapWritePointer(0, allocationSize);
     loadFunctionInfo.loadFunction(contextWgpu->getImageLoadContext(), glExtents.width,
                                   glExtents.height, glExtents.depth, pixels, inputRowPitch,
-                                  inputDepthPitch, data, outputRowPitch, outputDepthPitch);
+                                  inputDepthPitch, data.data(), outputRowPitch, outputDepthPitch);
     ANGLE_TRY(bufferHelper.unmap());
 
     WGPUTexelCopyBufferLayout textureDataLayout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
@@ -382,12 +472,196 @@ angle::Result ImageHelper::stageTextureUpload(ContextWgpu *contextWgpu,
 }
 
 void ImageHelper::stageClear(gl::LevelIndex targetLevel,
-                             ClearValues clearValues,
-                             bool hasDepth,
-                             bool hasStencil)
+                             uint32_t layerIndex,
+                             uint32_t layerCount,
+                             const gl::Box &box,
+                             const ClearUpdate &clearData)
 {
     appendSubresourceUpdate(targetLevel, SubresourceUpdate(UpdateSource::Clear, targetLevel,
-                                                           clearValues, hasDepth, hasStencil));
+                                                           layerIndex, layerCount, box, clearData));
+}
+
+namespace
+{
+// The clear of EGL_ANGLE_robust_resource_initialization of an image of `actualFormat` that
+// implements `intendedFormat`, of all its aspects.
+ClearUpdate GetRobustResourceClear(const angle::Format &intendedFormat,
+                                   const angle::Format &actualFormat)
+{
+    ClearUpdate clear              = {};
+    clear.clearValues.depthValue   = 1.0f;
+    clear.clearValues.stencilValue = 0;
+    // Formats without alpha read alpha 1 (OpenGL ES 3.0 section 3.9.2.1, table 3.24), so an
+    // emulated alpha channel, such as that of RGB8 stored as RGBA8, is initialized to 1. Emulated
+    // red, green and blue channels read 0.
+    const bool hasEmulatedAlpha  = intendedFormat.alphaBits == 0 && actualFormat.alphaBits > 0;
+    clear.clearValues.clearColor = gl::ColorF(0.0f, 0.0f, 0.0f, hasEmulatedAlpha ? 1.0f : 0.0f);
+
+    // Clear all aspects of the image, also those that the intended format doesn't have.
+    clear.hasDepth         = actualFormat.depthBits > 0;
+    clear.hasStencil       = actualFormat.stencilBits > 0;
+    clear.clearsAllAspects = true;
+    return clear;
+}
+}  // namespace
+
+void ImageHelper::stageRobustResourceClear(const gl::ImageIndex &index,
+                                           const gl::Extents &glExtents,
+                                           const angle::Format &intendedFormat,
+                                           const angle::Format &actualFormat,
+                                           Storage storage)
+{
+    const ClearUpdate clear = GetRobustResourceClear(intendedFormat, actualFormat);
+    const gl::LevelIndex level(index.getLevelIndex());
+
+    // WebGPU fills new textures with zeros, so a texture that is created after this needs no clear
+    // to zero: one of color without an emulated alpha channel, or of stencil only.
+    const bool clearsToZero = !clear.hasDepth && clear.clearValues.clearColor.alpha == 0.0f;
+    if (storage == Storage::New && clearsToZero)
+    {
+        return;
+    }
+
+    // 3D textures are cleared a whole level at a time.
+    if (index.getType() == gl::TextureType::_3D)
+    {
+        stageClear(level, 0, 1, gl::Box(gl::kOffsetZero, glExtents), clear);
+        return;
+    }
+
+    // A cube map level without a face clears all faces and a 2D array level without a layer clears
+    // all layers. Each layer is cleared separately, so that a render pass into one layer can do the
+    // clear of that layer with its load operations.
+    uint32_t layerIndex = 0;
+    uint32_t layerCount = 1;
+    if (index.hasLayer())
+    {
+        layerIndex = static_cast<uint32_t>(index.getLayerIndex());
+        layerCount = static_cast<uint32_t>(index.getLayerCount());
+    }
+    else if (index.getType() == gl::TextureType::CubeMap)
+    {
+        layerCount = gl::kCubeFaceCount;
+    }
+    else if (gl::IsArrayTextureType(index.getType()))
+    {
+        layerCount = static_cast<uint32_t>(glExtents.depth);
+    }
+
+    const gl::Box layerBox(0, 0, 0, glExtents.width, glExtents.height, 1);
+    for (uint32_t layer = layerIndex; layer < layerIndex + layerCount; ++layer)
+    {
+        stageClear(level, layer, 1, layerBox, clear);
+    }
+}
+
+namespace
+{
+// Restricts `clear`, of all the aspects of an image, to the aspects in `clearDepth` and
+// `clearStencil` of a depth/stencil image. Returns false if it clears no aspect.
+bool RestrictClearToAspects(bool clearDepth, bool clearStencil, ClearUpdate *clear)
+{
+    if (!clear->hasDepth && !clear->hasStencil)
+    {
+        return true;
+    }
+    clear->clearsAllAspects =
+        (clearDepth || !clear->hasDepth) && (clearStencil || !clear->hasStencil);
+    clear->hasDepth   = clear->hasDepth && clearDepth;
+    clear->hasStencil = clear->hasStencil && clearStencil;
+    return clear->hasDepth || clear->hasStencil;
+}
+}  // namespace
+
+void ImageHelper::getLayerClearRegion(gl::LevelIndex levelGL,
+                                      uint32_t layer,
+                                      uint32_t *layerIndexOut,
+                                      gl::Box *boxOut) const
+{
+    ASSERT(isTextureLevelInAllocatedImage(levelGL));
+    const WGPUExtent3D levelSize = getLevelSize(toWgpuLevel(levelGL));
+    const bool is3D              = mTextureDescriptor.dimension == WGPUTextureDimension_3D;
+    *layerIndexOut               = is3D ? 0 : layer;
+    *boxOut = gl::Box(0, 0, is3D ? static_cast<int>(layer) : 0, static_cast<int>(levelSize.width),
+                      static_cast<int>(levelSize.height), 1);
+}
+
+void ImageHelper::stageRobustResourceClearOfLayer(gl::LevelIndex levelGL,
+                                                  uint32_t layer,
+                                                  bool clearDepth,
+                                                  bool clearStencil)
+{
+    ClearUpdate clear = GetRobustResourceClear(angle::Format::Get(mIntendedFormatID),
+                                               angle::Format::Get(mActualFormatID));
+    if (!RestrictClearToAspects(clearDepth, clearStencil, &clear))
+    {
+        return;
+    }
+
+    uint32_t layerIndex = 0;
+    gl::Box box;
+    getLayerClearRegion(levelGL, layer, &layerIndex, &box);
+    stageClear(levelGL, layerIndex, 1, box, clear);
+}
+
+void ImageHelper::removeStagedUpdatesSupersededByClearOfLayer(gl::LevelIndex levelGL,
+                                                              uint32_t layer,
+                                                              bool clearDepth,
+                                                              bool clearStencil)
+{
+    if (!hasStagedUpdatesInLevel(levelGL) || !isTextureLevelInAllocatedImage(levelGL))
+    {
+        return;
+    }
+    // Only the aspects of the clear matter, not its values.
+    ClearUpdate clear = GetRobustResourceClear(angle::Format::Get(mIntendedFormatID),
+                                               angle::Format::Get(mActualFormatID));
+    if (!RestrictClearToAspects(clearDepth, clearStencil, &clear))
+    {
+        return;
+    }
+
+    uint32_t layerIndex = 0;
+    gl::Box box;
+    getLayerClearRegion(levelGL, layer, &layerIndex, &box);
+    removeStagedUpdatesSupersededBy(
+        levelGL, SubresourceUpdate(UpdateSource::Clear, levelGL, layerIndex, 1, box, clear));
+}
+
+bool ImageHelper::hasStagedUpdatesInLevel(gl::LevelIndex levelGL) const
+{
+    return static_cast<size_t>(levelGL.get()) < mSubresourceQueue.size() &&
+           !mSubresourceQueue[levelGL.get()].empty();
+}
+
+void ImageHelper::removeStagedUpdatesSupersededBy(gl::LevelIndex level,
+                                                  const SubresourceUpdate &update)
+{
+    std::vector<SubresourceUpdate> *levelUpdates = getLevelUpdates(level);
+    if (!levelUpdates)
+    {
+        return;
+    }
+
+    // An upload writes all aspects. A clear of some aspects of a depth/stencil image only
+    // overwrites clears of those aspects.
+    auto overwritesAspectsOf = [&update](const SubresourceUpdate &earlier) {
+        if (update.updateSource == UpdateSource::Texture || update.clearData.clearsAllAspects)
+        {
+            return true;
+        }
+        return earlier.updateSource == UpdateSource::Clear &&
+               (!earlier.clearData.hasDepth || update.clearData.hasDepth) &&
+               (!earlier.clearData.hasStencil || update.clearData.hasStencil);
+    };
+    auto isSuperseded = [&](const SubresourceUpdate &earlier) {
+        return earlier.layerIndex >= update.layerIndex &&
+               static_cast<uint64_t>(earlier.layerIndex) + earlier.layerCount <=
+                   static_cast<uint64_t>(update.layerIndex) + update.layerCount &&
+               update.box.contains(earlier.box) && overwritesAspectsOf(earlier);
+    };
+    levelUpdates->erase(std::remove_if(levelUpdates->begin(), levelUpdates->end(), isSuperseded),
+                        levelUpdates->end());
 }
 
 void ImageHelper::removeSingleSubresourceStagedUpdates(gl::LevelIndex levelToRemove,
@@ -428,6 +702,22 @@ void ImageHelper::resetImage()
     mTextureDescriptor   = WGPU_TEXTURE_DESCRIPTOR_INIT;
     mInitialized         = false;
     mFirstAllocatedLevel = gl::LevelIndex(0);
+}
+
+angle::Result ImageHelper::flushSingleLevelUpdatesBeforeCopy(ContextWgpu *contextWgpu,
+                                                             const gl::ImageIndex &dstIndex,
+                                                             const gl::Offset &dstOffset,
+                                                             const gl::Extents &extents)
+{
+    // A copy of a whole layer, of all its aspects, supersedes all the updates staged for the layer.
+    // A partial copy supersedes only those inside its region, and the others are recorded first.
+    const gl::LevelIndex levelGL(dstIndex.getLevelIndex());
+    const SubresourceCopyRegion copyRegion = GetSubresourceCopyRegion(dstIndex, dstOffset, extents);
+    removeStagedUpdatesSupersededBy(
+        levelGL, SubresourceUpdate(UpdateSource::Texture, levelGL, copyRegion.layerIndex,
+                                   copyRegion.layerCount, copyRegion.copyBox, BufferHandle(),
+                                   WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT));
+    return flushSingleLevelUpdates(contextWgpu, levelGL);
 }
 
 angle::Result ImageHelper::CopyImage(ContextWgpu *contextWgpu,
@@ -477,7 +767,9 @@ angle::Result ImageHelper::copyImageCpuReadback(const gl::Context *context,
                                                 const gl::Extents &dstExtent,
                                                 const gl::InternalFormat &formatInfo,
                                                 ImageHelper *srcImage,
-                                                const gl::Extents &srcExtents)
+                                                gl::LevelIndex srcLevel,
+                                                uint32_t srcLayer,
+                                                bool srcFlipY)
 {
     if (sourceArea.width == 0 || sourceArea.height == 0 || dstExtent.empty())
     {
@@ -503,11 +795,22 @@ angle::Result ImageHelper::copyImageCpuReadback(const gl::Context *context,
                                        WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst,
                                        MapAtCreation::Yes));
 
-    uint8_t *stagingPointer = stagingBuffer.getMapWritePointer(0, allocationSize);
+    angle::Span<uint8_t> stagingData = stagingBuffer.getMapWritePointer(0, allocationSize);
     const angle::Format &copyFormat =
         GetFormatFromFormatType(formatInfo.internalFormat, formatInfo.type);
     PackPixelsParams packPixelsParams(sourceArea, copyFormat, static_cast<GLuint>(outputRowPitch),
                                       false, nullptr, 0);
+
+    // A flipped source has the rows of the GL window coordinates in reverse order, from the last
+    // row of its level, as for FramebufferWgpu::readPixels().
+    gl::Rectangle readArea = sourceArea;
+    if (srcFlipY)
+    {
+        readArea.y =
+            static_cast<int>(srcImage->getLevelSize(srcImage->toWgpuLevel(srcLevel)).height) -
+            sourceArea.y - sourceArea.height;
+        packPixelsParams.reverseRowOrder = true;
+    }
 
     if (loadFunctionInfo.requiresConversion)
     {
@@ -520,22 +823,22 @@ angle::Result ImageHelper::copyImageCpuReadback(const gl::Context *context,
         }
 
         // Read into the scratch buffer
-        ANGLE_TRY(srcImage->readPixels(contextWgpu, sourceArea, packPixelsParams,
-                                       srcImage->toWgpuLevel(gl::LevelIndex(0)), 0,
+        ANGLE_TRY(srcImage->readPixels(contextWgpu, readArea, packPixelsParams,
+                                       srcImage->toWgpuLevel(srcLevel), srcLayer,
                                        memoryBuffer.data()));
 
         // Load from scratch buffer to our pixel buffer
         loadFunctionInfo.loadFunction(contextWgpu->getImageLoadContext(), sourceArea.width,
                                       sourceArea.height, 1, memoryBuffer.data(),
-                                      packPixelsParams.outputPitch, 0, stagingPointer,
+                                      packPixelsParams.outputPitch, 0, stagingData.data(),
                                       outputRowPitch, 0);
     }
     else
     {
         // We read directly from the framebuffer into our pixel buffer.
-        ANGLE_TRY(srcImage->readPixels(contextWgpu, sourceArea, packPixelsParams,
-                                       srcImage->toWgpuLevel(gl::LevelIndex(0)), 0,
-                                       stagingPointer));
+        ANGLE_TRY(srcImage->readPixels(contextWgpu, readArea, packPixelsParams,
+                                       srcImage->toWgpuLevel(srcLevel), srcLayer,
+                                       stagingData.data()));
     }
 
     ANGLE_TRY(stagingBuffer.unmap());
@@ -769,6 +1072,10 @@ void ImageHelper::appendSubresourceUpdate(gl::LevelIndex level, SubresourceUpdat
     {
         mSubresourceQueue.resize(level.get() + 1);
     }
+    // As on Vulkan (ImageHelper::removeSupersededUpdates), an update doesn't wait behind the ones
+    // that it overwrites, such as a robust resource initialization clear before a glTexImage2D
+    // upload of the whole level.
+    removeStagedUpdatesSupersededBy(level, update);
     mSubresourceQueue[level.get()].emplace_back(std::move(update));
     onStateChange(angle::SubjectMessage::SubjectChanged);
 }
@@ -789,6 +1096,7 @@ void BufferHelper::reset()
     mProcTable = nullptr;
     mBuffer = nullptr;
     mMappedState.reset();
+    mUnsubmittedCommandsSerial = 0;
 }
 
 angle::Result BufferHelper::initBuffer(const DawnProcTable *wgpu,
@@ -817,7 +1125,8 @@ angle::Result BufferHelper::initBuffer(const DawnProcTable *wgpu,
         mMappedState.reset();
     }
 
-    mRequestedSize = size;
+    mRequestedSize             = size;
+    mUnsubmittedCommandsSerial = 0;
 
     return angle::Result::Continue;
 }
@@ -868,18 +1177,22 @@ angle::Result BufferHelper::unmap()
     return angle::Result::Continue;
 }
 
-uint8_t *BufferHelper::getMapWritePointer(size_t offset, size_t size) const
+angle::Span<uint8_t> BufferHelper::getMapWritePointer(size_t offset, size_t size) const
 {
     ASSERT(mProcTable->bufferGetMapState(mBuffer.get()) == WGPUBufferMapState_Mapped);
     ASSERT(mMappedState.has_value());
     ASSERT(mMappedState->offset <= offset);
     ASSERT(mMappedState->offset + mMappedState->size >= offset + size);
 
-    void *mapPtr = mProcTable->bufferGetMappedRange(mBuffer.get(), GetSafeBufferMapOffset(offset),
-                                                    GetSafeBufferMapSize(offset, size));
+    size_t safeOffset = GetSafeBufferMapOffset(offset);
+    size_t safeSize   = GetSafeBufferMapSize(offset, size);
+    void *mapPtr      = mProcTable->bufferGetMappedRange(mBuffer.get(), safeOffset, safeSize);
     ASSERT(mapPtr);
 
-    return AdjustMapPointerForOffset(static_cast<uint8_t *>(mapPtr), offset);
+    // SAFETY: wgpuBufferGetMappedRange() returns the range of safeSize bytes at safeOffset.
+    angle::Span<uint8_t> mappedRange =
+        ANGLE_UNSAFE_BUFFERS(angle::Span<uint8_t>(static_cast<uint8_t *>(mapPtr), safeSize));
+    return mappedRange.subspan(offset - safeOffset, size);
 }
 
 const uint8_t *BufferHelper::getMapReadPointer(size_t offset, size_t size) const
@@ -929,6 +1242,11 @@ webgpu::BufferHandle BufferHelper::getBuffer() const
     return mBuffer;
 }
 
+BufferSlice BufferHelper::slice() const
+{
+    return BufferSlice(mProcTable, mBuffer);
+}
+
 uint64_t BufferHelper::requestedSize() const
 {
     return mRequestedSize;
@@ -952,10 +1270,16 @@ angle::Result BufferHelper::readDataImmediate(ContextWgpu *context,
         ANGLE_TRY(unmap());
     }
 
+    // The copy starts at the offset rounded down to the copy alignment.
+    size_t safeCopyOffset   = rx::roundDownPow2(offset, webgpu::kBufferCopyToBufferAlignment);
+    size_t offsetAdjustment = offset - safeCopyOffset;
+    size_t copySize = roundUpPow2(size + offsetAdjustment, webgpu::kBufferCopyToBufferAlignment);
+
     // Create a staging buffer just big enough for this copy but aligned for both copying and
     // mapping.
     const size_t stagingBufferSize = roundUpPow2(
-        size, std::max(webgpu::kBufferCopyToBufferAlignment, webgpu::kBufferMapOffsetAlignment));
+        copySize,
+        std::max(webgpu::kBufferCopyToBufferAlignment, webgpu::kBufferMapOffsetAlignment));
 
     ANGLE_TRY(result->buffer.initBuffer(
         mProcTable, context->getDisplay()->getDevice(), stagingBufferSize,
@@ -964,12 +1288,18 @@ angle::Result BufferHelper::readDataImmediate(ContextWgpu *context,
     // Copy the source buffer to staging and flush the commands
     webgpu::CommandEncoderHandle commandEncoder;
     ANGLE_TRY(context->getCurrentCommandEncoder(reason, &commandEncoder));
-    size_t safeCopyOffset   = rx::roundDownPow2(offset, webgpu::kBufferCopyToBufferAlignment);
-    size_t offsetAdjustment = offset - safeCopyOffset;
-    size_t copySize = roundUpPow2(size + offsetAdjustment, webgpu::kBufferCopyToBufferAlignment);
-    mProcTable->commandEncoderCopyBufferToBuffer(commandEncoder.get(), mBuffer.get(),
-                                                 safeCopyOffset, result->buffer.getBuffer().get(),
-                                                 0, copySize);
+    // The range may extend past the end of the buffer, for example when reading back out-of-bounds
+    // vertex data in a non-robust context. Copy only the part within the buffer. The rest of the
+    // staging buffer reads as zeros.
+    BufferSlice source      = slice();
+    uint64_t availableSize  = safeCopyOffset < source.size() ? source.size() - safeCopyOffset : 0;
+    uint64_t sourceCopySize = std::min<uint64_t>(copySize, availableSize);
+    if (sourceCopySize > 0)
+    {
+        CopyBufferToBuffer(mProcTable, commandEncoder,
+                           source.subslice(safeCopyOffset, sourceCopySize),
+                           result->buffer.slice().subslice(0, sourceCopySize));
+    }
 
     ANGLE_TRY(context->flush(reason));
 
@@ -978,6 +1308,45 @@ angle::Result BufferHelper::readDataImmediate(ContextWgpu *context,
     result->data = result->buffer.getMapReadPointer(offsetAdjustment, size);
 
     return angle::Result::Continue;
+}
+
+angle::Result BufferHelper::recordWriteData(ContextWgpu *context,
+                                            size_t offset,
+                                            angle::Span<const uint8_t> data)
+{
+    size_t size = data.size();
+    ASSERT(!mMappedState.has_value());
+    ASSERT(offset % kBufferCopyToBufferAlignment == 0);
+    ASSERT(size % kBufferCopyToBufferAlignment == 0);
+    ASSERT(size > 0);
+
+    BufferHelper stagingBuffer;
+    ANGLE_TRY(stagingBuffer.initBuffer(mProcTable, context->getDevice(), size,
+                                       WGPUBufferUsage_CopySrc | WGPUBufferUsage_MapWrite,
+                                       MapAtCreation::Yes));
+    stagingBuffer.getMapWritePointer(0, size).copy_from(data);
+    ANGLE_TRY(stagingBuffer.unmap());
+
+    webgpu::CommandEncoderHandle commandEncoder;
+    ANGLE_TRY(
+        context->getCurrentCommandEncoder(RenderPassClosureReason::BufferUpdate, &commandEncoder));
+    mProcTable->commandEncoderCopyBufferToBuffer(
+        commandEncoder.get(), stagingBuffer.getBuffer().get(), 0, mBuffer.get(), offset, size);
+    markUsedByUnsubmittedCommands(context);
+
+    return angle::Result::Continue;
+}
+
+void BufferHelper::markUsedByUnsubmittedCommands(const ContextWgpu *context)
+{
+    mUnsubmittedCommandsSerial =
+        std::max(mUnsubmittedCommandsSerial, context->getUnsubmittedCommandsSerial());
+}
+
+bool BufferHelper::isUsedByUnsubmittedCommands(const ContextWgpu *context) const
+{
+    // Conservative: also true when only another context, with a larger serial, uses the buffer.
+    return mUnsubmittedCommandsSerial >= context->getUnsubmittedCommandsSerial();
 }
 
 }  // namespace webgpu

@@ -72,10 +72,12 @@
 #import "UserAgentStyleSheets.h"
 #import <CoreGraphics/CoreGraphics.h>
 #import <algorithm>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cf/CoreTextSPI.h>
 #import <pal/spi/cocoa/FeatureFlagsSPI.h>
 #import <pal/system/ios/UserInterfaceIdiom.h>
 #import <wtf/Language.h>
+#import <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
 
 #if ENABLE(APPLE_PAY)
 #import "ApplePayButtonPart.h"
@@ -933,7 +935,7 @@ void RenderThemeCocoa::adjustApplePayButtonStyle(Style::ComputedStyle& style, co
     style.setMinHeight(Style::MinimumSize::Fixed { applePayButtonMinimumHeight });
 
     if (!style.hasExplicitlySetBorderRadius()) {
-        auto radius = Style::LengthPercentage<CSS::Nonnegative>::Dimension { static_cast<float>(PKApplePayButtonDefaultCornerRadius) };
+        auto radius = Style::LengthPercentage<CSS::Nonnegative>::Dimension { static_cast<float>(PAL::PKApplePayButtonDefaultCornerRadius) };
         style.setBorderRadius({ radius, radius });
     }
 }
@@ -3062,9 +3064,9 @@ static bool paintTextAreaOrTextField(const RenderElement& box, const PaintInfo& 
 
     CheckedRef style = box.style();
     const auto usedZoom = style->usedZoom();
+    RefPtr input = dynamicDowncast<HTMLInputElement>(box.element());
 
 #if PLATFORM(MAC)
-    RefPtr input = dynamicDowncast<HTMLInputElement>(box.element());
     const auto hasInnerButton = input && (input->hasDataList() || input->isNumberField());
     const auto cornerRadius = hasInnerButton ? cornerRadiusForConcentricTextBasedControl(box, rect) : defaultCornerRadiusForTextBasedControls * usedZoom;
 #else
@@ -3079,7 +3081,14 @@ static bool paintTextAreaOrTextField(const RenderElement& box, const PaintInfo& 
 #endif
 
     const auto styleColorOptions = box.styleColorOptions(StyleColorOptionsPurpose::Rendering);
-    auto backgroundColor = style->visitedDependentUsedBackgroundColor({ }, StyleColorOptionsPurpose::Rendering);
+
+    // Only honor the renderer's background-color for autofill (forced via an !important UA rule); otherwise
+    // animation/transition backgrounds would bleed into the native control (author backgrounds devolve it first).
+    bool isAutofilled = input && (input->autofilled() || input->autofilledAndViewable() || input->autofilledAndObscured());
+    bool shouldUseStyleBackgroundColor = isAutofilled || !linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::DevolvableWidgets);
+    auto backgroundColor = shouldUseStyleBackgroundColor
+        ? style->visitedDependentUsedBackgroundColor({ }, StyleColorOptionsPurpose::Rendering)
+        : RenderTheme::singleton().systemColor(CSSValueID::Canvas, styleColorOptions);
 #if PLATFORM(MAC)
     const auto prefersContrast = Theme::singleton().userPreferredContrast() == InterfaceContrastPreference::MoreContrast;
     auto borderColor = prefersContrast ? highContrastOutlineColor(styleColorOptions) : RenderTheme::singleton().systemColor(CSSValueID::AppleSystemContainerBorder, styleColorOptions);
@@ -3228,7 +3237,7 @@ bool RenderThemeCocoa::adjustMenuListStyleForVectorBasedControls(Style::Computed
         const auto styleColorOptionsForComputedStyle = protect(element->document())->styleColorOptions(&style, StyleColorOptionsPurpose::ComputedStyle);
         style.setColor(buttonTextColor(styleColorOptionsForComputedStyle, !element->isDisabledFormControl()));
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
         const auto styleColorOptionsForRendering = protect(element->document())->styleColorOptions(&style, StyleColorOptionsPurpose::Rendering);
         style.setOverrideColor(buttonTextColor(styleColorOptionsForRendering, !element->isDisabledFormControl()));
 #endif
@@ -3319,7 +3328,7 @@ bool RenderThemeCocoa::adjustButtonStyleForVectorBasedControls(Style::ComputedSt
         const auto styleColorOptionsForComputedStyle = protect(element->document())->styleColorOptions(&style, StyleColorOptionsPurpose::ComputedStyle);
         style.setColor(buttonTextColor(styleColorOptionsForComputedStyle, isEnabled));
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
         const auto styleColorOptionsForRendering = protect(element->document())->styleColorOptions(&style, StyleColorOptionsPurpose::Rendering);
         style.setOverrideColor(buttonTextColor(styleColorOptionsForRendering, isEnabled));
 #endif
@@ -3385,7 +3394,7 @@ bool RenderThemeCocoa::adjustMenuListButtonStyleForVectorBasedControls(Style::Co
         const auto styleColorOptionsForComputedStyle = protect(element->document())->styleColorOptions(&style, StyleColorOptionsPurpose::ComputedStyle);
         style.setColor(buttonTextColor(styleColorOptionsForComputedStyle, !element->isDisabledFormControl()));
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
         const auto styleColorOptionsForRendering = protect(element->document())->styleColorOptions(&style, StyleColorOptionsPurpose::Rendering);
         style.setOverrideColor(buttonTextColor(styleColorOptionsForRendering, !element->isDisabledFormControl()));
 #endif

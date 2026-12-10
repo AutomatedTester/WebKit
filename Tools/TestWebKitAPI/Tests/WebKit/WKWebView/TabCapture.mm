@@ -29,9 +29,14 @@
 
 #import "Helpers/PlatformUtilities.h"
 #import "Helpers/Test.h"
+#import "Helpers/cocoa/HTTPServer.h"
+#import "Helpers/cocoa/TestNavigationDelegate.h"
 #import "Helpers/cocoa/TestWKWebView.h"
+#import "InstanceMethodSwizzler.h"
 #import <WebKit/WKPreferencesPrivate.h>
+#import <WebKit/WKProcessPoolPrivate.h>
 #import <WebKit/WKWebViewConfigurationPrivate.h>
+#import <WebKit/WKWebViewPrivate.h>
 #import <WebKit/WKWebViewPrivateForTesting.h>
 
 namespace TestWebKitAPI {
@@ -101,6 +106,54 @@ protected:
         });
     }
 
+    static void setDisplayCaptureState(TestWKWebView *webView, WKDisplayCaptureState state)
+    {
+        bool done = false;
+        [webView _setDisplayCaptureState:state completionHandler:[&] {
+            done = true;
+        }];
+        Util::run(&done);
+    }
+
+    static bool waitForVideoTrackMuted(TestWKWebView *webView)
+    {
+        return Util::waitFor([&] {
+            return [videoTrackProperty(webView, @"muted ? 'muted' : 'unmuted'") isEqualToString:@"muted"];
+        });
+    }
+
+    static void startCountingFrames(TestWKWebView *webView)
+    {
+        [webView objectByCallingAsyncFunction:@""
+            "window.frameCount = 0;"
+            "const video = document.createElement('video');"
+            "video.muted = true;"
+            "video.srcObject = window.stream;"
+            "document.body.appendChild(video);"
+            "await video.play();"
+            "const onFrame = () => { ++window.frameCount; video.requestVideoFrameCallback(onFrame); };"
+            "video.requestVideoFrameCallback(onFrame);"
+            "return true;" withArguments:nil];
+    }
+
+    static bool waitForNewFrames(TestWKWebView *webView)
+    {
+        auto frameCount = [[webView objectByEvaluatingJavaScript:@"window.frameCount"] intValue];
+        return Util::waitFor([&] {
+            return [[webView objectByEvaluatingJavaScript:@"window.frameCount"] intValue] > frameCount + 5;
+        });
+    }
+
+    // The layer the tab capture window shows, or nil if there is none.
+    static CALayer *tabCaptureWindowLayer()
+    {
+        for (NSWindow *window in [NSApp windows]) {
+            if ([[window contentView] isKindOfClass:NSClassFromString(@"WKTabCaptureFlippedView")])
+                return [[[window contentView] layer] sublayers].firstObject;
+        }
+        return nil;
+    }
+
     RetainPtr<WKWebViewConfiguration> m_configuration;
     RetainPtr<TestWKWebView> m_capturedWebView;
     Vector<RetainPtr<TestWKWebView>> m_capturingWebViews;
@@ -143,6 +196,233 @@ TEST_F(TabCaptureTest, CapturedTabBackToHiddenWhenNoLongerCaptured)
     // We stop capturing m_capturedWebView while capturing webView. We expect m_capturedWebView to be hidden.
     [webView stringByEvaluatingJavaScript:@"window.stream.getTracks().forEach(track => track.stop())"];
     EXPECT_TRUE(waitForVisibilityState(m_capturedWebView, @"hidden"));
+}
+
+TEST_F(TabCaptureTest, MutedCaptureLetsTabBeHidden)
+{
+    RetainPtr webView = createCapturingWebView();
+    startCapture(webView);
+
+    [m_capturedWebView setVisibility:NO];
+    TestWebKitAPI::Util::runFor(0.01_s);
+    EXPECT_WK_STREQ(@"visible", visibilityState(m_capturedWebView));
+
+    setDisplayCaptureState(webView, WKDisplayCaptureStateMuted);
+    EXPECT_TRUE(waitForVisibilityState(m_capturedWebView, @"hidden"));
+
+    setDisplayCaptureState(webView, WKDisplayCaptureStateActive);
+    EXPECT_TRUE(waitForVisibilityState(m_capturedWebView, @"visible"));
+}
+
+TEST_F(TabCaptureTest, TabStaysVisibleWhileOneOfItsCapturesIsUnmuted)
+{
+    RetainPtr firstWebView = createCapturingWebView();
+    RetainPtr secondWebView = createCapturingWebView();
+    startCapture(firstWebView);
+    startCapture(secondWebView);
+
+    [m_capturedWebView setVisibility:NO];
+    TestWebKitAPI::Util::runFor(0.01_s);
+    EXPECT_WK_STREQ(@"visible", visibilityState(m_capturedWebView));
+
+    // The captured tab keeps rendering for the capture of the second page.
+    setDisplayCaptureState(firstWebView, WKDisplayCaptureStateMuted);
+    EXPECT_TRUE(waitForVideoTrackMuted(firstWebView));
+    TestWebKitAPI::Util::runFor(0.01_s);
+    EXPECT_WK_STREQ(@"visible", visibilityState(m_capturedWebView));
+
+    // The captured tab no longer need to keep rendering if the second page goes muted.
+    setDisplayCaptureState(secondWebView, WKDisplayCaptureStateMuted);
+    EXPECT_TRUE(waitForVisibilityState(m_capturedWebView, @"hidden"));
+
+    // The captured tab needs to restart rendering if one of the capturing page gets unmuted.
+    setDisplayCaptureState(firstWebView, WKDisplayCaptureStateActive);
+    EXPECT_TRUE(waitForVisibilityState(m_capturedWebView, @"visible"));
+}
+
+TEST_F(TabCaptureTest, NewCaptureOfMutedTab)
+{
+    RetainPtr firstWebView = createCapturingWebView();
+    RetainPtr secondWebView = createCapturingWebView();
+    startCapture(firstWebView);
+
+    [m_capturedWebView setVisibility:NO];
+    setDisplayCaptureState(firstWebView, WKDisplayCaptureStateMuted);
+    EXPECT_TRUE(waitForVideoTrackMuted(firstWebView));
+    EXPECT_TRUE(waitForVisibilityState(m_capturedWebView, @"hidden"));
+
+    // A new capture of the same tab makes it visible again, without unmuting the first capture.
+    startCapture(secondWebView);
+    EXPECT_TRUE(waitForVisibilityState(m_capturedWebView, @"visible"));
+
+    EXPECT_WK_STREQ(@"muted", videoTrackProperty(firstWebView, @"muted ? 'muted' : 'unmuted'"));
+    EXPECT_WK_STREQ(@"live", videoTrackProperty(secondWebView, @"readyState"));
+    EXPECT_WK_STREQ(@"unmuted", videoTrackProperty(secondWebView, @"muted ? 'muted' : 'unmuted'"));
+    EXPECT_EQ([firstWebView _displayCaptureState], WKDisplayCaptureStateMuted);
+    EXPECT_EQ([secondWebView _displayCaptureState], WKDisplayCaptureStateActive);
+
+    // Muting the second capture lets the tab be hidden again.
+    setDisplayCaptureState(secondWebView, WKDisplayCaptureStateMuted);
+    EXPECT_TRUE(waitForVisibilityState(m_capturedWebView, @"hidden"));
+}
+
+TEST_F(TabCaptureTest, EndCaptureWhileMuted)
+{
+    RetainPtr firstWebView = createCapturingWebView();
+    RetainPtr secondWebView = createCapturingWebView();
+    startCapture(firstWebView);
+    startCapture(secondWebView);
+
+    [m_capturedWebView setVisibility:NO];
+    TestWebKitAPI::Util::runFor(0.01_s);
+    EXPECT_WK_STREQ(@"visible", visibilityState(m_capturedWebView));
+
+    setDisplayCaptureState(firstWebView, WKDisplayCaptureStateMuted);
+    EXPECT_TRUE(waitForVideoTrackMuted(firstWebView));
+
+    // Ending the muted capture must not count it as muted anymore, the second page still captures the tab.
+    [firstWebView stringByEvaluatingJavaScript:@"window.stream.getTracks().forEach(track => track.stop())"];
+    EXPECT_TRUE(Util::waitFor([&] {
+        return [firstWebView _displayCaptureState] == WKDisplayCaptureStateNone;
+    }));
+    TestWebKitAPI::Util::runFor(0.1_s);
+    EXPECT_WK_STREQ(@"visible", visibilityState(m_capturedWebView));
+
+    setDisplayCaptureState(secondWebView, WKDisplayCaptureStateMuted);
+    EXPECT_TRUE(waitForVisibilityState(m_capturedWebView, @"hidden"));
+
+    setDisplayCaptureState(secondWebView, WKDisplayCaptureStateActive);
+    EXPECT_TRUE(waitForVisibilityState(m_capturedWebView, @"visible"));
+
+    // Ending the last capture while muted lets the tab be hidden, and a new capture keeps it visible again.
+    setDisplayCaptureState(secondWebView, WKDisplayCaptureStateMuted);
+    EXPECT_TRUE(waitForVisibilityState(m_capturedWebView, @"hidden"));
+    [secondWebView stringByEvaluatingJavaScript:@"window.stream.getTracks().forEach(track => track.stop())"];
+    EXPECT_TRUE(Util::waitFor([&] {
+        return [secondWebView _displayCaptureState] == WKDisplayCaptureStateNone;
+    }));
+
+    startCapture(firstWebView);
+    EXPECT_TRUE(waitForVisibilityState(m_capturedWebView, @"visible"));
+}
+
+TEST_F(TabCaptureTest, CaptureEndsWhenGPUProcessExits)
+{
+    RetainPtr webView = createCapturingWebView();
+    startCapture(webView);
+
+    [m_capturedWebView setVisibility:NO];
+    TestWebKitAPI::Util::runFor(0.01_s);
+    EXPECT_WK_STREQ(@"visible", visibilityState(m_capturedWebView));
+
+    pid_t gpuProcessIdentifier = [[webView configuration].processPool _gpuProcessIdentifier];
+    ASSERT_NE(gpuProcessIdentifier, 0);
+    kill(gpuProcessIdentifier, SIGKILL);
+
+    // The tab capture goes away with the GPU process, so the captured tab no longer needs to stay visible.
+    EXPECT_TRUE(Util::waitFor([&] {
+        return [videoTrackProperty(webView, @"readyState") isEqualToString:@"ended"];
+    }));
+    EXPECT_TRUE(waitForVisibilityState(m_capturedWebView, @"hidden"));
+}
+
+TEST_F(TabCaptureTest, CapturedTabKeepsBeingCapturedAfterProcessSwap)
+{
+    HTTPServer server({
+        { "/first"_s, { "<div style='width: 100px; height: 100px; background: red; will-change: transform'></div>"_s } },
+        { "/second"_s, { "<div style='width: 137px; height: 59px; background: blue; will-change: transform'></div>"_s } },
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
+    [navigationDelegate allowAnyTLSCertificate];
+    m_capturedWebView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 400, 300) configuration:server.httpsProxyConfiguration() addToWindow:YES]);
+    [m_capturedWebView setNavigationDelegate:navigationDelegate.get()];
+    [m_capturedWebView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/first"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    RetainPtr webView = createCapturingWebView();
+    startCapture(webView);
+    startCountingFrames(webView);
+    EXPECT_TRUE(waitForNewFrames(webView));
+
+    // Only the tab capture keeps the captured tab visible.
+    [m_capturedWebView setVisibility:NO];
+    auto processIdentifierBeforeNavigation = [m_capturedWebView _webProcessIdentifier];
+
+    [m_capturedWebView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://webkit.org/second"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+    EXPECT_NE(processIdentifierBeforeNavigation, [m_capturedWebView _webProcessIdentifier]);
+
+    // The tab capture window mirrors the layer tree of the new process.
+    EXPECT_TRUE(Util::waitFor([&] {
+        [m_capturedWebView waitForNextPresentationUpdate];
+        RetainPtr layer = tabCaptureWindowLayer();
+        return layer && [[m_capturedWebView _caLayerTreeAsTextForLayer:layer.get() options:_WKCALayerTreeAsTextOptionsRemoteLayersOnly] containsString:@"width: 137 height: 59"];
+    }));
+
+    EXPECT_TRUE(waitForNewFrames(webView));
+    EXPECT_WK_STREQ(@"live", videoTrackProperty(webView, @"readyState"));
+    EXPECT_WK_STREQ(@"visible", visibilityState(m_capturedWebView));
+
+    [webView stringByEvaluatingJavaScript:@"window.stream.getTracks().forEach(track => track.stop())"];
+    EXPECT_TRUE(waitForVisibilityState(m_capturedWebView, @"hidden"));
+}
+
+TEST_F(TabCaptureTest, ShowsCursorWhenCapturedTabWindowIsKey)
+{
+    __block NSPoint mouseLocationInWindow = NSZeroPoint;
+    InstanceMethodSwizzler mouseLocationSwizzler {
+        NSWindow.class,
+        @selector(mouseLocationOutsideOfEventStream),
+        imp_implementationWithBlock(^NSPoint(id) { return mouseLocationInWindow; })
+    };
+
+    RetainPtr webView = createCapturingWebView();
+    startCapture(webView);
+
+    auto moveMouse = ^(NSPoint pointInWindow) {
+        mouseLocationInWindow = pointInWindow;
+        [m_capturedWebView mouseMoveToPoint:pointInWindow withFlags:0];
+    };
+    auto waitForCursorVisibility = [&](bool shouldBeVisible) {
+        return Util::waitFor([&] {
+            return !![m_capturedWebView _tabCaptureCursorLocationForTesting] == shouldBeVisible;
+        });
+    };
+    auto cursorLocation = [&] {
+        return [[m_capturedWebView _tabCaptureCursorLocationForTesting] pointValue];
+    };
+
+    RetainPtr window = [m_capturedWebView window];
+    [window makeKeyWindow];
+    [m_capturedWebView waitUntilActivityStateUpdateDone];
+
+    // The web view is 400x300 at the origin of its window, so (100, 200) in window coordinates is (100, 100) in web view coordinates.
+    moveMouse(NSMakePoint(100, 200));
+    EXPECT_TRUE(waitForCursorVisibility(true));
+    EXPECT_TRUE(NSEqualPoints(cursorLocation(), NSMakePoint(100, 100)));
+
+    // The cursor is hidden when the mouse is outside of the web view.
+    moveMouse(NSMakePoint(500, 200));
+    EXPECT_TRUE(waitForCursorVisibility(false));
+
+    moveMouse(NSMakePoint(200, 100));
+    EXPECT_TRUE(waitForCursorVisibility(true));
+    EXPECT_TRUE(NSEqualPoints(cursorLocation(), NSMakePoint(200, 200)));
+
+    // The cursor is hidden when the window of the captured tab is no longer the key window.
+    [window resignKeyWindow];
+    [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidResignKeyNotification object:window];
+    EXPECT_TRUE(waitForCursorVisibility(false));
+
+    // Mouse moves do not show the cursor while the window is not the key window.
+    moveMouse(NSMakePoint(150, 150));
+    Util::runFor(0.1_s);
+    EXPECT_NULL([m_capturedWebView _tabCaptureCursorLocationForTesting]);
+
+    [window makeKeyWindow];
+    EXPECT_TRUE(waitForCursorVisibility(true));
+    EXPECT_TRUE(NSEqualPoints(cursorLocation(), NSMakePoint(150, 150)));
 }
 
 } // namespace TestWebKitAPI

@@ -38,6 +38,8 @@ class ImageBuffer;
 class NativeImage;
 class ShareableBitmap;
 
+struct DrawableImage;
+
 enum ImageSizeChangeType {
     ImageSizeChangeNone,
     ImageSizeChangeForAltText
@@ -117,6 +119,11 @@ public:
     WEBCORE_EXPORT ConcreteObjectSize concreteObjectSizeForPositionInformation() const;
     WEBCORE_EXPORT ConcreteObjectSize concreteObjectSizeForElementImage() const;
 
+    // FIXME: Condense these into fewer concrete categories of drawable images once we know all the different behaviors needed.
+    WEBCORE_EXPORT std::optional<DrawableImage> drawableImageForPasteboard() const;
+    WEBCORE_EXPORT std::optional<DrawableImage> drawableImageForElementImage() const;
+    std::optional<DrawableImage> drawableImageForAccessibility() const;
+
     // FIXME: Condense these into fewer concrete categories of bitmap extraction once we know all the different behaviors needed.
     WEBCORE_EXPORT RefPtr<ShareableBitmap> createShareableBitmapForHitTestResult() const;
     WEBCORE_EXPORT RefPtr<ShareableBitmap> createShareableBitmapForPositionInformation(FloatSize screenSizeInPixels) const;
@@ -142,14 +149,13 @@ protected:
     RenderReplaced* embeddedSVGRoot() const final;
     bool foregroundIsKnownToBeOpaqueInRect(const LayoutRect& localRect, unsigned maxDepthToTest) const override;
 
-    void styleWillChange(Style::Difference, const Style::ComputedStyle& newStyle) override;
     void styleDidChange(Style::Difference, const Style::ComputedStyle*) override;
 
     void imageChanged(const Style::Image&, const IntRect* = nullptr) override;
     void forEachStyleImage(NOESCAPE const ScopedLambda<void(Style::Image&)>&) override final;
 
-    ImageDrawResult paintIntoRect(PaintInfo&, const FloatRect&);
-    ImageDrawResult paintIntoRect(PaintInfo&, const FloatRect&, const ConcreteObjectSize&);
+    ImageDrawResult paintIntoRect(PaintInfo&, const FloatRect&) const;
+    ImageDrawResult paintIntoRect(PaintInfo&, const FloatRect&, const ConcreteObjectSize&) const;
     void layout() override;
 
     void intrinsicSizeChanged() override;
@@ -158,6 +164,7 @@ protected:
 
     ConcreteObjectSize defaultConcreteObjectSize() const;
     ConcreteObjectSize defaultConcreteObjectSize(NaturalDimensions) const;
+    std::optional<DrawableImage> drawableImage(ConcreteObjectSize) const;
 
     virtual RefPtr<ShareableBitmap> createShareableBitmap(const CreateShareableBitmapFromImageOptions& = { }) const;
     virtual Ref<NativePromise<Ref<ShareableBitmap>, void>> createShareableBitmapAsync(const CreateShareableBitmapFromImageOptions& = { }) const;
@@ -169,11 +176,11 @@ private:
 
     bool isImage() const override { return true; }
 
-    void paintReplaced(PaintInfo&, const LayoutPoint&) override;
+    void paintReplaced(PaintInfo&, const LayoutPoint&) const override;
     void paintIncompleteImageOutline(PaintInfo&, LayoutPoint, LayoutUnit) const;
     void paintMissingImageState(PaintInfo&, const LayoutPoint&) const;
 
-    bool computeBackgroundIsKnownToBeObscured(const LayoutPoint& paintOffset) final;
+    bool computeBackgroundIsKnownToBeObscured(const LayoutPoint& paintOffset) const final;
 
     LayoutUnit minimumReplacedHeight() const override;
 
@@ -185,7 +192,7 @@ private:
     // Update the size of the image to be rendered. Object-fit may cause this to be different from the CSS box's content rect.
     IntSize imageContainerSize() const;
 
-    void paintAreaElementFocusRing(PaintInfo&, const LayoutPoint& paintOffset);
+    void paintAreaElementFocusRing(PaintInfo&, const LayoutPoint& paintOffset) const;
 
     bool hasShadowContent() const { return m_hasShadowControls || m_hasImageOverlay; }
 

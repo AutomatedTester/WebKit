@@ -37,6 +37,7 @@
 #include <WebCore/TransformationMatrix.h>
 #include <wtf/CheckedPtr.h>
 #include <wtf/HashMap.h>
+#include <wtf/HashSet.h>
 #include <wtf/RefPtr.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/URL.h>
@@ -60,6 +61,7 @@ class IntersectionObserver;
 class Model;
 class ModelPlayer;
 class ModelPlayerProvider;
+class Node;
 class Page;
 class PlaceholderModelPlayer;
 class PortalModelPlayerClient;
@@ -70,6 +72,7 @@ class RenderLayerModelObject;
 class ResourceError;
 class SharedBuffer;
 class SpatialPortalEventListener;
+class VisibleSelection;
 class WeakPtrImplWithEventTargetData;
 
 namespace Style {
@@ -108,7 +111,10 @@ public:
     ModelPlayer* playerForChild(NodeIdentifier) const;
     WEBCORE_EXPORT HTMLModelElement* anchorModelForChild(NodeIdentifier) const;
     WEBCORE_EXPORT HTMLModelElement* anchorModelForPromotedChild(NodeIdentifier) const;
-    void configureGraphicsLayer(GraphicsLayer&, const Color& backgroundColor);
+    void configureGraphicsLayer(GraphicsLayer&, const Color& backgroundColor, GraphicsLayer* selectionLayer = nullptr, GraphicsLayer* selectionMaskLayer = nullptr);
+    void setSelectedPromotedChild(std::optional<NodeIdentifier>);
+    static void updateActiveSelection(const VisibleSelection&, WeakPtr<SpatialPortalController>& activePortal);
+    static bool isNodeInSpatialPortal(const Node&);
     void sizeMayHaveChanged();
 
     void updatePortalTransform(const RenderBox&);
@@ -118,9 +124,11 @@ public:
     void setPortalAction(PortalActionKind);
 
     bool hasPortalContent() const { return !m_hostedModels.isEmpty() || !m_promotedChildren.isEmpty(); }
+    bool hasPromotedChildren() const { return !m_promotedChildren.isEmpty(); }
     WEBCORE_EXPORT unsigned numberOfHostedPromotedChildren() const;
     void updatePromotedChildren(Vector<PortalPromotedChild>&&);
     bool hostsPromotedChild(NodeIdentifier) const;
+    void hostedPromotedChildrenDidChange();
     void promotedChildDidPaint();
 #if ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
     void promotedChildEventRegionDidChange();
@@ -128,7 +136,7 @@ public:
     TransformationMatrix hostedContentProjection() const;
     std::optional<TransformationMatrix> anchoredPromotedChildProjection(NodeIdentifier rootNodeID) const;
     static std::optional<TransformationMatrix> transformForHostedLayer(RenderLayer&, RenderLayer& promotedChild, bool* isAnimating = nullptr);
-    static bool canHostPromotedChild(RenderLayerModelObject&);
+    static bool canHostPromotedChild(const RenderLayerModelObject&);
 
 #if ENABLE(MODEL_ELEMENT_ENVIRONMENT_MAP)
     void environmentMapStyleDidChange();
@@ -157,11 +165,11 @@ public:
 private:
     struct HostedModel {
         WeakPtr<HTMLModelElement, WeakPtrImplWithEventTargetData> element;
-        RefPtr<Model> loadedModel;
-        RefPtr<PlaceholderModelPlayer> placeholder;
+        RefPtr<Model> loadedModel { };
+        RefPtr<PlaceholderModelPlayer> placeholder { };
 
-        std::optional<NodeIdentifier> anchorNode;
-        String anchorPlacement;
+        std::optional<NodeIdentifier> anchorNode { };
+        String anchorPlacement { };
         bool anchorWarningIssued { false };
     };
 
@@ -222,7 +230,8 @@ private:
     void cancelGesture();
     void pushPromotedChildrenToPlayer();
     bool refreshPromotedChildTransforms();
-    void hostedPromotedChildrenDidChange();
+    void updateSelectionOcclusionState();
+    void notifySelectionProjectionChanged();
     Vector<NodeIdentifier> promotedChildRoots() const;
 
 #if ENABLE(MODEL_ELEMENT_ENVIRONMENT_MAP)
@@ -242,6 +251,7 @@ private:
 
     HashMap<NodeIdentifier, HostedModel> m_hostedModels;
     Vector<PortalPromotedChild> m_promotedChildren;
+    HashSet<NodeIdentifier> m_previouslyPromotedChildRoots;
     HashMap<NodeIdentifier, PromotedChildAnchor> m_promotedChildAnchors;
 
     WeakPtr<ModelPlayerProvider> m_modelPlayerProvider;
@@ -257,6 +267,7 @@ private:
 #endif
     PortalInteractionGesture m_interactionGesture;
     std::optional<LayoutSize> m_lastPushedContentSize;
+    std::optional<NodeIdentifier> m_selectedPromotedChild;
     std::optional<TransformationMatrix> m_resolvedPortalTransform;
     UsedPortalTransform m_portalTransform;
     PortalActionKind m_portalAction { PortalActionKind::None };

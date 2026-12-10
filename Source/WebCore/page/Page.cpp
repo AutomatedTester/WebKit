@@ -105,6 +105,7 @@
 #include "FrameTree.h"
 #include "GeolocationController.h"
 #include "GraphicsLayer.h"
+#include "HTMLAttachmentElement.h"
 #include "HTMLElement.h"
 #include "HTMLImageElement.h"
 #include "HTMLMediaElement.h"
@@ -564,7 +565,7 @@ Page::Page(PageConfiguration&& pageConfiguration)
 
     settingsDidChange();
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     resetAXCustomColorModeActive();
 #endif
 
@@ -1953,6 +1954,13 @@ void Page::setDeviceScaleFactor(float scaleFactor)
     });
     BackForwardCache::singleton().markPagesForDeviceOrPageScaleChanged(*this);
 
+#if ENABLE(ATTACHMENT_ELEMENT)
+    forEachDocument([](Document& document) {
+        for (Ref attachment : document.attachmentElementsByIdentifier().values())
+            attachment->deviceScaleFactorChanged();
+    });
+#endif
+
     pageOverlayController().didChangeDeviceScaleFactor();
 }
 
@@ -2059,9 +2067,6 @@ void Page::updateMediaElementRateChangeRestrictions()
 
 void Page::didStartProvisionalLoad()
 {
-    if (RefPtr performanceMonitor = m_performanceMonitor.get())
-        performanceMonitor->didStartProvisionalLoad();
-
     if (m_settings->resourceLoadSchedulingEnabled())
         setLoadSchedulingMode(LoadSchedulingMode::Prioritized);
 }
@@ -2116,9 +2121,6 @@ void Page::didCommitLoad()
 void Page::didFinishLoad()
 {
     resetRelevantPaintedObjectCounter();
-
-    if (RefPtr performanceMonitor = m_performanceMonitor.get())
-        performanceMonitor->didFinishLoad();
 
     setLoadSchedulingMode(LoadSchedulingMode::Direct);
 
@@ -2765,7 +2767,7 @@ void Page::doAfterUpdateRendering()
         document.updateEventRegions();
     });
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     if (settings().axCustomColorModeEnabled()) {
         forEachRenderableDocument([] (Document& document) {
             document.updateAXCustomColorModeTextBackdrops();
@@ -3832,7 +3834,7 @@ void Page::setActivityState(OptionSet<ActivityState> activityState)
     }
 
     if (RefPtr performanceMonitor = m_performanceMonitor.get())
-        performanceMonitor->activityStateChanged(oldActivityState, activityState);
+        performanceMonitor->activityStateChanged(activityState);
 }
 
 void Page::stopKeyboardScrollAnimation()
@@ -4081,7 +4083,7 @@ void Page::clearSampledPageTopColor()
         chrome().client().sampledPageTopColorChanged();
 }
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 void Page::invalidateColorsSampledFromPaintedContent()
 {
     clearSampledPageTopColor();
@@ -4368,10 +4370,10 @@ bool Page::areSynchronousLoadsAllowed()
     return !m_forbidSynchronousLoadsDepth;
 }
 
-void Page::logNavigation(const Navigation& navigation)
+void Page::logNavigation(FrameLoadType type)
 {
     String navigationDescription;
-    switch (navigation.type) {
+    switch (type) {
     case FrameLoadType::Standard:
         navigationDescription = "standard"_s;
         break;
@@ -4405,23 +4407,18 @@ void Page::logNavigation(const Navigation& navigation)
         return;
     }
     protect(diagnosticLoggingClient())->logDiagnosticMessage(DiagnosticLoggingKeys::navigationKey(), navigationDescription, ShouldSample::No);
-
-    if (!navigation.domain.isEmpty())
-        protect(diagnosticLoggingClient())->logDiagnosticMessageWithEnhancedPrivacy(DiagnosticLoggingKeys::domainVisitedKey(), navigation.domain.string(), ShouldSample::Yes);
 }
 
-void Page::mainFrameLoadStarted(const URL& destinationURL, FrameLoadType type)
+void Page::mainFrameLoadStarted(FrameLoadType type)
 {
-    Navigation navigation = { RegistrableDomain { destinationURL }, type };
-
     // To avoid being too verbose, we only log navigations if the page is or becomes visible. This avoids logging non-user observable loads.
     if (!isVisible()) {
-        m_navigationToLogWhenVisible = navigation;
+        m_navigationToLogWhenVisible = type;
         return;
     }
 
     m_navigationToLogWhenVisible = std::nullopt;
-    logNavigation(navigation);
+    logNavigation(type);
 }
 
 PluginInfoProvider& Page::pluginInfoProvider()
@@ -4950,7 +4947,7 @@ void Page::didChangeMainDocument(Document* newDocument)
 
     clearSampledPageTopColor();
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     resetAXCustomColorModeState(newDocument);
 #endif
 
@@ -5746,9 +5743,9 @@ String Page::applyLinkDecorationFiltering(const String& urlString, LinkDecoratio
     return urlString;
 }
 
-URL Page::allowedQueryParametersForAdvancedPrivacyProtections(const URL& url) const
+URL Page::adjustedLinkComponentsParametersForAdvancedPrivacyProtections(const URL& url) const
 {
-    return chrome().client().allowedQueryParametersForAdvancedPrivacyProtections(url);
+    return chrome().client().adjustedLinkComponentsParametersForAdvancedPrivacyProtections(url);
 }
 
 void Page::willBeginScrolling()

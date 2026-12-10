@@ -66,6 +66,7 @@
 #include "Color.h"
 #include "ColorLuminance.h"
 #include "StyleKeyword+Mappings.h"
+#include <array>
 #include <wtf/SortedArrayMap.h>
 #include <wtf/text/MakeString.h>
 
@@ -146,28 +147,13 @@ NODELETE static bool consumeAlphaDelimiter(CSSParserTokenRange& args)
         return consumeSlashIncludingWhitespace(args);
 }
 
-template<typename Descriptor> static CSS::AbsoluteColor<typename Descriptor::Canonical> normalizeNonCalcComponents(const CSS::AbsoluteColor<Descriptor>& unresolved, ColorParserState& state)
+template<typename Descriptor> static CSS::AbsoluteColor<typename Descriptor::Canonical> normalizeNonCalcComponents(const CSS::AbsoluteColor<Descriptor>& unresolved)
 {
     ASSERT(componentsContainsUnevaluatedCalc<Descriptor>(unresolved.components));
 
     // The canonical descriptor is normally the descriptor itself, except for legacy rgb and hsl, which use the modern counterparts.
     using CanonicalDescriptor = typename Descriptor::Canonical;
 
-    if (state.nestingLevel > 1) {
-        // If this is a nested color, we want to only normalize the numeric color channel components, leaving them unclamped. The alpha channel can be both normalized and clamped.
-        //
-        // This behavior is described in section on the processing of relative colors: https://drafts.csswg.org/css-color-5/#rcs-intro.
-        return CSS::AbsoluteColor<CanonicalDescriptor> {
-            CSSColorParseTypeWithCalc<CanonicalDescriptor> {
-                normalizeNumericComponentsIntoCanonicalRepresentation<Descriptor, 0>(std::get<0>(unresolved.components)),
-                normalizeNumericComponentsIntoCanonicalRepresentation<Descriptor, 1>(std::get<1>(unresolved.components)),
-                normalizeNumericComponentsIntoCanonicalRepresentation<Descriptor, 2>(std::get<2>(unresolved.components)),
-                normalizeAndClampNumericComponentsIntoCanonicalRepresentation<Descriptor, 3>(std::get<3>(unresolved.components))
-            }
-        };
-    }
-
-    // For non-nested colors, we want to normalize and clamp the numeric color and alpha channel components.
     return CSS::AbsoluteColor<CanonicalDescriptor> {
         CSSColorParseTypeWithCalc<CanonicalDescriptor> {
             normalizeAndClampNumericComponentsIntoCanonicalRepresentation<Descriptor, 0>(std::get<0>(unresolved.components)),
@@ -178,7 +164,7 @@ template<typename Descriptor> static CSS::AbsoluteColor<typename Descriptor::Can
     };
 }
 
-template<typename Descriptor> static CSS::AbsoluteColor<typename Descriptor::Canonical> normalizeNonCalcRequiringConversionDataComponents(const CSS::AbsoluteColor<Descriptor>& unresolved, ColorParserState& state)
+template<typename Descriptor> static CSS::AbsoluteColor<typename Descriptor::Canonical> normalizeNonCalcRequiringConversionDataComponents(const CSS::AbsoluteColor<Descriptor>& unresolved)
 {
     ASSERT(componentsContainsUnevaluatedCalc<Descriptor>(unresolved.components));
 
@@ -192,7 +178,7 @@ template<typename Descriptor> static CSS::AbsoluteColor<typename Descriptor::Can
         }
     };
 
-    return normalizeNonCalcComponents(WTF::move(partiallyResolved), state);
+    return normalizeNonCalcComponents(WTF::move(partiallyResolved));
 }
 
 // Overload of `consumeAbsoluteFunctionParameters` for callers that already have the initial component consumed.
@@ -226,6 +212,11 @@ static std::optional<CSS::Color> consumeAbsoluteFunctionParameters(CSSParserToke
         .components = { WTF::move(c1), WTF::move(*c2), WTF::move(*c3), WTF::move(alpha) },
     };
 
+    // Ensure that any nested color keeps their components as specified so they can serialize exactly as declared.
+    // https://drafts.csswg.org/css-color-5/#serial-origin-color
+    if (state.nestingLevel > 1)
+        return makeCSSColor(WTF::move(unresolved));
+
     if constexpr (Descriptor::allowEagerEvaluationOfResolvableCalc) {
         // From CSS Color 4:
         //    "For historical reasons, when calc() in sRGB colors resolves to a single
@@ -236,11 +227,11 @@ static std::optional<CSS::Color> consumeAbsoluteFunctionParameters(CSSParserToke
 
         // For this legacy / eager evaluating case, we want to preserve any calc() components that require conversion data.
         if (componentsRequireConversionData<Descriptor>(unresolved.components))
-            return makeCSSColor(normalizeNonCalcRequiringConversionDataComponents(unresolved, state));
+            return makeCSSColor(normalizeNonCalcRequiringConversionDataComponents(unresolved));
     } else {
         // For the non-legacy / non-eager evaluating cases, we want preserve any calc(), not just calc() requiring conversion data, so the check is a bit more permissive.
         if (componentsContainsUnevaluatedCalc<Descriptor>(unresolved.components))
-            return makeCSSColor(normalizeNonCalcComponents(unresolved, state));
+            return makeCSSColor(normalizeNonCalcComponents(unresolved));
     }
 
     ASSERT(!componentsRequireConversionData<Descriptor>(unresolved.components));
@@ -455,6 +446,12 @@ static auto callWithColorFunction(CSSValueID id, NOESCAPE const Functor& functor
         return functor.template operator()<ColorRGBFunction<ExtendedProPhotoRGB<float>>>();
     case CSSValueID::Rec2020:
         return functor.template operator()<ColorRGBFunction<ExtendedRec2020<float>>>();
+    case CSSValueID::Rec2100Hlg:
+        return functor.template operator()<ColorRGBFunction<ExtendedRec2100HLG<float>>>();
+    case CSSValueID::Rec2100Linear:
+        return functor.template operator()<ColorRGBFunction<ExtendedRec2100Linear<float>>>();
+    case CSSValueID::Rec2100Pq:
+        return functor.template operator()<ColorRGBFunction<ExtendedRec2100PQ<float>>>();
     case CSSValueID::SRGB:
         return functor.template operator()<ColorRGBFunction<ExtendedSRGBA<float>>>();
     case CSSValueID::SrgbLinear:
@@ -473,9 +470,13 @@ static auto callWithColorFunction(CSSValueID id, NOESCAPE const Functor& functor
 }
 
 template<typename Functor>
-static auto consumeColorSpace(CSSParserTokenRange& args, NOESCAPE const Functor& functor) -> decltype(functor.template operator()<ColorRGBFunction<ExtendedSRGBA<float>>>())
+static auto consumeColorSpace(CSSParserTokenRange& args, const ColorParserState& state, NOESCAPE const Functor& functor) -> decltype(functor.template operator()<ColorRGBFunction<ExtendedSRGBA<float>>>())
 {
-    return callWithColorFunction(args.peek().id(), [&]<typename Descriptor>() {
+    auto id = args.peek().id();
+    if (!state.propertyParserState.context.cssRec2100ColorSpacesEnabled && (id == CSSValueID::Rec2100Hlg || id == CSSValueID::Rec2100Linear || id == CSSValueID::Rec2100Pq))
+        return { };
+
+    return callWithColorFunction(id, [&]<typename Descriptor>() {
         consumeIdentRaw(args);
 
         return functor.template operator()<Descriptor>();
@@ -494,12 +495,12 @@ static std::optional<CSS::Color> consumeColorFunction(CSSParserTokenRange& range
         if (!originColor)
             return { };
 
-        return consumeColorSpace(args, [&]<typename Descriptor>() {
+        return consumeColorSpace(args, state, [&]<typename Descriptor>() {
             return consumeRelativeFunctionParameters<Descriptor>(args, state, WTF::move(*originColor));
         });
     }
 
-    return consumeColorSpace(args, [&]<typename Descriptor>() {
+    return consumeColorSpace(args, state, [&]<typename Descriptor>() {
         return consumeAbsoluteFunctionParameters<Descriptor>(args, state);
     });
 }
@@ -700,7 +701,48 @@ static std::optional<CSS::Color> consumeRelativeAlphaColorFunction(CSSParserToke
     };
 }
 
-// MARK: - Color function dispatch
+static constexpr std::array allColorFunctions = {
+    CSSValueID::Alpha,
+    CSSValueID::Color,
+    CSSValueID::ColorLayers,
+    CSSValueID::ColorMix,
+    CSSValueID::ContrastColor,
+    CSSValueID::Hsl,
+    CSSValueID::Hsla,
+    CSSValueID::Hwb,
+    CSSValueID::Lab,
+    CSSValueID::Lch,
+    CSSValueID::LightDark,
+    CSSValueID::Oklab,
+    CSSValueID::Oklch,
+    CSSValueID::Rgb,
+    CSSValueID::Rgba,
+};
+static_assert(std::size(allColorFunctions) == allColorFunctionsCount);
+
+Vector<CSSValueID, allColorFunctionsCount> enabledColorFunctions(const CSSParserContext& context)
+{
+    Vector<CSSValueID, allColorFunctionsCount> result;
+    for (auto functionId : allColorFunctions) {
+        if (functionId == CSSValueID::ColorLayers && !context.colorLayersEnabled)
+            continue;
+        result.append(functionId);
+    }
+    return result;
+}
+
+static void validateColorFunction(CSSValueID functionId, const CSSParserContext& context)
+{
+    UNUSED_PARAM(functionId);
+    UNUSED_PARAM(context);
+#if ASSERT_ENABLED
+    if (std::ranges::find(allColorFunctions, functionId) == allColorFunctions.end())
+        return;
+
+    auto enabledFunctionIds = enabledColorFunctions(context);
+    RELEASE_ASSERT(std::ranges::find(enabledFunctionIds, functionId) != enabledFunctionIds.end());
+#endif
+}
 
 // NOTE: This is named "consume*A*ColorFunction" to differentiate if from the
 // the function that consumes a `color()` explicitly.
@@ -754,8 +796,10 @@ static std::optional<CSS::Color> consumeAColorFunction(CSSParserTokenRange& rang
     default:
         return { };
     }
-    if (color)
+    if (color) {
+        validateColorFunction(functionId, state.propertyParserState.context);
         range = colorRange;
+    }
     return color;
 }
 

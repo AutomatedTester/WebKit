@@ -77,11 +77,15 @@ public:
     void pageTargetEmulatedMediaChanged(const String&, WebCore::ProcessIdentifier relayingProcess);
     void enableInstrumentationForProcess(WebKit::WebProcessProxy&, WebCore::PageIdentifier);
     void disableInstrumentationForProcess(WebKit::WebProcessProxy&, WebCore::PageIdentifier, WebKit::ShouldNotifyWebProcess = WebKit::ShouldNotifyWebProcess::Yes);
+    void processDidTerminate(WebKit::WebProcessProxy&);
 
     // Authoritative "frame is genuinely gone" signal, reported from the WebFrameProxy destruction
     // path. Unlike the WebContent-process frameDetached IPC (which also fires on a process swap),
     // a WebFrameProxy is destroyed only when the frame is truly removed. See webkit.org/b/308896.
     void frameDestroyed(WebCore::FrameIdentifier);
+
+    void frameCreated(WebKit::WebFrameProxy&);
+    void provisionalFrameCreated(WebKit::WebFrameProxy&, WebCore::ProcessIdentifier);
 
     // Retires the protocol ID the frame had in the process it left (the hosting process is part of the ID).
     void frameSwappedOutOfProcess(WebCore::FrameIdentifier, WebCore::ProcessIdentifier oldProcessID);
@@ -109,7 +113,7 @@ public:
     CommandResult<void> setShowPaintRects(bool) final;
     CommandResult<void> setEmulatedMedia(const String&) final;
     void snapshotNode(Protocol::DOM::NodeId, const String& targetId, Ref<SnapshotNodeCallback>&&) final;
-    void snapshotRect(int x, int y, int width, int height, Protocol::Page::CoordinateSystem, Ref<SnapshotRectCallback>&&) final;
+    void snapshotRect(int x, int y, int width, int height, Protocol::Page::CoordinateSystem, std::optional<double>&& scale, std::optional<Protocol::GenericTypes::ImageFormat>&&, std::optional<int>&& quality, Ref<SnapshotRectCallback>&&) final;
 #if ENABLE(WEB_ARCHIVE) && USE(CF)
     void archive(Ref<ArchiveCallback>&&) final;
 #endif
@@ -123,9 +127,10 @@ private:
 
     // IPC message handlers from WebProcess PageAgentProxy
     void frameNavigated(IPC::Connection&, WebCore::FrameIdentifier, IPC::Untrusted<URL>&&, const String& mimeType, IPC::Untrusted<WebCore::SecurityOriginData>&&, std::optional<WebCore::FrameIdentifier> parentFrameID, const String& name, const String& loaderId);
-    void domContentEventFired(double timestamp);
-    void loadEventFired(double timestamp);
+    void domContentEventFired(double timestamp, WebCore::FrameIdentifier);
+    void loadEventFired(double timestamp, WebCore::FrameIdentifier);
     void frameDetached(WebCore::FrameIdentifier);
+    void navigatedWithinDocument(IPC::Connection&, WebCore::FrameIdentifier, IPC::Untrusted<URL>&&, IPC::Untrusted<URL>&& baseURL);
 
     void removeAllRegisteredReceivers();
 

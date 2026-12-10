@@ -242,7 +242,7 @@
 - (NSRect)_hoverActivatedByClickBoundsForTesting
 {
 #if HAVE(APPKIT_GESTURES_SUPPORT)
-    if (auto& bounds = _page->hoverActivatedByClickBounds())
+    if (auto bounds = _page->hoverActivatedByClickBounds())
         return *bounds;
 #endif
     return NSZeroRect;
@@ -259,6 +259,13 @@
         styleOverride = scrollerStyle.integerValue == NSScrollerStyleOverlay ? WebCore::ScrollbarStyle::Overlay : WebCore::ScrollbarStyle::AlwaysVisible;
     pageForTesting->setScrollbarStyleOverride(styleOverride, [completionHandler = makeBlockPtr(completionHandler)] {
         completionHandler();
+    });
+}
+
+- (void)_doAfterProcessingAllPendingDragUpdates:(void (^)(NSDragOperation))completionHandler
+{
+    _page->doAfterProcessingAllPendingDragUpdates([strongSelf = retainPtr(self), completionHandler = makeBlockPtr(completionHandler)] {
+        completionHandler(strongSelf->_impl->currentDragOperation());
     });
 }
 

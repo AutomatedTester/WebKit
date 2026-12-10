@@ -1733,6 +1733,24 @@
     "imported/w3c/web-platform-tests/css/css-view-transitions/navigation/hide-before-reveal.html": [
         "slow"
     ],
+    "imported/w3c/web-platform-tests/css/css-view-transitions/navigation/old_vt_promises_bfcache.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/css/css-view-transitions/navigation/pageswap-history-change-during-traverse.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/css/css-view-transitions/navigation/prerender-coop.https.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/css/css-view-transitions/navigation/raf-before-outbound-capture-subframe.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/css/css-view-transitions/navigation/raf-before-outbound-capture.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/css/css-view-transitions/navigation/reveal-after-aborted-navigation.html": [
+        "slow"
+    ],
     "imported/w3c/web-platform-tests/css/css-view-transitions/navigation/skip-outbound-vt-before-reveal.html": [
         "slow"
     ],
@@ -1884,6 +1902,12 @@
         "slow"
     ],
     "imported/w3c/web-platform-tests/custom-state-pseudo-class/state-css-selector.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/digital-credentials/bfcache-pending-request.https.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/digital-credentials/get-openid4vp-request-validation.https.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/dom/events/Event-dispatch-on-disabled-elements.html": [
@@ -3077,6 +3101,9 @@
     "imported/w3c/web-platform-tests/html/browsers/browsing-the-web/history-traversal/unset_context_name.html": [
         "slow"
     ],
+    "imported/w3c/web-platform-tests/html/browsers/browsing-the-web/navigating-across-documents/navigate_too_many_calls.optional.html": [
+        "slow"
+    ],
     "imported/w3c/web-platform-tests/html/browsers/browsing-the-web/overlapping-navigations-and-traversals/cross-document-traversal-cross-document-nav.html": [
         "slow"
     ],
@@ -3119,12 +3146,6 @@
     "imported/w3c/web-platform-tests/html/browsers/history/the-history-interface/007.html": [
         "slow"
     ],
-    "imported/w3c/web-platform-tests/html/browsers/offline/application-cache-api/api_status_idle.https.html": [
-        "slow"
-    ],
-    "imported/w3c/web-platform-tests/html/browsers/origin/cross-origin-objects/cross-origin-objects-exceptions.html": [
-        "slow"
-    ],
     "imported/w3c/web-platform-tests/html/browsers/origin/cross-origin-objects/cross-origin-objects-on-new-window.html": [
         "slow"
     ],
@@ -3135,6 +3156,9 @@
         "slow"
     ],
     "imported/w3c/web-platform-tests/html/browsers/the-window-object/open-close/creating_browsing_context_test_01.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/html/browsers/the-window-object/open-close/declarative-windowfeatures.tentative.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/html/browsers/the-window-object/open-close/open-features-is-popup-condition.html": [
@@ -3176,6 +3200,9 @@
     "imported/w3c/web-platform-tests/html/browsers/the-window-object/open-close/open-features-non-integer-width.html": [
         "slow"
     ],
+    "imported/w3c/web-platform-tests/html/browsers/the-window-object/open-close/open-features-split.tentative.html": [
+        "slow"
+    ],
     "imported/w3c/web-platform-tests/html/browsers/the-window-object/open-close/open-features-tokenization-innerheight-innerwidth.html": [
         "slow"
     ],
@@ -3209,10 +3236,13 @@
     "imported/w3c/web-platform-tests/html/browsers/windows/auxiliary-browsing-contexts/opener-setter.html": [
         "slow"
     ],
+    "imported/w3c/web-platform-tests/html/browsers/windows/clear-window-name-csp-sandbox.https.html": [
+        "slow"
+    ],
     "imported/w3c/web-platform-tests/html/browsers/windows/clear-window-name.https.html": [
         "slow"
     ],
-    "imported/w3c/web-platform-tests/html/browsers/windows/dangling-markup-window-name.tentative.html": [
+    "imported/w3c/web-platform-tests/html/browsers/windows/dangling-markup-window-name.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/html/browsers/windows/noreferrer-window-name.html": [
@@ -3786,6 +3816,9 @@
         "slow"
     ],
     "imported/w3c/web-platform-tests/html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/focus-tabindex-zero.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/html/interaction/focus/sequential-focus-navigation-starting-point.tentative.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/html/rendering/dimension-attributes.html": [

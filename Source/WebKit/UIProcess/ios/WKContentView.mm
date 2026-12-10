@@ -82,6 +82,7 @@
 #import <WebCore/Quirks.h>
 #import <WebCore/Site.h>
 #import <WebCore/ViewportSegments.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cocoa/NSAccessibilitySPI.h>
 #import <pal/spi/cocoa/QuartzCoreSPI.h>
 #import <wtf/Borrow.h>
@@ -298,6 +299,9 @@ typedef NS_ENUM(NSInteger, _WKPrintRenderingCallbackType) {
     [_fixedClippingView addSubview:_rootContentView.get()];
 
     _pickerPresenter = adoptNS([[WKPickerPresenter alloc] initWithContentView:self]);
+#if HAVE(PEPPER_UI_CORE)
+    _quickboardPresenter = adoptNS([[WKQuickboardPresenter alloc] initWithContentView:self]);
+#endif
 
     if (!linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::LazyGestureRecognizerInstallation))
         [self setUpInteraction];
@@ -645,10 +649,10 @@ typedef NS_ENUM(NSInteger, _WKPrintRenderingCallbackType) {
     UIWindow *window = self.window;
 
     if (window)
-        [defaultCenter removeObserver:self name:UIWindowDidMoveToScreenNotification object:window];
+        [defaultCenter removeObserver:self name:PAL::UIWindowDidMoveToScreenNotification object:window];
 
     if (newWindow) {
-        [defaultCenter addObserver:self selector:@selector(_windowDidMoveToScreenNotification:) name:UIWindowDidMoveToScreenNotification object:newWindow];
+        [defaultCenter addObserver:self selector:@selector(_windowDidMoveToScreenNotification:) name:PAL::UIWindowDidMoveToScreenNotification object:newWindow];
 
         [self _updateForScreen:newWindow.screen];
     }
@@ -882,7 +886,7 @@ typedef NS_ENUM(NSInteger, _WKPrintRenderingCallbackType) {
 {
     ASSERT(notification.object == self.window);
 
-    UIScreen *screen = notification.userInfo[UIWindowNewScreenUserInfoKey];
+    UIScreen *screen = notification.userInfo[PAL::UIWindowNewScreenUserInfoKey];
     [self _updateForScreen:screen];
 }
 

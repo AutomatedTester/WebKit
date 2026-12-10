@@ -34,7 +34,7 @@
 
 namespace WebCore {
 
-ExceptionOr<Vector<uint8_t>> transformAESCTR(CCOperation operation, const Vector<uint8_t>& counter, size_t counterLength, const Vector<uint8_t>& key, std::span<const uint8_t> data)
+ExceptionOr<Vector<uint8_t>> transformAESCTR(CCOperation operation, std::span<const uint8_t> counter, size_t counterLength, std::span<const uint8_t> key, std::span<const uint8_t> data)
 {
     // FIXME: We should remove the following hack once <rdar://problem/31361050> is fixed.
     // counter = nonce + counter
@@ -58,7 +58,7 @@ ExceptionOr<Vector<uint8_t>> transformAESCTR(CCOperation operation, const Vector
 
     // first part: compute the first n=capacity blocks of data if capacity is insufficient. Otherwise, return the result.
     CCCryptorRef cryptor;
-    CCCryptorStatus status = CCCryptorCreateWithMode(operation, kCCModeCTR, kCCAlgorithmAES128, ccNoPadding, borrow(counter)->span().data(), borrow(key)->span().data(), key.size(), 0, 0, 0, kCCModeOptionCTR_BE, &cryptor);
+    CCCryptorStatus status = CCCryptorCreateWithMode(operation, kCCModeCTR, kCCAlgorithmAES128, ccNoPadding, counter.data(), key.data(), key.size(), 0, 0, 0, kCCModeOptionCTR_BE, &cryptor);
     if (status)
         return Exception { ExceptionCode::OperationError };
 
@@ -84,7 +84,7 @@ ExceptionOr<Vector<uint8_t>> transformAESCTR(CCOperation operation, const Vector
     // second part: compute the remaining data and append them to the head.
     // reset counter
     Vector<uint8_t> remainingCounter = counterBlockHelper.counterVectorAfterOverflow();
-    status = CCCryptorCreateWithMode(operation, kCCModeCTR, kCCAlgorithmAES128, ccNoPadding, borrow(remainingCounter)->span().data(), borrow(key)->span().data(), key.size(), 0, 0, 0, kCCModeOptionCTR_BE, &cryptor);
+    status = CCCryptorCreateWithMode(operation, kCCModeCTR, kCCAlgorithmAES128, ccNoPadding, borrow(remainingCounter)->span().data(), key.data(), key.size(), 0, 0, 0, kCCModeOptionCTR_BE, &cryptor);
     if (status)
         return Exception { ExceptionCode::OperationError };
 
@@ -106,70 +106,6 @@ ExceptionOr<Vector<uint8_t>> transformAESCTR(CCOperation operation, const Vector
 
     head.appendVector(tail);
     return WTF::move(head);
-}
-
-CCStatus keyDerivationHMAC(CCDigestAlgorithm digest, std::span<const uint8_t> keyDerivationKey, std::span<const uint8_t> context, std::span<const uint8_t> salt, Vector<uint8_t>& derivedKey)
-{
-    CCKDFParametersRef params;
-    CCStatus rv = CCKDFParametersCreateHkdf(&params, salt.data(), salt.size(), context.data(), context.size());
-    if (rv != kCCSuccess)
-        return rv;
-
-    rv = CCDeriveKey(params, digest, keyDerivationKey.data(), keyDerivationKey.size(), borrow(derivedKey)->mutableSpan().data(), derivedKey.size());
-    CCKDFParametersDestroy(params);
-
-    return rv;
-}
-
-ExceptionOr<Vector<uint8_t>> deriveHDKFBits(CCDigestAlgorithm digestAlgorithm, std::span<const uint8_t> key, std::span<const uint8_t> salt, std::span<const uint8_t> info, size_t length)
-{
-    Vector<uint8_t> result(length / 8);
-
-    // <rdar://problem/32439455> Currently, when key data is empty, CCKeyDerivationHMac will bail out.
-    if (keyDerivationHMAC(digestAlgorithm, key, info, salt, result) != kCCSuccess)
-        return Exception { ExceptionCode::OperationError };
-
-    return WTF::move(result);
-}
-
-ExceptionOr<Vector<uint8_t>> deriveHDKFSHA256Bits(std::span<const uint8_t> key, std::span<const uint8_t> salt, std::span<const uint8_t> info, size_t length)
-{
-    return deriveHDKFBits(kCCDigestSHA256, key, salt, info, length);
-}
-
-Vector<uint8_t> calculateHMACSignature(CCHmacAlgorithm algorithm, const Vector<uint8_t>& key, std::span<const uint8_t> data)
-{
-    size_t digestLength;
-    switch (algorithm) {
-    case kCCHmacAlgSHA1:
-        digestLength = CC_SHA1_DIGEST_LENGTH;
-        break;
-    case kCCHmacAlgSHA224:
-        RELEASE_ASSERT_NOT_REACHED_WITH_MESSAGE(sha224DeprecationMessage);
-        digestLength = CC_SHA256_DIGEST_LENGTH;
-        break;
-    case kCCHmacAlgSHA256:
-        digestLength = CC_SHA256_DIGEST_LENGTH;
-        break;
-    case kCCHmacAlgSHA384:
-        digestLength = CC_SHA384_DIGEST_LENGTH;
-        break;
-    case kCCHmacAlgSHA512:
-        digestLength = CC_SHA512_DIGEST_LENGTH;
-        break;
-    default:
-        ASSERT_NOT_REACHED();
-        return Vector<uint8_t>();
-    }
-
-    Vector<uint8_t> result(digestLength);
-    CCHmac(algorithm, borrow(key)->span().data(), key.size(), data.data(), data.size(), borrow(result)->mutableSpan().data());
-    return result;
-}
-
-Vector<uint8_t> calculateSHA256Signature(const Vector<uint8_t>& key, std::span<const uint8_t> data)
-{
-    return calculateHMACSignature(kCCHmacAlgSHA256, key, data);
 }
 
 } // namespace WebCore

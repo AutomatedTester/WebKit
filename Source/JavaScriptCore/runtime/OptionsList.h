@@ -358,6 +358,8 @@ bool hasCapacityToUseLargeGigacage();
     v(Double, wasmInliningLargeFunctionGrowthFactor, 1.4, Normal, "Minimum growth factor (multiplied by initial wasm size) that bounds the large-function inlining budget."_s) \
     v(Unsigned, wasmInliningTinyFunctionThreshold, 12, Normal, "Wasm size threshold for tiny wasm functions"_s) \
     v(Unsigned, wasmInliningSmallFunctionThreshold, 50, Normal, "Wasm size threshold for small wasm functions"_s) \
+    v(Unsigned, wasmColdCallSiteMaximumCallCount, 1, Normal, "A wasm call site that ran at most this many times is treated as cold by OMG."_s) \
+    v(Unsigned, wasmColdCallSiteMinimumEntryCount, 100, Normal, "Minimum number of entries into the calling wasm function before its call sites can be treated as cold by OMG."_s) \
     \
     v(Double, jitPolicyScale, 1.0, Normal, "scale JIT thresholds to this specified ratio between 0.0 (compile ASAP) and 1.0 (compile like normal)."_s) \
     v(Int32, numberOfSuperAndPerformanceCoresOverride, 0, Normal, "If non-zero, overrides the number of Super and Performance (i.e. non-Efficiency) cores reported by the hardware; 0 means use the value reported by the hardware."_s) \
@@ -584,14 +586,23 @@ bool hasCapacityToUseLargeGigacage();
     \
     v(Bool, useBBQTierUpChecks, true, Normal, "Enables tier up checks for our BBQ code."_s) \
     v(Bool, useWasmOSR, true, Normal, nullptr) \
-    v(Int32, thresholdForBBQOptimizeAfterWarmUp, 150, Normal, "The count before we tier up a function to BBQ."_s) \
+    v(Int32, thresholdForBBQOptimizeAfterWarmUp, 100, Normal, "The count before we tier up a function to BBQ."_s) \
     v(Int32, thresholdForBBQOptimizeSoon, 50, Normal, nullptr) \
-    v(Int32, thresholdForOMGOptimizeAfterWarmUp, 50000, Normal, "The count before we tier up a function to OMG."_s) \
-    v(Int32, thresholdForOMGOptimizeSoon, 500, Normal, nullptr) \
+    v(Int32, thresholdForOMGOptimizeAfterWarmUp, 25000, Normal, "The count before we tier up a function to OMG."_s) \
+    v(Int32, thresholdForOMGOptimizeSoon, 250, Normal, nullptr) \
     v(Unsigned, maximumOMGCandidateCost, 100000, Normal, nullptr) \
-    v(Int32, omgTierUpCounterIncrementForLoop, 1, Normal, "The amount the tier up counter is incremented on each loop backedge."_s) \
-    v(Int32, omgTierUpCounterIncrementForEntry, 15, Normal, "The amount the tier up counter is incremented on each function entry."_s) \
-    v(Int32, wasmOMGEntryIncrementSizeReference, 128, Normal, "If non-zero, the BBQ->OMG function-entry tier-up increment is scaled down for functions whose bytecode size is below this reference (work-proportional tier-up): increment = clamp(entryIncrement * size / reference, 1, entryIncrement). 0 disables (flat increment)."_s) \
+    v(Int32, wasmTierUpCountPerCall, 5, Normal, "The fixed amount a Wasm tier-up counter is charged for each call."_s) \
+    v(Double, wasmTierUpCountPerCallOpcode, 0.75, Normal, "The amount a Wasm tier-up counter is charged per opcode a call is expected to execute outside of loops."_s) \
+    v(Int32, wasmIPIntMaximumCallTierUpCount, 42, Normal, "The most an IPInt function's tier-up counter is charged for one call."_s) \
+    v(Int32, wasmBBQMaximumCallTierUpCount, 240, Normal, "The most a BBQ function's tier-up counter is charged for one call."_s) \
+    v(Double, wasmIPIntLoopTierUpCostReference, 8, Normal, "An IPInt loop iteration is charged (expected opcodes per iteration / reference) ^ exponent."_s) \
+    v(Double, wasmIPIntLoopTierUpCostExponent, 1, Normal, nullptr) \
+    v(Double, wasmBBQLoopTierUpCostReference, 32, Normal, "A BBQ loop iteration is charged (expected opcodes per iteration / reference) ^ exponent."_s) \
+    v(Double, wasmBBQLoopTierUpCostExponent, 0.5, Normal, nullptr) \
+    v(Int32, wasmMaximumLoopTierUpCount, 16, Normal, "The most a Wasm tier-up counter is charged for one loop iteration."_s) \
+    v(Double, wasmOMGThresholdFunctionSizeExponent, 0.375, Normal, "BBQ->OMG thresholds are multiplied by (function size / wasmOMGThresholdFunctionSizeReference) ^ exponent, clamped to [1, wasmOMGThresholdMaximumFunctionSizeFactor]."_s) \
+    v(Double, wasmOMGThresholdFunctionSizeReference, 128, Normal, nullptr) \
+    v(Double, wasmOMGThresholdMaximumFunctionSizeFactor, 16, Normal, nullptr) \
     v(Bool, useWasmFastMemory, true, Normal, "If true, we will try to use a 32-bit address space with a signal handler to bounds check wasm memory."_s) \
     v(Bool, logWasmMemory, false, Normal, nullptr) \
     v(Unsigned, wasmFastMemoryRedzonePages, 128, Normal, "Wasm fast memories use 4GiB virtual allocations, plus a redzone (counted as multiple of 64KiB Wasm pages) at the end to catch reg+imm accesses which exceed 32-bit, anything beyond the redzone is explicitly bounds-checked"_s) \
@@ -652,7 +663,6 @@ bool hasCapacityToUseLargeGigacage();
     v(Unsigned, maxIntegerRangeOptimizationWork, 50000000, Normal, "Give up threshold for IRO"_s) \
     v(Bool, printEachUnrolledLoop, false, Normal, nullptr) \
     v(Bool, verboseExecutablePoolAllocation, false, Normal, nullptr) \
-    v(Bool, useHandlerICInFTL, false, Normal, nullptr) \
     v(Bool, useLLIntICs, true, Normal, "Use property and call ICs in LLInt code."_s) \
     v(Bool, useBaselineJITCodeSharing, jitEnabledByDefault(), Normal, nullptr) \
     v(Bool, libpasScavengeContinuously, false, Normal, nullptr) \

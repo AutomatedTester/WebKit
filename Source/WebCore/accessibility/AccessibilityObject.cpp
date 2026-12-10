@@ -55,6 +55,7 @@
 #include "DOMTokenList.h"
 #include "DocumentPage.h"
 #include "DocumentView.h"
+#include "DrawableImage.h"
 #include "EditingInlines.h"
 #include "Editor.h"
 #include "ElementInlines.h"
@@ -2298,7 +2299,7 @@ NODELETE static RenderListItem* renderListItemContainer(Node* node)
 }
 
 // Returns the text representing a list marker taking into account the position of the text in the line of text.
-static String lineStartListMarkerText(const RenderListItem* listItem, const VisiblePosition& startVisiblePosition, String markerText = { })
+static String lineStartListMarkerText(const RenderListItem* listItem, const VisiblePosition& startVisiblePosition, String&& markerText = { })
 {
     if (!listItem)
         return { };
@@ -2311,7 +2312,7 @@ static String lineStartListMarkerText(const RenderListItem* listItem, const Visi
     // Only include the list marker if the range includes the line start (where the marker would be), and is in the same line as the marker.
     if (!isStartOfLine(startVisiblePosition) || !inSameLine(startVisiblePosition, firstPositionInNode(protect(*listItem->element()))))
         return { };
-    return markerText;
+    return WTF::move(markerText);
 }
 
 String AccessibilityObject::listMarkerTextForNodeAndPosition(Node* node, Position&& startPosition)
@@ -3474,18 +3475,15 @@ String AccessibilityObject::embeddedImageDescription() const
     return renderImage->accessibilityDescription();
 }
 
-static RefPtr<Image> imageFromRenderer(const RenderImage& renderImage)
-{
-    RefPtr cachedImage = renderImage.cachedImage();
-    return cachedImage ? cachedImage->image() : nullptr;
-}
-
 FloatSize AccessibilityObject::imageDataSize() const
 {
     CheckedPtr renderImage = dynamicDowncast<RenderImage>(renderer());
-    if (!renderImage || !imageFromRenderer(*renderImage))
+    if (!renderImage)
         return { };
-    return renderImage->concreteObjectSizeForAccessibility().size();
+    auto drawableImage = renderImage->drawableImageForAccessibility();
+    if (!drawableImage)
+        return { };
+    return drawableImage->descriptor.concreteObjectSize.size();
 }
 
 RefPtr<SharedBuffer> AccessibilityObject::imageData(const AXImageDataParameters& parameters) const
@@ -3494,12 +3492,11 @@ RefPtr<SharedBuffer> AccessibilityObject::imageData(const AXImageDataParameters&
     if (!renderImage)
         return nullptr;
 
-    RefPtr image = imageFromRenderer(*renderImage);
-    if (!image || !image->hasSomethingToDraw())
+    auto drawableImage = renderImage->drawableImageForAccessibility();
+    if (!drawableImage || !protect(drawableImage->image)->hasSomethingToDraw())
         return nullptr;
 
-    auto concreteObjectSize = renderImage->concreteObjectSizeForAccessibility();
-    auto imageSize = concreteObjectSize.size();
+    auto imageSize = drawableImage->descriptor.concreteObjectSize.size();
     if (imageSize.isEmpty())
         return nullptr;
 
@@ -3522,7 +3519,7 @@ RefPtr<SharedBuffer> AccessibilityObject::imageData(const AXImageDataParameters&
         return nullptr;
 
     // Draw the source image scaled into the buffer.
-    image->draw(imageBuffer->context(), ImageDrawDescriptor { concreteObjectSize, renderImage->imageOrientation() }, FloatRect({ }, bufferSize), FloatRect({ }, imageSize));
+    protect(drawableImage->image)->draw(imageBuffer->context(), drawableImage->descriptor, FloatRect({ }, bufferSize), FloatRect({ }, imageSize));
 
     // Determine the extraction rect from subrect parameters or full image.
     IntRect extractionRect;

@@ -49,6 +49,7 @@
 #include "LayoutIntegrationLineLayout.h"
 #include "LayoutRepainter.h"
 #include "LayoutScope.h"
+#include "LineClampUpdater.h"
 #include "LocalFrame.h"
 #include "LocalFrameView.h"
 #include "Logging.h"
@@ -79,6 +80,7 @@
 #include "RenderLayerScrollableArea.h"
 #include "RenderLayoutState.h"
 #include "RenderMenuList.h"
+#include "RenderMultiColumnFlow.h"
 #include "RenderObjectInlines.h"
 #include "RenderReplaced.h"
 #include "RenderTableCell.h"
@@ -214,15 +216,10 @@ RenderBlock::~RenderBlock()
     // Do not add any more code here. Add it to willBeDestroyed() instead.
 }
 
-void RenderBlock::styleWillChange(Style::Difference diff, const Style::ComputedStyle& newStyle)
+void RenderBlock::updateFromStyle()
 {
-    const Style::ComputedStyle* oldStyle = hasInitializedStyle() ? &style() : nullptr;
-    setBlockLevelReplacedOrAtomicInline(newStyle.display().isInlineType());
-    if (oldStyle) {
-        if (isLegend() && oldStyle->floating() == Float::None && newStyle.floating() != Float::None)
-            setIsExcludedFromNormalLayout(false);
-    }
-    RenderBox::styleWillChange(diff, newStyle);
+    RenderBox::updateFromStyle();
+    setBlockLevelReplacedOrAtomicInline(style().display().isInlineType());
 }
 
 bool RenderBlock::scrollbarWidthDidChange(const Style::ComputedStyle& oldStyle, const Style::ComputedStyle& newStyle, ScrollbarOrientation orientation)
@@ -259,10 +256,13 @@ bool RenderBlock::paddingBoxLogicalHeightChanged(const Style::ComputedStyle& old
 
 void RenderBlock::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
 {
+    if (oldStyle && isLegend() && oldStyle->floating() == Float::None && style().floating() != Float::None)
+        setIsExcludedFromNormalLayout(false);
+
     RenderBox::styleDidChange(diff, oldStyle);
 
     if (oldStyle)
-        adjustFragmentedFlowStateOnContainingBlockChangeIfNeeded(*oldStyle, style());
+        adjustFragmentedFlowStateOnContainingBlockChangeIfNeeded(*oldStyle, protect(style()));
 
     propagateStyleToAnonymousChildren(StylePropagationType::BlockAndRubyChildren);
 
@@ -270,7 +270,8 @@ void RenderBlock::styleDidChange(Style::Difference diff, const Style::ComputedSt
     // end up being the same. We keep track of this change so in layoutBlock, we can know to set relayoutChildren=true.
     if (oldStyle && diff == Style::DifferenceResult::Layout && needsLayout()) {
         // Out-of-flow boxes anchored to the padding box.
-        if (contentBoxLogicalWidthChanged(*oldStyle, style()) || (outOfFlowBoxes() && paddingBoxLogicalHeightChanged(*oldStyle, style())))
+        CheckedRef newStyle = style();
+        if (contentBoxLogicalWidthChanged(*oldStyle, newStyle) || (outOfFlowBoxes() && paddingBoxLogicalHeightChanged(*oldStyle, newStyle)))
             setShouldForceRelayoutChildren(true);
     }
 }
@@ -385,7 +386,7 @@ bool RenderBlock::isSelfCollapsingBlock() const
 
 void RenderBlock::beginUpdateScrollInfoAfterLayoutTransaction()
 {
-    ++view().frameView().layoutContext().updateScrollInfoAfterLayoutTransaction().nestedCount;
+    ++protect(view().frameView().layoutContext())->updateScrollInfoAfterLayoutTransaction().nestedCount;
 }
 
 void RenderBlock::endAndCommitUpdateScrollInfoAfterLayoutTransaction()
@@ -402,7 +403,7 @@ void RenderBlock::endAndCommitUpdateScrollInfoAfterLayoutTransaction()
     auto blocksToUpdate = copyToVector(transaction->blocks);
     transaction->blocks.clear();
 
-    for (auto block : blocksToUpdate) {
+    for (CheckedPtr block : blocksToUpdate) {
         if (block->hasControlClip() && block->hasRenderOverflow())
             block->clearLayoutOverflow();
         if (block->hasNonVisibleOverflow())
@@ -442,8 +443,10 @@ std::optional<ScrollbarUpdateScope> RenderBlock::updateScrollInfoAfterLayout()
         }
     }
 
-    if (hasNonVisibleOverflow && layer())
-        return layer()->updateScrollInfoAfterLayout();
+    if (hasNonVisibleOverflow) {
+        if (CheckedPtr layer = this->layer())
+            return layer->updateScrollInfoAfterLayout();
+    }
 
     return { };
 }
@@ -477,14 +480,14 @@ static EnumSet<LogicalBoxAxis> sizesAffectedByScrollbarsForSubtreeRoot(const Ren
 
     EnumSet<LogicalBoxAxis> sizesAffected;
 
-    auto& style = renderBlock.style();
-    auto& computedLogicalWidth = style.logicalWidth();
+    CheckedRef style = renderBlock.style();
+    auto& computedLogicalWidth = style->logicalWidth();
     if (!computedLogicalWidth.isFixed() && (computedLogicalWidth.isIntrinsic() || computedLogicalWidth.isMinIntrinsic() || renderBlock.sizesLogicalWidthToFitContent()))
         sizesAffected.add(LogicalBoxAxis::Inline);
 
-    auto& computedLogicalHeight = style.logicalHeight();
+    auto& computedLogicalHeight = style->logicalHeight();
 
-    if (style.display().isFlexibleBox() && renderBlock.isBlockLevelBox() && (computedLogicalHeight.isAuto() || computedLogicalHeight.isIntrinsic()))
+    if (style->display().isFlexibleBox() && renderBlock.isBlockLevelBox() && (computedLogicalHeight.isAuto() || computedLogicalHeight.isIntrinsic()))
         sizesAffected.add(LogicalBoxAxis::Block);
 
     if (renderBlock.isRenderGrid() && (computedLogicalHeight.isAuto() || computedLogicalHeight.isIntrinsic()))
@@ -512,13 +515,14 @@ static SingleThreadWeakHashMap<RenderBlock, QueryContainerSkippedByInterleavedLa
 
 void RenderBlock::restoreLayoutBitsAfterInterleavedLayout()
 {
-    for (auto [container, state] : queryContainersSkippedByInterleavedLayout()) {
+    for (auto [renderBlock, state] : queryContainersSkippedByInterleavedLayout()) {
         auto needsLayoutState = std::exchange(state.needsLayoutStateToRestore, std::nullopt);
         if (!needsLayoutState)
             continue;
-        container.restoreNeedsLayoutState(*needsLayoutState);
+        CheckedRef container = renderBlock;
+        container->restoreNeedsLayoutState(*needsLayoutState);
         // The ancestors were laid out during the interleaved layout.
-        container.scheduleLayout(container.markContainingBlocksForLayout());
+        container->scheduleLayout(protect(container->markContainingBlocksForLayout()));
     }
 }
 
@@ -821,7 +825,7 @@ static void markFixedPositionBoxForLayoutIfNeeded(RenderBox& positionedChild, co
     if (!hasStaticBlockPosition && !hasStaticInlinePosition)
         return;
 
-    auto* parent = positionedChild.parent();
+    CheckedPtr parent = positionedChild.parent();
     while (parent && !is<RenderView>(*parent) && parent->style().position() != PositionType::Absolute)
         parent = parent->parent();
     if (!parent || parent->style().position() != PositionType::Absolute)
@@ -845,8 +849,8 @@ std::pair<LayoutUnit, LayoutUnit> RenderBlock::intrinsicLogicalMarginStartAndEnd
     // Resolving against a zero reference makes auto and percentage margins 0 (only the fixed
     // part of a calc() contributes), as required when computing min/max width.
     auto usedStyle = child.usedStyle();
-    auto startValue = usedStyle.marginStart(writingMode(), 0_lu).value_or(0_lu);
-    auto endValue = usedStyle.marginEnd(writingMode(), 0_lu).value_or(0_lu);
+    auto startValue = usedStyle.marginStart(writingMode(), 0_lu).valueOrZero();
+    auto endValue = usedStyle.marginEnd(writingMode(), 0_lu).valueOrZero();
     return { startValue, endValue };
 }
 
@@ -855,10 +859,20 @@ static void layoutOutOfFlowBox(RenderBox& outOfFlowBox, RenderBoxModelObject& co
     ASSERT(outOfFlowBox.isOutOfFlowPositioned());
 
     // A box that skips its contents also contains its out-of-flow descendants (layout containment). An inline box can't skip its contents.
-    if (CheckedPtr box = dynamicDowncast<RenderBox>(containingBlock); box && box->layoutContext().isSkippedContentRootForLayout(*box)) {
+    if (CheckedPtr box = dynamicDowncast<RenderBox>(containingBlock); box && protect(box->layoutContext())->isSkippedContentRootForLayout(*box)) {
         outOfFlowBox.clearNeedsLayoutForSkippedContent();
         return;
     }
+
+    // "Any absolutely positioned box which has an invisible box within its containing block chain" is invisible (see LineClampUpdater::setIsForcedHidden).
+    auto hasInvisibleContainingBlock = [&] {
+        // The containing block may be an inline box after the clamp point (unlike containingBlock(), container() returns it).
+        CheckedPtr container = outOfFlowBox.container();
+        return container && container->isForceHiddenByLineClamp();
+    };
+    LineClampUpdater::setIsForcedHidden(outOfFlowBox, hasInvisibleContainingBlock() || RenderMultiColumnFlow::isStaticPositionInDiscardedOverflowColumns(outOfFlowBox));
+    if (outOfFlowBox.isForceHiddenByLineClamp())
+        return LineClampUpdater::skipLayoutForForcedHidden(outOfFlowBox);
 
     if (CheckedPtr grid = dynamicDowncast<RenderGrid>(containingBlock))
         grid->setGridAreaContentSizeForOutOfFlow(outOfFlowBox);
@@ -881,7 +895,7 @@ static void layoutOutOfFlowBox(RenderBox& outOfFlowBox, RenderBoxModelObject& co
         return;
     }
 
-    auto& outOfFlowBoxStyle = outOfFlowBox.style();
+    CheckedRef outOfFlowBoxStyle = outOfFlowBox.style();
     // When a non-positioned block element moves, it may have positioned children that are implicitly positioned relative to the
     // non-positioned block.  Rather than trying to detect all of these movement cases, we just always lay out positioned
     // objects that are positioned implicitly like this.  Such objects are rare, and so in typical DHTML menu usage (where everything is
@@ -891,9 +905,9 @@ static void layoutOutOfFlowBox(RenderBox& outOfFlowBox, RenderBoxModelObject& co
             return true;
         if (outOfFlowBox.parent() == &containingBlock)
             return false;
-        if (outOfFlowBoxStyle.hasStaticBlockPosition(containingBlock.isHorizontalWritingMode()))
+        if (outOfFlowBoxStyle->hasStaticBlockPosition(containingBlock.isHorizontalWritingMode()))
             return true;
-        if (outOfFlowBoxStyle.hasStaticInlinePosition(containingBlock.isHorizontalWritingMode())) {
+        if (outOfFlowBoxStyle->hasStaticInlinePosition(containingBlock.isHorizontalWritingMode())) {
             // FIXME: We could just set the logical left on this out-of-flow box since the box itself does not really need layout (we are just moving an out-of-flow renderer here).
             return outOfFlowBox.logicalLeft() != PositionedLayoutConstraints { outOfFlowBox, LogicalBoxAxis::Inline }.computedInlineStaticDistance();
         }
@@ -914,7 +928,7 @@ static void layoutOutOfFlowBox(RenderBox& outOfFlowBox, RenderBoxModelObject& co
         if (Style::AnchorPositionEvaluator::isAnchorPositioned(outOfFlowBoxStyle))
             Style::AnchorPositionEvaluator::captureScrollSnapshots(outOfFlowBox);
         // The motion path transform depends on the box's position within its containing block.
-        if (MotionPath::needsUpdateAfterContainingBlockLayout(outOfFlowBoxStyle.offsetPath()))
+        if (MotionPath::needsUpdateAfterContainingBlockLayout(outOfFlowBoxStyle->offsetPath()))
             outOfFlowBox.updateLayerTransform();
         outOfFlowBox.clearNeedsLayout();
     }
@@ -937,9 +951,9 @@ static void layoutOutOfFlowBox(RenderBox& outOfFlowBox, RenderBoxModelObject& co
 
     outOfFlowBox.layoutIfNeeded();
     
-    auto* parent = outOfFlowBox.parent();
+    CheckedPtr parent = outOfFlowBox.parent();
     bool layoutChanged = false;
-    if (auto* flexibleBox = dynamicDowncast<RenderFlexibleBox>(*parent); flexibleBox && flexibleBox->setStaticPositionForPositionedLayout(outOfFlowBox)) {
+    if (CheckedPtr flexibleBox = dynamicDowncast<RenderFlexibleBox>(*parent); flexibleBox && flexibleBox->setStaticPositionForPositionedLayout(outOfFlowBox)) {
         // The static position of an abspos child of a flexbox depends on its size
         // (for example, they can be centered). So we may have to reposition the
         // item after layout.
@@ -974,7 +988,7 @@ void RenderBlock::layoutOutOfFlowBoxes(RelayoutChildren relayoutChildren, FixedP
 
     // Do not cache outOfFlowDescendants->end() in a local variable, since |outOfFlowDescendants| can be mutated
     // as it is walked. We always need to fetch the new end() value dynamically.
-    for (auto& descendant : *outOfFlowDescendants)
+    for (CheckedRef descendant : *outOfFlowDescendants)
         layoutOutOfFlowBox(descendant, *this, relayoutChildren, fixedPositionObjectsOnly);
     setOutOfFlowChildNeedsLayoutBit(false);
 }
@@ -989,18 +1003,18 @@ void RenderBlock::markForPaginationRelayoutIfNeeded()
         setChildNeedsLayout(MarkingBehavior::OnlyThis);
 }
 
-bool RenderBlock::establishesIndependentFormattingContextIgnoringDisplayType(const Style::ComputedStyle& style) const
+bool RenderBlock::establishesIndependentFormattingContextIgnoringDisplayType(const RenderBlock& block, const Style::ComputedStyle& style)
 {
-    RefPtr element = this->element();
+    RefPtr element = block.element();
     if (!element) {
-        ASSERT(isAnonymous());
+        ASSERT(block.isAnonymous());
         return false;
     }
 
     auto isBlockBoxWithPotentiallyScrollableOverflow = [&] {
         return style.display().isBlockType()
             && style.display().doesGenerateBlockContainer()
-            && hasNonVisibleOverflow()
+            && computeHasNonVisibleOverflow(block, style)
             && (isScrollableOverflow(style.overflowX()) || isScrollableOverflow(style.overflowY()));
     };
 
@@ -1016,8 +1030,12 @@ bool RenderBlock::establishesIndependentFormattingContextIgnoringDisplayType(con
 
 bool RenderBlock::establishesIndependentFormattingContext() const
 {
-    auto& style = this->style();
-    if (establishesIndependentFormattingContextIgnoringDisplayType(style))
+    return establishesIndependentFormattingContext(*this, style());
+}
+
+bool RenderBlock::establishesIndependentFormattingContext(const RenderBlock& block, const Style::ComputedStyle& style)
+{
+    if (establishesIndependentFormattingContextIgnoringDisplayType(block, style))
         return true;
 
     // flow-root "always establishes a new block formatting context for its contents", and "unless otherwise specified,
@@ -1026,13 +1044,13 @@ bool RenderBlock::establishesIndependentFormattingContext() const
     if (style.display() == Style::DisplayType::BlockFlowRoot)
         return true;
 
-    if (isGridItem()) {
+    if (block.isGridItem()) {
         // Grid items establish a new independent formatting context, unless they're a subgrid
         // https://drafts.csswg.org/css-grid-2/#grid-item-display
         if (!style.gridTemplateColumns().subgrid && !style.gridTemplateRows().subgrid)
             return true;
         // Grid lanes layout makes grid items not subgrids.
-        if (auto* parentGridBox = dynamicDowncast<RenderGrid>(parent()))
+        if (CheckedPtr parentGridBox = dynamicDowncast<RenderGrid>(block.parent()))
             return parentGridBox->isGridLanes();
     }
 
@@ -1041,27 +1059,37 @@ bool RenderBlock::establishesIndependentFormattingContext() const
 
 bool RenderBlock::createsNewFormattingContext() const
 {
+    return createsNewFormattingContext(*this, style());
+}
+
+bool RenderBlock::createsNewFormattingContext(const RenderBlock& block, const Style::ComputedStyle& style)
+{
+    CheckedPtr parent = block.parent();
+    auto display = style.display();
+    auto isBlockContainer = display.doesGenerateBlockContainer() && !block.isRenderReplaced();
     // Writing-mode changes establish an independent block formatting context
     // if the box is a block-container.
     // https://drafts.csswg.org/css-writing-modes/#block-flow
-    if (isWritingModeRoot() && isBlockContainer())
+    auto isWritingModeRoot = !parent || parent->style().writingMode().computedWritingMode() != style.writingMode().computedWritingMode();
+    if (isWritingModeRoot && isBlockContainer)
         return true;
-    auto& style = this->style();
-    if (isBlockContainer() && !style.alignContent().isNormal())
+    if (isBlockContainer && !style.alignContent().isNormal())
         return true;
-    return isNonReplacedAtomicInlineLevelBox()
-        || style.display().isFlexibleBoxIncludingDeprecatedOrGridFormattingContextBox()
-        || isFlexItemIncludingDeprecated()
-        || isRenderTable()
-        || isRenderTableCell()
-        || isRenderTableCaption()
-        || isFieldset()
-        || isDocumentElementRenderer()
-        || isRenderFragmentedFlow()
-        || isRenderOrLegacyRenderSVGForeignObject()
+    auto isNonReplacedAtomicInlineLevelBox = display.isInlineType();
+    auto isFlexItemIncludingDeprecated = !display.isInlineType() && style.floating() == Float::None && !style.hasOutOfFlowPosition() && parent && parent->isFlexibleBoxIncludingDeprecated();
+    return isNonReplacedAtomicInlineLevelBox
+        || display.isFlexibleBoxIncludingDeprecatedOrGridFormattingContextBox()
+        || isFlexItemIncludingDeprecated
+        || block.isRenderTable()
+        || block.isRenderTableCell()
+        || block.isRenderTableCaption()
+        || block.isFieldset()
+        || block.isDocumentElementRenderer()
+        || block.isRenderFragmentedFlow()
+        || block.isRenderOrLegacyRenderSVGForeignObject()
         || style.specifiesColumns()
         || style.columnSpan() == ColumnSpan::All
-        || establishesIndependentFormattingContext();
+        || establishesIndependentFormattingContext(block, style);
 }
 
 bool RenderBlock::shouldPaintSelectionGaps() const
@@ -1117,12 +1145,7 @@ GapRects RenderBlock::selectionGapRectsForRepaint(const RenderLayerModelObject* 
     return selectionGaps(*this, offsetFromRepaintContainer, IntSize(), lastTop, lastLeft, lastRight, cache);
 }
 
-void RenderBlock::paintObject(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-{
-    Paint::BlockPainter::paintObject(*this, paintInfo, paintOffset);
-}
-
-void RenderBlock::paintSelection(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+void RenderBlock::paintSelection(PaintInfo& paintInfo, const LayoutPoint& paintOffset) const
 {
 #if ENABLE(TEXT_SELECTION)
     if (shouldPaintSelectionGaps() && paintInfo.phase == PaintPhase::Foreground) {
@@ -1158,20 +1181,20 @@ static void clipOutOutOfFlowBoxes(const PaintInfo& paintInfo, const RenderBlock&
     if (!outOfFlowBoxes)
         return;
 
-    for (auto& outOfFlowBox : *outOfFlowBoxes) {
-        LayoutRect borderBox { outOfFlowBox.location(), outOfFlowBox.borderBoxSize() };
+    for (CheckedRef outOfFlowBox : *outOfFlowBoxes) {
+        LayoutRect borderBox { outOfFlowBox->location(), outOfFlowBox->borderBoxSize() };
         containingBlock.blockStartRelativeToPhysical(borderBox);
         borderBox.moveBy(containingBlockPhysicalPosition);
         paintInfo.context().clipOut(snapRectToDevicePixels(borderBox, containingBlock.document().deviceScaleFactor()));
     }
 }
 
-LayoutUnit blockDirectionOffset(RenderBlock& rootBlock, const LayoutSize& offsetFromRootBlock)
+LayoutUnit blockDirectionOffset(const RenderBlock& rootBlock, const LayoutSize& offsetFromRootBlock)
 {
     return rootBlock.isHorizontalWritingMode() ? offsetFromRootBlock.height() : offsetFromRootBlock.width();
 }
 
-LayoutUnit inlineDirectionOffset(RenderBlock& rootBlock, const LayoutSize& offsetFromRootBlock)
+LayoutUnit inlineDirectionOffset(const RenderBlock& rootBlock, const LayoutSize& offsetFromRootBlock)
 {
     return rootBlock.isHorizontalWritingMode() ? offsetFromRootBlock.width() : offsetFromRootBlock.height();
 }
@@ -1188,8 +1211,8 @@ LayoutRect RenderBlock::logicalRectToPhysicalRect(const LayoutPoint& rootBlockPh
     return result;
 }
 
-GapRects RenderBlock::selectionGaps(RenderBlock& rootBlock, const LayoutPoint& rootBlockPhysicalPosition, const LayoutSize& offsetFromRootBlock,
-    LayoutUnit& lastLogicalTop, LayoutUnit& lastLogicalLeft, LayoutUnit& lastLogicalRight, const LogicalSelectionOffsetCaches& cache, const PaintInfo* paintInfo)
+GapRects RenderBlock::selectionGaps(const RenderBlock& rootBlock, const LayoutPoint& rootBlockPhysicalPosition, const LayoutSize& offsetFromRootBlock,
+    LayoutUnit& lastLogicalTop, LayoutUnit& lastLogicalLeft, LayoutUnit& lastLogicalRight, const LogicalSelectionOffsetCaches& cache, const PaintInfo* paintInfo) const
 {
     // IMPORTANT: Callers of this method that intend for painting to happen need to do a save/restore.
     // Clip out floating and positioned objects when painting selection gaps.
@@ -1262,14 +1285,14 @@ GapRects RenderBlock::selectionGaps(RenderBlock& rootBlock, const LayoutPoint& r
     return result;
 }
 
-NODELETE GapRects RenderBlock::inlineSelectionGaps(RenderBlock&, const LayoutPoint&, const LayoutSize&, LayoutUnit&, LayoutUnit&, LayoutUnit&, const LogicalSelectionOffsetCaches&, const PaintInfo*)
+NODELETE GapRects RenderBlock::inlineSelectionGaps(const RenderBlock&, const LayoutPoint&, const LayoutSize&, LayoutUnit&, LayoutUnit&, LayoutUnit&, const LogicalSelectionOffsetCaches&, const PaintInfo*) const
 {
     ASSERT_NOT_REACHED();
     return GapRects();
 }
 
-GapRects RenderBlock::blockSelectionGaps(RenderBlock& rootBlock, const LayoutPoint& rootBlockPhysicalPosition, const LayoutSize& offsetFromRootBlock,
-    LayoutUnit& lastLogicalTop, LayoutUnit& lastLogicalLeft, LayoutUnit& lastLogicalRight, const LogicalSelectionOffsetCaches& cache, const PaintInfo* paintInfo)
+GapRects RenderBlock::blockSelectionGaps(const RenderBlock& rootBlock, const LayoutPoint& rootBlockPhysicalPosition, const LayoutSize& offsetFromRootBlock,
+    LayoutUnit& lastLogicalTop, LayoutUnit& lastLogicalLeft, LayoutUnit& lastLogicalRight, const LogicalSelectionOffsetCaches& cache, const PaintInfo* paintInfo) const
 {
     ASSERT(!isSkippedContent());
 
@@ -1345,8 +1368,8 @@ GapRects RenderBlock::blockSelectionGaps(RenderBlock& rootBlock, const LayoutPoi
     return result;
 }
 
-LayoutRect RenderBlock::blockSelectionGap(RenderBlock& rootBlock, const LayoutPoint& rootBlockPhysicalPosition, const LayoutSize& offsetFromRootBlock,
-    LayoutUnit lastLogicalTop, LayoutUnit lastLogicalLeft, LayoutUnit lastLogicalRight, LayoutUnit logicalBottom, const LogicalSelectionOffsetCaches& cache, const PaintInfo* paintInfo)
+LayoutRect RenderBlock::blockSelectionGap(const RenderBlock& rootBlock, const LayoutPoint& rootBlockPhysicalPosition, const LayoutSize& offsetFromRootBlock,
+    LayoutUnit lastLogicalTop, LayoutUnit lastLogicalLeft, LayoutUnit lastLogicalRight, LayoutUnit logicalBottom, const LogicalSelectionOffsetCaches& cache, const PaintInfo* paintInfo) const
 {
     LayoutUnit logicalTop = lastLogicalTop;
     LayoutUnit logicalHeight = blockDirectionOffset(rootBlock, offsetFromRootBlock) + logicalBottom - logicalTop;
@@ -1366,7 +1389,7 @@ LayoutRect RenderBlock::blockSelectionGap(RenderBlock& rootBlock, const LayoutPo
     return gapRect;
 }
 
-LayoutRect RenderBlock::logicalLeftSelectionGap(RenderBlock& rootBlock, const LayoutPoint& rootBlockPhysicalPosition, const LayoutSize& offsetFromRootBlock, RenderElement* selObj, LayoutUnit logicalLeft, LayoutUnit logicalTop, LayoutUnit logicalHeight, const LogicalSelectionOffsetCaches& cache, const PaintInfo* paintInfo)
+LayoutRect RenderBlock::logicalLeftSelectionGap(const RenderBlock& rootBlock, const LayoutPoint& rootBlockPhysicalPosition, const LayoutSize& offsetFromRootBlock, const RenderElement* selObj, LayoutUnit logicalLeft, LayoutUnit logicalTop, LayoutUnit logicalHeight, const LogicalSelectionOffsetCaches& cache, const PaintInfo* paintInfo) const
 {
     LayoutUnit rootBlockLogicalTop = blockDirectionOffset(rootBlock, offsetFromRootBlock) + logicalTop;
     LayoutUnit rootBlockLogicalLeft = std::max(logicalLeftSelectionOffset(rootBlock, logicalTop, cache), logicalLeftSelectionOffset(rootBlock, logicalTop + logicalHeight, cache));
@@ -1382,7 +1405,7 @@ LayoutRect RenderBlock::logicalLeftSelectionGap(RenderBlock& rootBlock, const La
     return gapRect;
 }
 
-LayoutRect RenderBlock::logicalRightSelectionGap(RenderBlock& rootBlock, const LayoutPoint& rootBlockPhysicalPosition, const LayoutSize& offsetFromRootBlock, RenderElement* selObj, LayoutUnit logicalRight, LayoutUnit logicalTop, LayoutUnit logicalHeight, const LogicalSelectionOffsetCaches& cache, const PaintInfo* paintInfo)
+LayoutRect RenderBlock::logicalRightSelectionGap(const RenderBlock& rootBlock, const LayoutPoint& rootBlockPhysicalPosition, const LayoutSize& offsetFromRootBlock, const RenderElement* selObj, LayoutUnit logicalRight, LayoutUnit logicalTop, LayoutUnit logicalHeight, const LogicalSelectionOffsetCaches& cache, const PaintInfo* paintInfo) const
 {
     LayoutUnit rootBlockLogicalTop = blockDirectionOffset(rootBlock, offsetFromRootBlock) + logicalTop;
     LayoutUnit rootBlockLogicalLeft = std::max(inlineDirectionOffset(rootBlock, offsetFromRootBlock) + logicalRight,
@@ -1398,14 +1421,14 @@ LayoutRect RenderBlock::logicalRightSelectionGap(RenderBlock& rootBlock, const L
     return gapRect;
 }
 
-void RenderBlock::getSelectionGapInfo(HighlightState state, bool& leftGap, bool& rightGap)
+void RenderBlock::getSelectionGapInfo(HighlightState state, bool& leftGap, bool& rightGap) const
 {
     bool ltr = writingMode().isLogicalLeftInlineStart();
     leftGap = (state == RenderObject::HighlightState::Inside) || (state == RenderObject::HighlightState::End && ltr) || (state == RenderObject::HighlightState::Start && !ltr);
     rightGap = (state == RenderObject::HighlightState::Inside) || (state == RenderObject::HighlightState::Start && ltr) || (state == RenderObject::HighlightState::End && !ltr);
 }
 
-LayoutUnit RenderBlock::logicalLeftSelectionOffset(RenderBlock& rootBlock, LayoutUnit position, const LogicalSelectionOffsetCaches& cache)
+LayoutUnit RenderBlock::logicalLeftSelectionOffset(const RenderBlock& rootBlock, LayoutUnit position, const LogicalSelectionOffsetCaches& cache) const
 {
     LayoutUnit logicalLeft = logicalLeftOffsetForLine(position);
     if (logicalLeft == logicalLeftOffsetForContent()) {
@@ -1429,7 +1452,7 @@ LayoutUnit RenderBlock::logicalLeftSelectionOffset(RenderBlock& rootBlock, Layou
     return logicalLeft;
 }
 
-LayoutUnit RenderBlock::logicalRightSelectionOffset(RenderBlock& rootBlock, LayoutUnit position, const LogicalSelectionOffsetCaches& cache)
+LayoutUnit RenderBlock::logicalRightSelectionOffset(const RenderBlock& rootBlock, LayoutUnit position, const LogicalSelectionOffsetCaches& cache) const
 {
     LayoutUnit logicalRight = logicalRightOffsetForLine(position);
     if (logicalRight == logicalRightOffsetForContent()) {
@@ -1533,12 +1556,12 @@ LayoutUnit RenderBlock::adjustLogicalLeftOffsetForLine(LayoutUnit offsetFromFloa
     if (!layoutState)
         return left;
 
-    RenderBlock* lineGrid = layoutState->lineGrid();
+    CheckedPtr lineGrid = layoutState->lineGrid();
     if (!lineGrid || lineGrid->writingMode().computedWritingMode() != writingMode().computedWritingMode())
         return left;
 
     // FIXME: Should letter-spacing apply? This is complicated since it doesn't apply at the edge?
-    float maxCharWidth = lineGrid->style().fontCascade().primaryFont().maxCharWidth();
+    float maxCharWidth = protect(lineGrid->style().fontCascade().primaryFont())->maxCharWidth();
     if (!maxCharWidth)
         return left;
 
@@ -1570,12 +1593,12 @@ LayoutUnit RenderBlock::adjustLogicalRightOffsetForLine(LayoutUnit offsetFromFlo
     if (!layoutState)
         return right;
 
-    RenderBlock* lineGrid = layoutState->lineGrid();
+    CheckedPtr lineGrid = layoutState->lineGrid();
     if (!lineGrid || lineGrid->writingMode().computedWritingMode() != writingMode().computedWritingMode())
         return right;
 
     // FIXME: Should letter-spacing apply? This is complicated since it doesn't apply at the edge?
-    float maxCharWidth = lineGrid->style().fontCascade().primaryFont().maxCharWidth();
+    float maxCharWidth = protect(lineGrid->style().fontCascade().primaryFont())->maxCharWidth();
     if (!maxCharWidth)
         return right;
 
@@ -1593,15 +1616,6 @@ LayoutUnit RenderBlock::adjustLogicalRightOffsetForLine(LayoutUnit offsetFromFlo
     float remainder = fmodf(fmodf(right + layoutOffset - lineGridOffset, maxCharWidth), maxCharWidth);
     right -= ceilf(remainder);
     return right;
-}
-
-bool RenderBlock::isPointInOverflowControl(HitTestResult& result, const LayoutPoint& locationInContainer, const LayoutPoint& accumulatedOffset)
-{
-    if (!scrollsOverflow())
-        return false;
-    if (CheckedPtr scrollableArea = layer() ? layer()->scrollableArea() : nullptr)
-        return scrollableArea->hitTestOverflowControls(result, roundedIntPoint(locationInContainer - toLayoutSize(accumulatedOffset)));
-    return false;
 }
 
 Node* RenderBlock::nodeForHitTest() const
@@ -2033,7 +2047,7 @@ std::optional<LayoutUnit> RenderBlock::firstLineBaseline() const
 
     auto firstInFlowBaseline = [&] -> std::optional<LayoutUnit> {
         for (CheckedPtr child = firstInFlowChildBox(); child; child = child->nextInFlowSiblingBox()) {
-            if ((child->isLegend() && child->isExcludedFromNormalLayout()) || child->isOutsideListMarker())
+            if ((child->isLegend() && child->isExcludedFromNormalLayout()) || child->isOutsideListMarker() || child->isForceHiddenByLineClamp())
                 continue;
             if (auto baseline = child->firstLineBaseline())
                 return child->logicalTop() + *baseline;
@@ -2053,7 +2067,10 @@ std::optional<LayoutUnit> RenderBlock::lastLineBaseline() const
 
     auto lastInFlowBaseline = [&] -> std::optional<LayoutUnit> {
         for (CheckedPtr child = lastInFlowChildBox(); child; child = child->previousInFlowSiblingBox()) {
-            if ((child->isLegend() && child->isExcludedFromNormalLayout()) || child->isOutsideListMarker())
+            // "The first baseline set and last baseline set of a line-clamp container is determined in the same way as for other block
+            // containers, except that visually suppressed boxes are not taken into account."
+            // https://drafts.csswg.org/css-overflow-4/#line-clamp-containers
+            if ((child->isLegend() && child->isExcludedFromNormalLayout()) || child->isOutsideListMarker() || child->isForceHiddenByLineClamp())
                 continue;
             // CSS Align §9.1: for legacy reasons a block container that is a block-axis scroll container has its last baseline at its block-end margin edge.
             auto isBlockAxisScrollContainer = is<RenderBlockFlow>(*child) && !child->isWritingModeRoot() && (child->isHorizontalWritingMode() ? child->isScrollContainerY() : child->isScrollContainerX());
@@ -2789,7 +2806,7 @@ RenderBox* RenderBlock::findFieldsetLegend(FieldsetFindLegendOption option) cons
     return { };
 }
 
-void RenderBlock::adjustBorderBoxRectForPainting(LayoutRect& paintRect)
+void RenderBlock::adjustBorderBoxRectForPainting(LayoutRect& paintRect) const
 {
     if (!isFieldset() || !intrinsicBorderForFieldset())
         return;
@@ -2809,43 +2826,6 @@ void RenderBlock::adjustBorderBoxRectForPainting(LayoutRect& paintRect)
         if (writingMode().isBlockLeftToRight())
             paintRect.setX(paintRect.x() + xOff);
     }
-}
-
-LayoutRect RenderBlock::paintRectToClipOutFromBorder(const LayoutRect& paintRect)
-{
-    LayoutRect clipRect;
-    if (!isFieldset())
-        return clipRect;
-    CheckedPtr legend = findFieldsetLegend();
-    if (!legend)
-        return clipRect;
-
-    LayoutUnit borderExtent = RenderBox::borderBefore();
-    if (writingMode().isHorizontal()) {
-        clipRect.setX(paintRect.x() + legend->x());
-        clipRect.setY(writingMode().isBlockTopToBottom() ? paintRect.y() : paintRect.y() + paintRect.height() - borderExtent);
-        clipRect.setWidth(legend->borderBoxWidth());
-        clipRect.setHeight(borderExtent);
-        // When the legend overlaps a non-block-start border (e.g. via negative
-        // margin), extend the clip in the block direction to cover the legend's
-        // layout box so that border behind it is not painted.
-        if (!borderExtent) {
-            LayoutUnit adjustment = intrinsicBorderForFieldset() ? std::max(0_lu, (legend->borderBoxHeight() - borderExtent) / 2) : 0_lu;
-            clipRect.setY(paintRect.y() + legend->y() - adjustment);
-            clipRect.setHeight(legend->borderBoxHeight());
-        }
-    } else {
-        clipRect.setX(writingMode().isBlockLeftToRight() ? paintRect.x() : paintRect.x() + paintRect.width() - borderExtent);
-        clipRect.setY(paintRect.y() + legend->y());
-        clipRect.setWidth(borderExtent);
-        clipRect.setHeight(legend->borderBoxHeight());
-        if (!borderExtent) {
-            LayoutUnit adjustment = intrinsicBorderForFieldset() ? std::max(0_lu, (legend->borderBoxWidth() - borderExtent) / 2) : 0_lu;
-            clipRect.setX(paintRect.x() + legend->x() - adjustment);
-            clipRect.setWidth(legend->borderBoxWidth());
-        }
-    }
-    return clipRect;
 }
 
 LayoutUnit RenderBlock::intrinsicBorderForFieldset() const
@@ -3051,10 +3031,10 @@ LayoutUnit RenderBlock::layoutOverflowLogicalBottom(const RenderBlock& renderer)
 
 void RenderBlock::updateInFlowDescendantTransformsAfterLayout()
 {
-    auto boxes = view().frameView().layoutContext().takeBoxesNeedingTransformUpdateAfterContainerLayout(*this);
+    auto boxes = protect(view().frameView().layoutContext())->takeBoxesNeedingTransformUpdateAfterContainerLayout(*this);
     for (auto& box : boxes) {
         if (box && box->hasLayer() && !box->isOutOfFlowPositioned())
-            box->layer()->updateTransform();
+            protect(box->layer())->updateTransform();
     }
 }
 

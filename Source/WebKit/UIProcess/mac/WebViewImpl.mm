@@ -69,6 +69,7 @@
 #import "ViewGestureController.h"
 #import "WKAlternatePDFHUDView.h"
 #import "WKAppKitGestureController.h"
+#import "WKAppKitGestureControllerCxxSupport.h"
 #import "WKDefaultPDFHUDView.h"
 #if ENABLE(DOCUMENT_PIP)
 #import "WKDocumentPictureInPictureWindowController.h"
@@ -109,7 +110,6 @@
 #import <WebCore/AXObjectTypes.h>
 #import <WebCore/ActivityState.h>
 #import <WebCore/AttributedString.h>
-#import <WebCore/BitmapImage.h>
 #import <WebCore/CGWindowUtilities.h>
 #import <WebCore/CaretRectComputation.h>
 #import <WebCore/CharacterRange.h>
@@ -161,6 +161,7 @@
 #import <WebKit/WKWebViewPrivate.h>
 #import <WebKit/WebBackForwardList.h>
 #import <pal/HysteresisActivity.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cg/CoreGraphicsSPI.h>
 #import <pal/spi/cocoa/AVKitSPI.h>
 #import <pal/spi/cocoa/NSAccessibilitySPI.h>
@@ -206,7 +207,7 @@
 #include "MediaSessionCoordinatorProxyPrivate.h"
 #endif
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 #import <WebKitAdditions/AXCustomColorModePreferencesController.h>
 #endif
 
@@ -2582,7 +2583,7 @@ void WebViewImpl::viewDidMoveToWindow()
 
         accessibilityRegisterUIProcessTokens();
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
         // The preference may already be set at launch (before the web process is running, so
         // preferencesDidChange won't have fired), so evaluate visibility now that we're in a window.
         updateAXCustomColorModeControlsVisibility();
@@ -2935,7 +2936,7 @@ void WebViewImpl::setFontForWebView(NSFont *font, id sender)
     changes.setBold(fontTraits & NSBoldFontMask);
     changes.setItalic(fontTraits & NSItalicFontMask);
 
-    if (RetainPtr textStyleAttribute = dynamic_objc_cast<NSString>([protect(font.fontDescriptor) objectForKey:(__bridge NSString *)kCTFontDescriptorTextStyleAttribute]))
+    if (RetainPtr textStyleAttribute = dynamic_objc_cast<NSString>([protect(font.fontDescriptor) objectForKey:(__bridge NSString *)PAL::kCTFontDescriptorTextStyleAttribute]))
         changes.setFontFamily(textStyleAttribute.get());
 
     m_page->changeFont(WTF::move(changes));
@@ -3996,12 +3997,12 @@ void WebViewImpl::preferencesDidChange()
         [appKitGestureController preferencesDidChange];
 #endif
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     updateAXCustomColorModeControlsVisibility();
 #endif
 }
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 void WebViewImpl::updateAXCustomColorModeControlsVisibility()
 {
     if (!m_page->preferences().showAXCustomColorModeControls()) {
@@ -4745,6 +4746,11 @@ NODELETE static NSDragOperation kit(std::optional<WebCore::DragOperation> dragOp
     return NSDragOperationNone;
 }
 
+NSDragOperation WebViewImpl::currentDragOperation() const
+{
+    return kit(m_page->currentDragOperation());
+}
+
 NSDragOperation WebViewImpl::draggingUpdated(id<NSDraggingInfo> draggingInfo)
 {
     RetainPtr view = m_view.get();
@@ -4770,7 +4776,7 @@ NSDragOperation WebViewImpl::draggingUpdated(id<NSDraggingInfo> draggingInfo)
     if (draggingInfo.draggingFormation != draggingFormation)
         [draggingInfo setDraggingFormation:draggingFormation];
 
-    return kit(m_page->currentDragOperation());
+    return currentDragOperation();
 }
 
 void WebViewImpl::draggingExited(id<NSDraggingInfo> draggingInfo)
@@ -5003,7 +5009,7 @@ void WebViewImpl::writeToURLForFilePromiseProvider(NSFilePromiseProvider *provid
 
 NSDragOperation WebViewImpl::dragSourceOperationMask(NSDraggingSession *, NSDraggingContext context)
 {
-    NSDragOperation defaultOperationMask = (context == NSDraggingContextOutsideApplication || m_page->currentDragIsOverFileInput()) ? NSDragOperationCopy : (NSDragOperationGeneric | NSDragOperationMove | NSDragOperationCopy);
+    NSDragOperation defaultOperationMask = (context == NSDraggingContextOutsideApplication || m_page->currentDragIsOverFileInput()) ? NSDragOperationCopy : kitDragOperationMask(m_page->dragSourceOperationMask());
 #if ENABLE(DRAG_SOURCE_CUSTOMIZATION)
     if (RetainPtr view = this->view())
         return [view _web_dragSourceOperationMaskForDraggingContext:context defaultMask:defaultOperationMask];
@@ -5135,9 +5141,8 @@ void WebViewImpl::startDrag(const WebCore::DragItem& item, ShareableBitmap::Hand
             RetainPtr imageUTI = promisedImageDragData.imageUTI.createNSString();
             RetainPtr provider = adoptNS([[NSFilePromiseProvider alloc] initWithFileType:imageUTI.get() delegate:(id<NSFilePromiseProviderDelegate>)view.get()]);
             RetainPtr<NSData> imageData;
-            Ref image = promisedImageDragData.image;
-            if (image->data() && !image->data()->isEmpty())
-                imageData = protect(image->data())->makeContiguous()->createNSData();
+            if (!promisedImageDragData.imageData->isEmpty())
+                imageData = protect(promisedImageDragData.imageData)->makeContiguous()->createNSData();
             RetainPtr context = adoptNS([[WKPromisedImageContext alloc] initWithFileName:promisedImageDragData.filename.createNSString() data:imageData url:promisedImageDragData.url.createNSString()]);
             [provider setUserInfo:context];
             RetainPtr defaultDraggingItem = adoptNS([[NSDraggingItem alloc] initWithPasteboardWriter:provider.get()]);
@@ -5229,22 +5234,22 @@ static bool matchesExtensionOrEquivalent(const String& filename, const String& e
         || (equalLettersIgnoringASCIICase(extension, "jpeg"_s) && filename.endsWithIgnoringASCIICase(".jpg"_s));
 }
 
-void WebViewImpl::setPromisedDataForImage(Ref<WebCore::BitmapImage>&& image, const String& filename, const String& extension, const String& title, const String& url, const String& visibleURL, RefPtr<WebCore::FragmentedSharedBuffer>&& archiveBuffer, const String&, const String& originIdentifier)
+void WebViewImpl::setPromisedDataForImage(Ref<WebCore::FragmentedSharedBuffer>&& imageData, const String& imageUTI, RefPtr<WebCore::SharedBuffer>&& tiffData, const String& filename, const String& extension, const String& title, const String& url, const String& visibleURL, RefPtr<WebCore::FragmentedSharedBuffer>&& archiveBuffer, const String&, const String& originIdentifier)
 {
     String filenameWithExtension = filename;
     if (!matchesExtensionOrEquivalent(filename, extension))
         filenameWithExtension = makeString(filename, '.', extension);
-
-    String uti = image->uti();
+    filenameWithExtension = filenameByFixingIllegalCharacters(filenameWithExtension.createNSString());
 
     m_promisedImageDragData = {
-        .image = WTF::move(image),
+        .imageData = WTF::move(imageData),
+        .tiffData = WTF::move(tiffData),
         .filename = WTF::move(filenameWithExtension),
         .extension = extension,
         .title = title,
         .url = url,
         .visibleURL = visibleURL,
-        .imageUTI = WTF::move(uti),
+        .imageUTI = imageUTI,
         .archiveBuffer = WTF::move(archiveBuffer),
         .originIdentifier = originIdentifier,
     };
@@ -5272,14 +5277,13 @@ void WebViewImpl::writePromisedImageDragDataToPasteboard(NSPasteboard *pasteboar
     else
         [pasteboard setPropertyList:@[@"", @""] forType:WebCore::legacyURLPasteboardTypeSingleton()];
 
-    Ref image = data.image;
-    if (!data.imageUTI.isEmpty() && image->data() && !image->data()->isEmpty()) {
-        if (RetainPtr imageData = protect(image->data())->makeContiguous()->createNSData())
+    if (!data.imageUTI.isEmpty() && !data.imageData->isEmpty()) {
+        if (RetainPtr imageData = protect(data.imageData)->makeContiguous()->createNSData())
             [pasteboard setData:imageData.get() forType:data.imageUTI.createNSString().get()];
     }
 
-    if (RetainPtr tiffData = image->adapter().tiffRepresentation(WebCore::ImageDrawDescriptor { WebCore::ConcreteObjectSize::fixed(image->size()) }))
-        [pasteboard setData:bridge_cast(WTF::move(tiffData)) forType:WebCore::legacyTIFFPasteboardTypeSingleton()];
+    if (RefPtr tiffData = data.tiffData)
+        [pasteboard setData:tiffData->createNSData().get() forType:WebCore::legacyTIFFPasteboardTypeSingleton()];
 
     if (RefPtr archiveBuffer = data.archiveBuffer) {
         RetainPtr nsData = archiveBuffer->makeContiguous()->createNSData();
@@ -5304,14 +5308,16 @@ void WebViewImpl::provideDataForPasteboard(NSPasteboard *pasteboard, NSString *t
     if (!m_promisedImageDragData)
         return;
 
-    Ref promisedImage = m_promisedImageDragData->image;
-    if ([type isEqual:promisedImage->uti().createNSString().get()] && promisedImage->data()) {
-        if (auto platformData = protect(promisedImage->data())->makeContiguous()->createNSData())
+    auto& data = *m_promisedImageDragData;
+    if ([type isEqual:data.imageUTI.createNSString().get()]) {
+        if (auto platformData = protect(data.imageData)->makeContiguous()->createNSData())
             [pasteboard setData:(__bridge NSData *)platformData.get() forType:type];
     }
 
-    if ([type isEqual:WebCore::legacyTIFFPasteboardTypeSingleton()])
-        [pasteboard setData:(__bridge NSData *)RetainPtr { promisedImage->adapter().tiffRepresentation(WebCore::ImageDrawDescriptor { WebCore::ConcreteObjectSize::fixed(promisedImage->size()) }) }.get() forType:WebCore::legacyTIFFPasteboardTypeSingleton()];
+    if ([type isEqual:WebCore::legacyTIFFPasteboardTypeSingleton()]) {
+        if (RefPtr tiffData = data.tiffData)
+            [pasteboard setData:tiffData->createNSData().get() forType:WebCore::legacyTIFFPasteboardTypeSingleton()];
+    }
 }
 
 static BOOL fileExists(NSString *path)
@@ -5358,8 +5364,8 @@ NSArray *WebViewImpl::namesOfPromisedFilesDroppedAtDestination(NSURL *dropDestin
     RetainPtr<NSData> nsData;
 
     if (m_promisedImageDragData) {
-        if (RefPtr data = m_promisedImageDragData->image->data()) {
-            nsData = data->makeContiguous()->createNSData();
+        if (!m_promisedImageDragData->imageData->isEmpty()) {
+            nsData = protect(m_promisedImageDragData->imageData)->makeContiguous()->createNSData();
             wrapper = adoptNS([[NSFileWrapper alloc] initRegularFileWithContents:nsData.get()]);
         } else if (!m_promisedImageDragData->url.isEmpty())
             wrapper = adoptNS([[NSFileWrapper alloc] initWithURL:adoptNS([[NSURL alloc] initWithString:m_promisedImageDragData->url.createNSString().get()]).get() options:NSFileWrapperReadingImmediate error:nil]);
@@ -5646,7 +5652,7 @@ void WebViewImpl::removeTextEffectForID(NSUUID *uuid)
 
 #endif // ENABLE(WRITING_TOOLS)
 
-ViewGestureController& WebViewImpl::ensureGestureController() LIFETIME_BOUND
+ViewGestureController& WebViewImpl::ensureGestureController() LIFETIME_BOUND_EXCEPT_FOR_SWIFT
 {
     if (!m_gestureController)
         m_gestureController = ViewGestureController::create(m_page);
@@ -7653,7 +7659,7 @@ void WebViewImpl::updateMediaPlaybackControlsManager()
         [m_playbackControlsManager setCanTogglePictureInPicture:NO];
     }
 
-    if (RefPtr interface = playbackSessionInterface()) {
+    if (RefPtr interface = dynamicDowncast<PlaybackSessionInterfaceMac>(playbackSessionInterface())) {
         [m_playbackControlsManager setPlaybackSessionInterfaceMac:interface.get()];
         interface->updatePlaybackControlsManagerCanTogglePictureInPicture();
     }
@@ -8259,6 +8265,11 @@ void WebViewImpl::updateAllowsSeparatorForScrollPocket()
         return;
 
     [m_topScrollPocket setAllowsSeparator:^{
+        // Disable the separator during automation testing so that it doesn't
+        // appear in screenshots.
+        if (m_page->isControlledByAutomation())
+            return NO;
+
         if ([view _hasVisibleColorExtensionView:BoxSide::Top])
             return NO;
 
@@ -8509,7 +8520,7 @@ void WebViewImpl::invalidateCachedPositionInformation()
 
 void WebViewImpl::positionInformationDidChange(const InteractionInformationAtPosition& info)
 {
-    [m_appKitGestureController positionInformationDidChange:info];
+    [protect([m_appKitGestureController cxxSupport]) positionInformationDidChange:info];
 }
 
 void WebViewImpl::installClickHighlightView(NSView *highlightView)

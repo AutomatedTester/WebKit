@@ -62,7 +62,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 InlineCacheHandler::InlineCacheHandler(bool makesJSCalls, Ref<InlineCacheHandler>&& previous, Ref<PolymorphicAccessJITStubRoutine>&& stubRoutine, std::unique_ptr<PropertyInlineCacheClearingWatchpoint>&& watchpoint, CacheType cacheType)
     : m_next(WTF::move(previous))
     , m_callTarget(stubRoutine->code().code().template retagged<JITStubRoutinePtrTag>())
-    , m_jumpTarget(CodePtr<NoPtrTag> { m_callTarget.retagged<NoPtrTag>().dataLocation<uint8_t*>() + prologueSizeInBytesDataIC }.template retagged<JITStubRoutinePtrTag>())
+    , m_jumpTarget(CodePtr<NoPtrTag> { m_callTarget.retagged<NoPtrTag>().dataLocation<uint8_t*>() + prologueSizeInBytesICStub }.template retagged<JITStubRoutinePtrTag>())
     , m_cacheType(cacheType)
     , m_makesJSCalls(makesJSCalls)
     , m_stubRoutine(WTF::move(stubRoutine))
@@ -190,7 +190,7 @@ Ref<InlineCacheHandler> InlineCacheHandler::createPreCompiled(Ref<InlineCacheHan
     return result;
 }
 
-Ref<InlineCacheHandler> InlineCacheHandler::createNonHandlerSlowPath(CodePtr<JITStubRoutinePtrTag> slowPath)
+Ref<InlineCacheHandler> InlineCacheHandler::createSlowPathForRepatchingIC(CodePtr<JITStubRoutinePtrTag> slowPath)
 {
     auto result = adoptRef(*new InlineCacheHandler);
     result->m_callTarget = slowPath;
@@ -204,7 +204,7 @@ Ref<InlineCacheHandler> InlineCacheHandler::createSlowPath(VM& vm, AccessType ac
     auto result = adoptRef(*new InlineCacheHandler);
     auto codeRef = InlineCacheCompiler::generateSlowPathCode(vm, accessType);
     result->m_callTarget = codeRef.code().template retagged<JITStubRoutinePtrTag>();
-    result->m_jumpTarget = CodePtr<NoPtrTag> { codeRef.retaggedCode<NoPtrTag>().dataLocation<uint8_t*>() + prologueSizeInBytesDataIC }.template retagged<JITStubRoutinePtrTag>();
+    result->m_jumpTarget = CodePtr<NoPtrTag> { codeRef.retaggedCode<NoPtrTag>().dataLocation<uint8_t*>() + prologueSizeInBytesICStub }.template retagged<JITStubRoutinePtrTag>();
     return result;
 }
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
@@ -260,6 +260,17 @@ bool InlineCacheHandler::reconcileWeakReferencesAtGCEnd(VM& vm)
         isValid &= m_stubRoutine->reconcileWeakReferencesAtGCEnd(vm);
 
     return isValid;
+}
+
+bool InlineCacheHandler::hasDeadWeakReferenceAtGCEnd(VM& vm) const
+{
+    if (auto* withJSCall = dynamicDowncast<InlineCacheHandlerWithJSCall>(*this)) {
+        if (withJSCall->m_callLinkInfo.hasDeadWeakReferenceAtGCEnd(vm))
+            return true;
+    }
+    if (m_accessCase && !m_accessCase->isStillLive(vm))
+        return true;
+    return m_stubRoutine && m_stubRoutine->hasDeadWeakReferenceAtGCEnd(vm);
 }
 
 void InlineCacheHandler::addOwner(CodeBlock* codeBlock)

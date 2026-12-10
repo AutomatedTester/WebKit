@@ -162,8 +162,9 @@ void WebExtensionContext::declarativeNetRequestGetDynamicRules(Vector<double>&& 
     });
 }
 
-void WebExtensionContext::declarativeNetRequestUpdateDynamicRules(String&& rulesToAddJSON, Vector<double>&& ruleIDsToDeleteVector, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&& completionHandler)
+void WebExtensionContext::declarativeNetRequestUpdateDynamicRules(String&& rulesToAddJSON, Vector<double>&& ruleIDsToDeleteVectorMoveIn, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&& completionHandler)
 {
+    const auto ruleIDsToDeleteVector = WTF::move(ruleIDsToDeleteVectorMoveIn);
     static constexpr auto apiName = "declarativeNetRequest.updateDynamicRules()"_s;
 
     HashSet<double> ruleIDsToDelete;
@@ -213,8 +214,9 @@ void WebExtensionContext::declarativeNetRequestGetSessionRules(Vector<double>&& 
     });
 }
 
-void WebExtensionContext::declarativeNetRequestUpdateSessionRules(String&& rulesToAddJSON, Vector<double>&& ruleIDsToDeleteVector, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&& completionHandler)
+void WebExtensionContext::declarativeNetRequestUpdateSessionRules(String&& rulesToAddJSON, Vector<double>&& ruleIDsToDeleteVectorMoveIn, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&& completionHandler)
 {
+    const auto ruleIDsToDeleteVector = WTF::move(ruleIDsToDeleteVectorMoveIn);
     static constexpr auto apiName = "declarativeNetRequest.updateSessionRules()"_s;
 
     HashSet<double> ruleIDsToDelete;

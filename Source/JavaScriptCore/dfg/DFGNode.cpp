@@ -37,7 +37,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 const char Node::HashSetTemplateInstantiationString[] = "::JSC::DFG::Node*";
 
@@ -493,7 +493,7 @@ void Node::convertToRegExpTestInline(FrozenValue* globalObject, FrozenValue* reg
 void Node::convertToGetByIdMaybeMegamorphic(Graph& graph, CacheableIdentifier identifier)
 {
     ASSERT(op() == GetByVal || op() == GetByValMegamorphic);
-    bool isMegamorphic = op() == GetByValMegamorphic && canUseMegamorphicGetById(graph.m_vm, identifier.uid());
+    bool isMegamorphic = op() == GetByValMegamorphic && canUseMegamorphicGetById(identifier.uid());
     Edge base = graph.varArgChild(this, 0);
     ASSERT(base.useKind() == ObjectUse || (op() == GetByValMegamorphic && base.useKind() == CellUse));
     for (unsigned i = 0; i < numChildren(); ++i) {
@@ -511,7 +511,7 @@ void Node::convertToGetByIdMaybeMegamorphic(Graph& graph, CacheableIdentifier id
 void Node::convertToPutByIdMaybeMegamorphic(Graph& graph, CacheableIdentifier identifier)
 {
     ASSERT(op() == PutByVal || op() == PutByValMegamorphic);
-    bool isMegamorphic = op() == PutByValMegamorphic && canUseMegamorphicPutById(graph.m_vm, identifier.uid());
+    bool isMegamorphic = op() == PutByValMegamorphic && canUseMegamorphicPutById(identifier.uid());
     Edge base = graph.child(this, 0);
     Edge value = graph.child(this, 2);
     ASSERT(base.useKind() == CellUse);
@@ -530,7 +530,7 @@ void Node::convertToPutByIdMaybeMegamorphic(Graph& graph, CacheableIdentifier id
 void Node::convertToInByIdMaybeMegamorphic(Graph& graph, CacheableIdentifier identifier)
 {
     ASSERT(op() == InByVal || op() == InByValMegamorphic);
-    bool isMegamorphic = op() == InByValMegamorphic && canUseMegamorphicInById(graph.m_vm, identifier.uid());
+    bool isMegamorphic = op() == InByValMegamorphic && canUseMegamorphicInById(identifier.uid());
     Edge base = graph.child(this, 0);
     ASSERT(base.useKind() == CellUse);
     setOpAndDefaultFlags(isMegamorphic ? InByIdMegamorphic : InById);
@@ -553,7 +553,7 @@ PromotedLocationDescriptor Node::promotedLocationDescriptor()
     return PromotedLocationDescriptor(static_cast<PromotedLocationKind>(m_opInfo.as<uint32_t>()), m_opInfo2.as<uint32_t>());
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 namespace WTF {
 

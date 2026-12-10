@@ -40,6 +40,9 @@
 #import "RemoteScrollingCoordinatorProxy.h"
 #import "RemoteScrollingCoordinatorTransaction.h"
 #import "RemoteScrollingTreeCocoa.h"
+#if ENABLE(VIDEO_PRESENTATION_MODE)
+#import "VideoPresentationManagerProxy.h"
+#endif
 #if PLATFORM(IOS_FAMILY) && ENABLE(OVERLAY_REGIONS_IN_EVENT_REGION)
 #import "RemoteScrollingCoordinatorProxyIOS.h"
 #endif
@@ -403,6 +406,11 @@ void RemoteLayerTreeDrawingAreaProxy::commitLayerTree(IPC::Connection& connectio
     if (bundle.mainFrameData)
         MESSAGE_CHECK_BASE(webProcessProxy().hasConnection(connection), connection);
 
+    for (auto& transaction : borrow(bundle.transactions)) {
+        if (auto& findOverlayData = transaction.first->findOverlayData())
+            MESSAGE_CHECK_BASE(findOverlayData->rootContentsLayerID.processIdentifier() == WebProcessProxy::fromConnection(connection)->coreProcessIdentifier(), connection);
+    }
+
     // The `sendRights` vector must have __block scope to be captured by
     // the commit handler block below without the need to copy it.
     __block Vector<MachSendRight, 16> sendRights;
@@ -579,6 +587,11 @@ void RemoteLayerTreeDrawingAreaProxy::commitLayerTreeTransaction(IPC::Connection
         commitLayerAndScrollingTrees();
         scrollingCoordinatorProxy->didCommitLayerAndScrollingTrees();
 
+#if ENABLE(VIDEO_PRESENTATION_MODE)
+        if (RefPtr videoPresentationManager = page->videoPresentationManager())
+            videoPresentationManager->syncProjectionContents(*m_remoteLayerTreeHost);
+#endif
+
         page->didCommitLayerTree(layerTreeTransaction, mainFrameData, pageData, transactionID);
         didCommitLayerTree(connection, layerTreeTransaction, scrollingTreeTransaction, mainFrameData, transactionID);
 
@@ -621,6 +634,8 @@ void RemoteLayerTreeDrawingAreaProxy::commitLayerTreeTransaction(IPC::Connection
             [m_debugIndicatorLayerTreeHost->rootLayer() setName:@"Indicator host root"];
         }
     }
+
+    updateMirrorGeometry();
 
     page->layerTreeCommitComplete();
 }
@@ -894,6 +909,12 @@ void RemoteLayerTreeDrawingAreaProxy::mirrorLayerWasParented()
 {
     if (m_mirror && m_remoteLayerTreeHost)
         m_mirror->copyAnimationsFromPrimaryTree(*m_remoteLayerTreeHost);
+}
+
+void RemoteLayerTreeDrawingAreaProxy::updateMirrorGeometry()
+{
+    if (m_mirror && m_remoteLayerTreeHost)
+        m_mirror->updateGeometry(*m_remoteLayerTreeHost);
 }
 
 void RemoteLayerTreeDrawingAreaProxy::initializeSlowFrameIndicator()

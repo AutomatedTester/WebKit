@@ -36,6 +36,8 @@
 #include "Document.h"
 #include "GraphicsContext.h"
 #include "MaskPainter.h"
+#include "OutlinePainter.h"
+#include "PaintContentsClip.h"
 #include "PaintDispatcher.h"
 #include "PaintInfo.h"
 #include "PaintInfoInlines.h"
@@ -65,7 +67,7 @@ template<typename Function>
 void TablePainter::paintCollapsedBorderPasses(RenderTable& table, const PaintInfo& paintInfo, NOESCAPE const Function& paintPass)
 {
     ASSERT(table.collapseBorders());
-    table.recalcCollapsedBorders();
+    table.recalcCollapsedBordersForPainting();
 
     PaintInfo borderPaintInfo(paintInfo);
     borderPaintInfo.phase = PaintPhase::CollapsedTableBorders;
@@ -89,8 +91,6 @@ void TablePainter::paint(RenderTable& table, PaintInfo& paintInfo, const LayoutP
 
     LayoutPoint adjustedPaintOffset = paintOffset + table.location();
 
-    PaintPhase paintPhase = paintInfo.phase;
-
     if (!table.isDocumentElementRenderer()) {
         LayoutRect overflowBox = table.visualOverflowRect();
         table.blockStartRelativeToPhysical(overflowBox);
@@ -99,13 +99,12 @@ void TablePainter::paint(RenderTable& table, PaintInfo& paintInfo, const LayoutP
             return;
     }
 
-    bool pushedClip = table.pushContentsClip(paintInfo, adjustedPaintOffset);
-    paintObject(table, paintInfo, adjustedPaintOffset);
-    if (pushedClip)
-        table.popContentsClip(paintInfo, paintPhase, adjustedPaintOffset);
+    paintWithContentsClip(table, paintInfo, adjustedPaintOffset, [&](PaintInfo& paintInfo) {
+        paintContentsAndDecorations(table, paintInfo, adjustedPaintOffset);
+    });
 }
 
-void TablePainter::paintObject(RenderTable& table, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+void TablePainter::paintContentsAndDecorations(RenderTable& table, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
 {
     PaintPhase paintPhase = paintInfo.phase;
     if ((paintPhase == PaintPhase::BlockBackground || paintPhase == PaintPhase::ChildBlockBackground) && table.hasVisibleBoxDecorations() && table.usedStyle().visibility() == UsedVisibility::Visible)
@@ -119,7 +118,7 @@ void TablePainter::paintObject(RenderTable& table, PaintInfo& paintInfo, const L
     if (paintPhase == PaintPhase::Accessibility)
         protect(paintInfo.accessibilityRegionContext())->takeBounds(table, paintOffset);
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     if (paintPhase == PaintPhase::AXCustomColorCollectBackgrounds) {
         LayoutRect rect(paintOffset, table.borderBoxSize());
         table.adjustBorderBoxRectForPainting(rect);
@@ -157,7 +156,7 @@ void TablePainter::paintObject(RenderTable& table, PaintInfo& paintInfo, const L
 
     // Paint outline.
     if ((paintPhase == PaintPhase::Outline || paintPhase == PaintPhase::SelfOutline) && table.hasOutline() && table.usedStyle().visibility() == UsedVisibility::Visible)
-        table.paintOutline(paintInfo, LayoutRect(paintOffset, table.borderBoxSize()));
+        OutlinePainter { paintInfo }.paintOutline(table, LayoutRect(paintOffset, table.borderBoxSize()));
 }
 
 void TablePainter::paintCollapsedBordersForRow(RenderTable& table, PaintInfo& paintInfo, RenderTableRow& row, const LayoutPoint& paintOffset)
@@ -208,18 +207,12 @@ void TablePainter::paintSection(RenderTableSection& section, PaintInfo& paintInf
     LayoutPoint adjustedPaintOffset = paintOffset + section.location();
 
     PaintPhase phase = paintInfo.phase;
-    bool pushedClip = section.pushContentsClip(paintInfo, adjustedPaintOffset);
-    paintContents(section, paintInfo, adjustedPaintOffset, currentBorder);
-    if (pushedClip)
-        section.popContentsClip(paintInfo, phase, adjustedPaintOffset);
+    paintWithContentsClip(section, paintInfo, adjustedPaintOffset, [&](PaintInfo& paintInfo) {
+        paintContents(section, paintInfo, adjustedPaintOffset, currentBorder);
+    });
 
     if ((phase == PaintPhase::Outline || phase == PaintPhase::SelfOutline) && section.usedStyle().visibility() == UsedVisibility::Visible)
-        section.paintOutline(paintInfo, LayoutRect(adjustedPaintOffset, section.borderBoxSize()));
-}
-
-void TablePainter::paintObject(RenderTableSection& section, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-{
-    paintContents(section, paintInfo, paintOffset, nullptr);
+        OutlinePainter { paintInfo }.paintOutline(section, LayoutRect(adjustedPaintOffset, section.borderBoxSize()));
 }
 
 void TablePainter::paintCell(RenderTableSection& section, RenderTableCell& cell, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
@@ -428,7 +421,7 @@ void TablePainter::paintContents(RenderTableSection& section, PaintInfo& paintIn
             paintRowShadow(*row, paintInfo, paintOffset);
     };
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     auto recordRowBackdrop = [&](unsigned rowIndex, PaintPhase phase) {
         if (phase != PaintPhase::AXCustomColorCollectBackgrounds)
             return;
@@ -448,7 +441,7 @@ void TablePainter::paintContents(RenderTableSection& section, PaintInfo& paintIn
         for (unsigned r = dirtiedRows.start; r < dirtiedRows.end; r++) {
             paintShadowForRow(r, paintInfo.phase);
             paintOutlineForRow(r, paintInfo.phase);
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
             recordRowBackdrop(r, paintInfo.phase);
 #endif
 
@@ -521,7 +514,7 @@ void TablePainter::paintContents(RenderTableSection& section, PaintInfo& paintIn
 
         for (unsigned r = dirtiedRows.start; r < dirtiedRows.end; r++) {
             paintOutlineForRow(r, paintInfo.phase);
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
             recordRowBackdrop(r, paintInfo.phase);
 #endif
 
@@ -662,7 +655,7 @@ void TablePainter::paintRowOutline(RenderTableRow& row, PaintInfo& paintInfo, co
     PaintPhase paintPhase = paintInfo.phase;
     if ((paintPhase == PaintPhase::Outline || paintPhase == PaintPhase::SelfOutline) && row.usedStyle().visibility() == UsedVisibility::Visible) {
         auto adjustedPaintOffset = paintOffset + row.location();
-        row.paintOutline(paintInfo, LayoutRect(adjustedPaintOffset, row.borderBoxSize()));
+        OutlinePainter { paintInfo }.paintOutline(row, LayoutRect(adjustedPaintOffset, row.borderBoxSize()));
     }
 }
 

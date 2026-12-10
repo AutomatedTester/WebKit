@@ -48,7 +48,7 @@
 #include <cstdlib>
 #include <wtf/text/StringBuilder.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class StrengthReductionPhase : public Phase {
     static constexpr bool verbose = false;
@@ -1112,9 +1112,9 @@ private:
                         unsigned vectorLength =
                             Butterfly::optimalContiguousVectorLength(structure, publicLength);
 
-                        UniquedStringImpl* indexUID = vm().propertyNames->index.impl();
-                        UniquedStringImpl* inputUID = vm().propertyNames->input.impl();
-                        UniquedStringImpl* groupsUID = vm().propertyNames->groups.impl();
+                        UniquedStringImpl* indexUID = Identifiers::indexAtom().impl();
+                        UniquedStringImpl* inputUID = Identifiers::inputAtom().impl();
+                        UniquedStringImpl* groupsUID = Identifiers::groupsAtom().impl();
                         unsigned indexIndex = m_graph.identifiers().ensure(indexUID);
                         unsigned inputIndex = m_graph.identifiers().ensure(inputUID);
                         unsigned groupsIndex = m_graph.identifiers().ensure(groupsUID);
@@ -1945,11 +1945,6 @@ private:
             if (m_graph.m_plan.isUnlinked())
                 break;
 
-            if (m_graph.m_plan.isFTL()) {
-                if (Options::useHandlerICInFTL())
-                    break;
-            }
-
 #if ENABLE(WEBASSEMBLY)
             // FIXME: Support wasm IC.
             // DirectCall to wasm function has suboptimal implementation. We avoid using DirectCall if we know that function is a wasm function.
@@ -2261,6 +2256,6 @@ bool performStrengthReduction(Graph& graph)
     return runPhase<StrengthReductionPhase>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

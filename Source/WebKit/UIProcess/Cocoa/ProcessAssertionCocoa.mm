@@ -34,6 +34,7 @@
 #import "ProcessStateMonitor.h"
 #import "RunningBoardServicesSPI.h"
 #import "WebProcessPool.h"
+#import <pal/cocoa/SPIConstants.h>
 #import <wtf/HashMap.h>
 #import <wtf/OSObjectPtr.h>
 #import <wtf/RunLoop.h>
@@ -70,7 +71,7 @@ static const Seconds releaseBackgroundTaskAfterExpirationDelay { 2_s };
 
 static bool processHasActiveRunTimeLimitation()
 {
-    return [RBSProcessHandle currentProcess].activeLimitations.runTime != RBSProcessTimeLimitationNone;
+    return [RBSProcessHandle currentProcess].activeLimitations.runTime != PAL::RBSProcessTimeLimitationNone;
 }
 
 @interface WKProcessAssertionBackgroundTaskManager
@@ -246,7 +247,7 @@ static bool processHasActiveRunTimeLimitation()
     // If there is no time limitation, then it means that the process is now allowed to run again and the expiration notification
     // is outdated (e.g. we did not have time to process the expiration notification before suspending and thus only process it
     // upon resuming, or the user reactivated the app shortly after expiration).
-    if (remainingTime == RBSProcessTimeLimitationNone) {
+    if (remainingTime == PAL::RBSProcessTimeLimitationNone) {
         [self _releaseBackgroundTask];
         RunLoop::mainSingleton().dispatch([self, strongSelf = retainPtr(self)] {
             [self _updateBackgroundTask];
@@ -421,7 +422,7 @@ ProcessAssertion::ProcessAssertion(pid_t pid, const String& reason, ProcessAsser
                     strongThis->processAssertionWillBeInvalidated();
             });
         };
-        m_capability = AssertionCapability { environmentIdentifier, runningBoardDomain, runningBoardAssertionName, WTF::move(willInvalidateBlock), WTF::move(didInvalidateBlock) };
+        m_capability = AssertionCapability { String { environmentIdentifier }, runningBoardDomain, runningBoardAssertionName, WTF::move(willInvalidateBlock), WTF::move(didInvalidateBlock) };
         m_process = WTF::move(extensionProcess);
         if (m_capability && m_capability->hasPlatformCapability())
             return;

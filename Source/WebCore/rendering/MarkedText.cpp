@@ -89,7 +89,7 @@ Vector<MarkedText> MarkedText::subdivide(const Vector<MarkedText>& markedTexts, 
                 }
                 if (frontmost) {
                     auto& frontmostMarkedText = markedTexts[offsets[*frontmost].markedTextIndex];
-                    result.append({ offsetSoFar, offsets[i].value, frontmostMarkedText.type, frontmostMarkedText.marker, frontmostMarkedText.highlightName });
+                    result.append({ offsetSoFar, offsets[i].value, frontmostMarkedText.type, frontmostMarkedText.marker.get(), frontmostMarkedText.highlightName });
                 }
             } else {
                 // The appended marked texts may not be in paint order. We will fix this up at the end of this function.
@@ -97,7 +97,7 @@ Vector<MarkedText> MarkedText::subdivide(const Vector<MarkedText>& markedTexts, 
                     auto index = offsets[j].markedTextIndex;
                     if (!processedMarkedTexts[index]) {
                         auto& markedText = markedTexts[index];
-                        result.append({ offsetSoFar, offsets[i].value, markedText.type, markedText.marker, markedText.highlightName, markedText.priority });
+                        result.append({ offsetSoFar, offsets[i].value, markedText.type, markedText.marker.get(), markedText.highlightName, markedText.priority });
                     }
                 }
             }
@@ -117,14 +117,14 @@ Vector<MarkedText> MarkedText::collectForHighlights(const RenderText& renderer, 
     Vector<MarkedText> markedTexts;
     RenderHighlight renderHighlight;
     if (auto highlightRegistry = renderer.document().highlightRegistryIfExists()) {
-        for (auto& highlightName : highlightRegistry->highlightNames()) {
+        for (auto& [highlightName, highlight] : highlightRegistry->map()) {
             CheckedPtr renderStyle = renderer.lazyPseudoElementStyle({ PseudoElementType::Highlight, highlightName });
             if (!renderStyle)
                 continue;
             if (renderStyle->textDecorationLineInEffect().isNone() && phase == PaintPhase::Decoration)
                 continue;
-            RefPtr highlight = highlightRegistry->map().get(highlightName);
-            for (auto& highlightRange : highlight->highlightRangesFor(renderer)) {
+            Ref protectedHighlight = highlight;
+            for (auto& highlightRange : protectedHighlight->highlightRangesFor(renderer)) {
                 if (!renderHighlight.setRenderRange(highlightRange))
                     continue;
                 if (auto* staticRange = dynamicDowncast<StaticRange>(highlightRange->range()); staticRange

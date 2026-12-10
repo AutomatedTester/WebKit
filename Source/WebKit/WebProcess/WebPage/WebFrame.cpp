@@ -316,8 +316,6 @@ FrameInfoData WebFrame::info() const
     }
 
     return {
-        // FIXME: This should use the full request.
-        ResourceRequest(url()),
         coreFrame ? coreFrame->tree().specifiedName().string() : String(),
         frameID(),
         document ? std::optional { document->identifier() } : std::nullopt,
@@ -1653,6 +1651,30 @@ bool WebFrame::handleContextMenuEvent(const PlatformMouseEvent& platformMouseEve
 }
 #endif
 
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+static void dispatchMouseMoveBeforeTouchPressIfNeeded(LocalFrame& frame, const PlatformMouseEvent& pressEvent)
+{
+    if (pressEvent.inputSource() != MouseEventInputSource::Touch)
+        return;
+
+    auto position = pressEvent.position();
+    auto lastKnownPosition = frame.eventHandler().lastKnownMousePosition();
+    if (position == lastKnownPosition)
+        return;
+
+    PlatformMouseEvent moveEvent {
+        position, pressEvent.globalPosition(),
+        std::unexpected { MouseButtonState::None }, PlatformEvent::Type::MouseMoved, 0,
+        pressEvent.modifiers(), pressEvent.timestamp(),
+        0, SyntheticClickType::NoTap,
+        MouseEventInputSource::Touch,
+        pressEvent.pointerId(),
+        DoublePoint { position.x() - lastKnownPosition.x(), position.y() - lastKnownPosition.y() }
+    };
+    frame.eventHandler().mouseMoved(moveEvent);
+}
+#endif
+
 WebCore::HandleUserInputEventResult WebFrame::handleMouseEvent(const WebMouseEvent& mouseEvent)
 {
     RefPtr coreLocalFrame = dynamicDowncast<LocalFrame>(coreFrame());
@@ -1669,6 +1691,10 @@ WebCore::HandleUserInputEventResult WebFrame::handleMouseEvent(const WebMouseEve
 #if ENABLE(CONTEXT_MENUS)
         if (isContextClick(platformMouseEvent))
             page()->corePage()->contextMenuController().clearContextMenu();
+#endif
+
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+        dispatchMouseMoveBeforeTouchPressIfNeeded(*coreLocalFrame, platformMouseEvent);
 #endif
 
         auto mousePressEventResult = coreLocalFrame->eventHandler().handleMousePressEvent(platformMouseEvent);
@@ -2027,7 +2053,7 @@ static Vector<TextExtraction::Item> itemsForPDFTextAndLinks(String&& text, Vecto
 
         TextExtraction::Item linkItem;
         linkItem.data = TextExtraction::LinkItemData { { }, link.url, TextExtraction::shortenedURLString(link.url), false, { } };
-        linkItem.rectInRootView = link.rectInRootView;
+        linkItem.rectInRootView = link.rectInMainFrameView;
         linkItem.nodeName = "a"_s;
         linkItem.children = { WTF::move(linkTextItem) };
         items.append(WTF::move(linkItem));
@@ -2190,9 +2216,10 @@ void WebFrame::requestContentFrameIdentifierForNode(NodeIdentifier nodeIdentifie
     completion(TextExtraction::contentFrameIdentifierForNode(nodeIdentifier));
 }
 
-void WebFrame::findFirstConnectedNode(Vector<NodeIdentifier>&& candidates, CompletionHandler<void(std::optional<NodeIdentifier>)>&& completion)
+void WebFrame::findFirstConnectedNode(Vector<NodeIdentifier>&& candidatesMoveIn, CompletionHandler<void(std::optional<NodeIdentifier>)>&& completion)
 {
-    for (auto& candidate : borrow(candidates)) {
+    const auto candidates = WTF::move(candidatesMoveIn);
+    for (auto& candidate : candidates) {
         RefPtr node = Node::fromIdentifier(candidate);
         if (node && node->isConnected())
             return completion(candidate);

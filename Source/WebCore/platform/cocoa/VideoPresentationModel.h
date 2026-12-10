@@ -83,6 +83,7 @@ public:
     virtual void returnVideoContentLayer() { };
     virtual void returnVideoView() { };
     virtual void didSetupFullscreen() { };
+    virtual void didCreateFullscreenPlayerLayer() { };
     virtual void didEnterFullscreen(const FloatSize&) { };
     virtual void failedToEnterFullscreen() { };
     virtual void willExitFullscreen() { };
@@ -101,7 +102,7 @@ public:
     virtual void requestHideCaptionDisplaySettingsPreview() { }
 #endif
 
-    virtual void requestRouteSharingPolicyAndContextUID(CompletionHandler<void(RouteSharingPolicy, String)>&& completionHandler) { completionHandler(RouteSharingPolicy::Default, emptyString()); }
+    virtual void requestRouteSharingPolicyAndContextUID(CompletionHandler<void(RouteSharingPolicy, String&&)>&& completionHandler) { completionHandler(RouteSharingPolicy::Default, String { emptyString() }); }
 
 #if PLATFORM(IOS_FAMILY)
     virtual UIViewController *presentingViewController() { return nullptr; }

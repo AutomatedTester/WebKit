@@ -25,6 +25,7 @@
 #include "config.h"
 #include "LegacyRenderSVGRoot.h"
 
+#include "BoxHitTester.h"
 #include "GraphicsContext.h"
 #include "HitTestResult.h"
 #include "LayoutRepainter.h"
@@ -279,7 +280,13 @@ bool LegacyRenderSVGRoot::shouldApplyViewportClip() const
     return isNonVisibleOverflow(effectiveOverflowX()) || style().overflowX() == Overflow::Auto || this->isDocumentElementRenderer();
 }
 
-void LegacyRenderSVGRoot::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+void LegacyRenderSVGRoot::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOffset) const
+{
+    // FIXME: SVG painting isn't const.
+    const_cast<LegacyRenderSVGRoot&>(*this).paintContents(paintInfo, paintOffset);
+}
+
+void LegacyRenderSVGRoot::paintContents(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
 {
     ASSERT(!isSkippedContentRoot(*this));
 
@@ -356,7 +363,7 @@ void LegacyRenderSVGRoot::paintReplaced(PaintInfo& paintInfo, const LayoutPoint&
         if (continueRendering) {
             childPaintInfo.updateSubtreePaintRootForChildren(this);
             for (CheckedRef child : childrenOfType<RenderElement>(*this))
-                Paint::paint(child.get(), childPaintInfo, location());
+                Paint::paintSVG(child.get(), childPaintInfo, location());
         }
     }
 
@@ -589,7 +596,7 @@ bool LegacyRenderSVGRoot::nodeAtPoint(const HitTestRequest& request, HitTestResu
         // to be able to detect hits on the background of a <div> element. If we'd return true here in the 'Foreground' phase, we are not able
         // to detect these hits anymore.
         LayoutRect boundsRect(accumulatedOffset + location(), borderBoxSize());
-        if (locationInContainer.intersects(boundsRect) && hitTestBorderRadius(locationInContainer, accumulatedOffset)) {
+        if (locationInContainer.intersects(boundsRect) && Paint::BoxHitTester::hitTestBorderContour(*this, locationInContainer, accumulatedOffset)) {
             updateHitTestResult(result, pointInBorderBox);
             if (result.addNodeToListBasedTestResult(protect(nodeForHitTest()).get(), request, locationInContainer, boundsRect) == HitTestProgress::Stop)
                 return true;

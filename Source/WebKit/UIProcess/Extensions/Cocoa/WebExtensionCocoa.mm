@@ -43,6 +43,7 @@
 #import <WebCore/DataURLDecoder.h>
 #import <WebCore/LocalizedStrings.h>
 #import <WebCore/MIMETypeRegistry.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <wtf/FileSystem.h>
 #import <wtf/cf/TypeCastsCF.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
@@ -178,7 +179,7 @@ NSData *WebExtension::bundleHash() const
         return nil;
     }
 
-    auto *result = bridge_cast(checked_cf_cast<CFDataRef>(CFDictionaryGetValue(codeSigningDictionary, kSecCodeInfoUnique)));
+    auto *result = bridge_cast(checked_cf_cast<CFDataRef>(CFDictionaryGetValue(codeSigningDictionary, PAL::kSecCodeInfoUnique)));
     CFRelease(codeSigningDictionary);
 
     return result;
@@ -197,7 +198,7 @@ bool WebExtension::validateResourceData(NSURL *resourceURL, NSData *resourceData
     if (!staticCode)
         return false;
 
-    RetainPtr<__CFBundle> bundle = m_bundle.get()._cfBundle;
+    RetainPtr bundle = adoptCF(CFBundleCreate(kCFAllocatorDefault, bridge_cast(m_bundle.get().bundleURL)));
     NSURL *bundleSupportFilesURL = CFBridgingRelease(CFBundleCopySupportFilesDirectoryURL(bundle.get()));
     NSString *bundleSupportFilesURLString = bundleSupportFilesURL.absoluteString;
     NSString *resourceURLString = resourceURL.absoluteString;
@@ -213,7 +214,7 @@ bool WebExtension::validateResourceData(NSURL *resourceURL, NSData *resourceData
 }
 #endif // PLATFORM(MAC)
 
-std::expected<Ref<API::Data>, RefPtr<API::Error>> WebExtension::resourceDataForPath(const String& originalPath, CacheResult cacheResult, SuppressNotFoundErrors suppressErrors)
+std::expected<Ref<API::Data>, RefPtr<API::Error>> WebExtension::resourceDataForPath(const String& originalPath, CacheResult cacheResult, SuppressNotFoundErrors suppressErrors, AllowInlineResourceURLs allowInlineResourceURLs)
 {
     ASSERT(originalPath);
 
@@ -225,16 +226,18 @@ std::expected<Ref<API::Data>, RefPtr<API::Error>> WebExtension::resourceDataForP
 
     auto *cocoaPath = path.createNSString().get();
 
-    if ([cocoaPath hasPrefix:@"data:"]) {
-        if (auto decodedURL = WebCore::DataURLDecoder::decode(URL { path }))
-            return API::Data::create(decodedURL.value().data);
+    if (allowInlineResourceURLs == AllowInlineResourceURLs::Yes) {
+        if ([cocoaPath hasPrefix:@"data:"]) {
+            if (auto decodedURL = WebCore::DataURLDecoder::decode(URL { path }))
+                return API::Data::create(decodedURL.value().data);
 
-        ASSERT([cocoaPath isEqualToString:@"data:"]);
-        return API::Data::create(std::span<const uint8_t> { });
+            ASSERT([cocoaPath isEqualToString:@"data:"]);
+            return API::Data::create(std::span<const uint8_t> { });
+        }
+
+        if ([cocoaPath hasPrefix:@"symbol:"])
+            return makeUnexpected(nullptr);
     }
-
-    if ([cocoaPath hasPrefix:@"symbol:"])
-        return makeUnexpected(nullptr);
 
     // Remove leading slash to normalize the path for lookup/storage in the cache dictionary.
     if ([cocoaPath hasPrefix:@"/"])
@@ -322,7 +325,7 @@ std::expected<Ref<WebCore::Icon>, RefPtr<API::Error>> WebExtension::iconForPath(
         return makeUnexpected(nullptr);
     }
 
-    auto dataResult = resourceDataForPath(imagePath);
+    auto dataResult = resourceDataForPath(imagePath, CacheResult::No, SuppressNotFoundErrors::No, AllowInlineResourceURLs::Yes);
     if (!dataResult)
         return makeUnexpected(dataResult.error());
 

@@ -65,7 +65,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 static constexpr bool dumpOSRAvailabilityData = false;
 
@@ -745,7 +745,9 @@ void Graph::handleSuccessor(Vector<BasicBlock*, 16>& worklist, BasicBlock* block
         worklist.append(successor);
     }
     
-    if (!successor->predecessors.contains(block))
+    // Each block is visited once, so several edges from one block to the same successor are
+    // appended back to back, and comparing with the last predecessor dedups them.
+    if (successor->predecessors.isEmpty() || successor->predecessors.last() != block)
         successor->predecessors.append(block);
 }
 
@@ -753,6 +755,8 @@ void Graph::determineReachability()
 {
     Vector<BasicBlock*, 16> worklist;
     for (BasicBlock* entrypoint : m_roots) {
+        if (entrypoint->isReachable)
+            continue;
         entrypoint->isReachable = true;
         worklist.append(entrypoint);
     }
@@ -2157,7 +2161,7 @@ std::pair<Graph::ProtocolWatchResult, RegisteredStructureSet> Graph::tryWatchArr
                 && structure->storedPrototype() == realm->arrayPrototype()
                 && !structure->isDictionary()
                 && !structure->mayInterceptIndexedAccesses()
-                && structure->getConcurrently(m_vm.propertyNames->iteratorSymbol.impl()) == invalidOffset
+                && structure->getConcurrently(Identifiers::iteratorSymbol().impl()) == invalidOffset
                 && DFG::isWatchingAllArrayIteratorProtocolWatchpointsForAllocation(this, realm);
         });
 
@@ -2213,7 +2217,7 @@ std::pair<Graph::ProtocolWatchResult, RegisteredStructure> Graph::tryWatchSetIte
                 && structure->hasMonoProto()
                 && structure->storedPrototype() == originalSetStructure->storedPrototype()
                 && !structure->isDictionary()
-                && structure->getConcurrently(m_vm.propertyNames->iteratorSymbol.impl()) == invalidOffset;
+                && structure->getConcurrently(Identifiers::iteratorSymbol().impl()) == invalidOffset;
         });
 
         if (allGood)
@@ -2439,7 +2443,7 @@ HashMap<Node*, uint32_t> Graph::collectIRDumpDebugInfo(IRDumpDebugInfo& debugInf
     return nodeToLineIndex;
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

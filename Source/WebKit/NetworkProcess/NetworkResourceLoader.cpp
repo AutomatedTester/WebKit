@@ -265,6 +265,13 @@ bool NetworkResourceLoader::canUseCachedRedirect(const ResourceRequest& request)
     return true;
 }
 
+StoredCredentialsPolicy NetworkResourceLoader::storedCredentialsPolicy() const
+{
+    if (m_parameters.storedCredentialsPolicy == StoredCredentialsPolicy::Use)
+        return m_networkLoadChecker->storedCredentialsPolicy();
+    return m_parameters.storedCredentialsPolicy;
+}
+
 bool NetworkResourceLoader::isSynchronous() const
 {
     return !!m_synchronousLoadData;
@@ -356,23 +363,23 @@ void NetworkResourceLoader::retrieveCacheEntry(const ResourceRequest& request)
             if (auto entry = session->prefetchCache().take(request.url())) {
                 LOADER_RELEASE_LOG("retrieveCacheEntry: retrieved an entry from the prefetch cache (isRedirect=%d)", !entry->redirectRequest.isNull());
                 if (!entry->redirectRequest.isNull()) {
-                    auto cacheEntry = cache->makeRedirectEntry(request, entry->response, entry->redirectRequest);
+                    auto cacheEntry = cache->makeRedirectEntry(request, storedCredentialsPolicy(), entry->response, entry->redirectRequest);
                     retrieveCacheEntryInternal(WTF::move(cacheEntry), ResourceRequest { request });
                     auto maxAgeCap = validateCacheEntryForMaxAgeCapValidation(request, entry->redirectRequest, entry->response);
-                    cache->storeRedirect(request, entry->response, entry->redirectRequest, maxAgeCap);
+                    cache->storeRedirect(request, storedCredentialsPolicy(), entry->response, entry->redirectRequest, maxAgeCap);
                     return;
                 }
                 auto buffer = entry->releaseBuffer();
-                auto cacheEntry = cache->makeEntry(request, entry->response, entry->privateRelayed, buffer.copyRef());
+                auto cacheEntry = cache->makeEntry(request, storedCredentialsPolicy(), entry->response, entry->privateRelayed, buffer.copyRef());
                 retrieveCacheEntryInternal(WTF::move(cacheEntry), ResourceRequest { request });
-                cache->store(request, entry->response, entry->privateRelayed, WTF::move(buffer));
+                cache->store(request, storedCredentialsPolicy(), entry->response, entry->privateRelayed, WTF::move(buffer));
                 return;
             }
         }
     }
 
     LOADER_RELEASE_LOG("retrieveCacheEntry: Checking the HTTP disk cache");
-    cache->retrieve(request, globalFrameID(), m_parameters.isNavigatingToAppBoundDomain, m_parameters.allowPrivacyProxy, m_parameters.advancedPrivacyProtections, [weakThis = WeakPtr { *this }, request = ResourceRequest { request }](auto entry, auto info) mutable {
+    cache->retrieve(request, storedCredentialsPolicy(), globalFrameID(), m_parameters.isNavigatingToAppBoundDomain, m_parameters.allowPrivacyProxy, m_parameters.advancedPrivacyProtections, [weakThis = WeakPtr { *this }, request = ResourceRequest { request }](auto entry, auto info) mutable {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return;
@@ -777,7 +784,7 @@ void NetworkResourceLoader::abort()
         if (canUseCache(networkLoad->currentRequest())) {
             // We might already have used data from this incomplete load. Ensure older versions don't remain in the cache after cancel.
             if (!m_response.isNull())
-                protect(m_cache)->remove(networkLoad->currentRequest());
+                protect(m_cache)->remove(networkLoad->currentRequest(), storedCredentialsPolicy());
         }
         LOADER_RELEASE_LOG("abort: Cancelling network load");
         networkLoad->cancel();
@@ -1596,7 +1603,6 @@ void NetworkResourceLoader::continueDidReceiveResponseAfterLocalNetworkAccessChe
         // a main resource because the embedding client must decide whether to allow the load.
         bool willWaitForContinueDidReceiveResponse = isMainResource();
         LOADER_RELEASE_LOG("didReceiveResponse: Sending WebResourceLoader::DidReceiveResponse IPC (willWaitForContinueDidReceiveResponse=%d)", willWaitForContinueDidReceiveResponse);
-        setIsFromPrevalentDomainIfNeeded(response);
         sendDidReceiveResponseWithPotentialProcessSwap(response, privateRelayed, willWaitForContinueDidReceiveResponse);
 
         if (shouldSendResourceLoadMessages())
@@ -2028,7 +2034,7 @@ void NetworkResourceLoader::continueWillSendRedirectedRequestAfterLocalNetworkAc
     if (isFromServiceWorker == IsFromServiceWorker::No) {
         auto maxAgeCap = validateCacheEntryForMaxAgeCapValidation(request, redirectRequest, redirectResponse);
         if (redirectResponse.source() == ResourceResponse::Source::Network && canUseCachedRedirect(request))
-            protect(m_cache)->storeRedirect(request, redirectResponse, redirectRequest, maxAgeCap);
+            protect(m_cache)->storeRedirect(request, storedCredentialsPolicy(), redirectResponse, redirectRequest, maxAgeCap);
     }
 
     if (auto error = doCrossOriginOpenerHandlingOfResponse(redirectResponse)) {
@@ -2175,15 +2181,6 @@ static bool shouldSanitizeResponse(const NetworkProcess& process, std::optional<
     return !process.shouldDisableCORSForRequestTo(*pageIdentifier, url);
 }
 
-void NetworkResourceLoader::setIsFromPrevalentDomainIfNeeded(ResourceResponse& response) const
-{
-    if (m_parameters.options.destination != FetchOptions::Destination::Script)
-        return;
-
-    CheckedPtr session = protect(connectionToWebProcess())->networkSession();
-    response.setIsFromPrevalentDomain(session && session->isPrevalentDomain(response.url()));
-}
-
 ResourceResponse NetworkResourceLoader::sanitizeResponseIfPossible(ResourceResponse&& response, ResourceResponse::SanitizationType type)
 {
     if (shouldSanitizeResponse(Ref { NetworkProcess::singleton() }.get(), pageID(), parameters().options, originalRequest().url()))
@@ -2196,7 +2193,8 @@ void NetworkResourceLoader::restartNetworkLoad(WebCore::ResourceRequest&& newReq
 {
     LOADER_RELEASE_LOG("restartNetworkLoad: (hasNetworkLoad=%d)", !!m_networkLoad);
 
-    m_isWaitingContinueWillSendRequestForCachedRedirect = false;
+    // After a cached redirect, no network load has started yet.
+    auto load = std::exchange(m_isWaitingContinueWillSendRequestForCachedRedirect, false) ? FirstLoad::Yes : FirstLoad::No;
 
     if (RefPtr networkLoad = m_networkLoad) {
         LOADER_RELEASE_LOG("restartNetworkLoad: Cancelling existing network load so we can restart the load.");
@@ -2208,7 +2206,7 @@ void NetworkResourceLoader::restartNetworkLoad(WebCore::ResourceRequest&& newReq
     completionHandler({ });
 
     if (!newRequest.isEmpty())
-        startNetworkLoad(WTF::move(newRequest), FirstLoad::No);
+        startNetworkLoad(WTF::move(newRequest), load);
 }
 
 NODELETE static bool shouldTryToMatchRegistrationOnRedirection(const FetchOptions& options, bool isServiceWorkerLoaded)
@@ -2493,7 +2491,7 @@ void NetworkResourceLoader::tryStoreAsCacheEntry()
     storeCompressionDictionaryIfNeeded(m_response, m_bufferedDataForCache.copyBuffer());
 
     LOADER_RELEASE_LOG("tryStoreAsCacheEntry: Storing entry in HTTP disk cache");
-    protect(m_cache)->store(m_networkLoad->currentRequest(), m_response, m_privateRelayed, m_bufferedDataForCache.takeBuffer(), [loader = Ref { *this }](auto&& mappedBody) mutable {
+    protect(m_cache)->store(m_networkLoad->currentRequest(), storedCredentialsPolicy(), m_response, m_privateRelayed, m_bufferedDataForCache.takeBuffer(), [loader = Ref { *this }](auto&& mappedBody) mutable {
 #if ENABLE(SHAREABLE_RESOURCE)
         if (!mappedBody.shareableResourceHandle)
             return;
@@ -2625,7 +2623,6 @@ void NetworkResourceLoader::continueDidRetrieveCacheEntryAfterLocalNetworkAccess
 
     bool needsContinueDidReceiveResponseMessage = isMainResource();
     LOADER_RELEASE_LOG("didRetrieveCacheEntry: Sending WebResourceLoader::DidReceiveResponse IPC (needsContinueDidReceiveResponseMessage=%d)", needsContinueDidReceiveResponseMessage);
-    setIsFromPrevalentDomainIfNeeded(response);
     sendDidReceiveResponseWithPotentialProcessSwap(response, entry->privateRelayed(), needsContinueDidReceiveResponseMessage);
 
     if (needsContinueDidReceiveResponseMessage) {
@@ -2700,10 +2697,12 @@ void NetworkResourceLoader::validateCacheEntry(WebCore::ResourceRequest&& reques
     LOADER_RELEASE_LOG("validateCacheEntry:");
     ASSERT(!m_networkLoad);
 
+    // After a cached redirect, revalidate the redirect target.
+    ResourceRequest revalidationRequest = originalRequest().url() == request.url() ? originalRequest() : WTF::move(request);
+    m_requestForCacheEntryValidation = revalidationRequest;
+
     // If the request is already conditional then the revalidation was not triggered by the disk cache
     // and we should not overwrite the existing conditional headers.
-    ResourceRequest revalidationRequest = protocolHostAndPortAreEqual(originalRequest().url(), request.url()) ? originalRequest() : WTF::move(request);
-    m_requestForCacheEntryValidation = revalidationRequest;
     if (!revalidationRequest.isConditional()) {
         String eTag = entry->response().httpHeaderField(HTTPHeaderName::ETag);
         String lastModified = entry->response().httpHeaderField(HTTPHeaderName::LastModified);
@@ -2727,7 +2726,10 @@ void NetworkResourceLoader::dispatchWillSendRequestForCacheEntry(ResourceRequest
     LOG(NetworkCache, "(NetworkProcess) Executing cached redirect");
 
     m_isWaitingContinueWillSendRequestForCachedRedirect = true;
-    willSendRedirectedRequest(WTF::move(request), ResourceRequest { *entry->redirectRequest() }, ResourceResponse { entry->response() }, [](auto) { });
+    // Like a redirect from the network, this carries the request's conditional headers, not those of the load that stored it.
+    ResourceRequest redirectRequest { *entry->redirectRequest() };
+    redirectRequest.setConditionalHeadersFrom(request);
+    willSendRedirectedRequest(WTF::move(request), WTF::move(redirectRequest), ResourceResponse { entry->response() }, [](auto) { });
 }
 
 IPC::Connection* NetworkResourceLoader::messageSenderConnection() const

@@ -46,7 +46,7 @@ public:
         AV1
 #endif
     };
-    static void create(Type, const Config&, CreateCallback&&, OutputCallback&&);
+    static Ref<VideoDecoder> create(Type, const Config&, OutputCallback&&);
 
     ~LibWebRTCVPXVideoDecoder();
 
@@ -60,6 +60,7 @@ private:
     void setColorSpaceOverride(const std::optional<PlatformVideoColorSpace>&) final;
 
     const Ref<LibWebRTCVPXInternalVideoDecoder> m_internalDecoder;
+    const Ref<WorkQueue> m_queue;
 };
 
 }

@@ -3874,17 +3874,25 @@ def check_log_string_conversions(clean_lines, line_number, file_state, error):
         return
 
     line = clean_lines.elided[line_number]  # Get rid of comments and strings.
-    if 'legacyCStringPointer' not in line and '.data()' not in line:
+    if 'legacyCStringPointer' not in line and 'makeASCIICString' not in line and 'makeLatin1CString' not in line:
         return
 
-    for pointer_call in re.finditer(r'\blegacyCStringPointer\s*\(|\.(ascii|latin1)\s*\(\s*\)\s*\.\s*data\s*\(', line):
+    for pointer_call in re.finditer(r'\blegacyCStringPointer\s*\(|\b(makeASCIICString|makeLatin1CString)\s*(\()', line):
         macro = _enclosing_function_call(clean_lines, line_number, pointer_call.start())
         if not macro or not _is_typed_string_printf_macro(macro):
             continue
         if pointer_call.group(1):
-            error(line_number, 'runtime/log_string_conversion', 4,
-                  "Pass 'makeUTF8CString(string)' instead of 'string.%s().data()' to '%s()'. It converts typed strings itself, and %s loses non-ASCII characters."
-                  % (pointer_call.group(1), macro, 'ASCII conversion' if pointer_call.group(1) == 'ascii' else 'a Latin-1 pointer'))
+            end = close_expression(clean_lines.elided, Position(line_number, pointer_call.start(2)))
+            if end.column < 0 or not re.match(r'\s*\.\s*data\s*\(', clean_lines.elided[end.row][end.column:]):
+                continue
+            if pointer_call.group(1) == 'makeASCIICString':
+                error(line_number, 'runtime/log_string_conversion', 4,
+                      "Pass 'makeASCIICString(string)' instead of 'makeASCIICString(string).data()' to '%s()'. It converts typed strings itself."
+                      % macro)
+            else:
+                error(line_number, 'runtime/log_string_conversion', 4,
+                      "Pass 'makeUTF8CString(string)' instead of 'makeLatin1CString(string).data()' to '%s()'. It converts typed strings itself, and a Latin-1 pointer loses non-ASCII characters."
+                      % macro)
         else:
             error(line_number, 'runtime/log_string_conversion', 4,
                   "Pass the typed string instead of calling legacyCStringPointer(). '%s()' converts typed strings itself." % macro)
@@ -4732,10 +4740,6 @@ def check_safer_cpp(clean_lines, line_number, error):
     """
 
     line = clean_lines.elided[line_number]  # Get rid of comments and strings.
-
-    uses_deprecated_weak_ref_smart_pointer_exception = search(r'struct IsDeprecatedWeakRefSmartPointerException\<.+?\>', line)
-    if uses_deprecated_weak_ref_smart_pointer_exception:
-        error(line_number, 'safercpp/weak_ref_exception', 4, "Do not add IsDeprecatedWeakRefSmartPointerException.")
 
     uses_deprecated_timer_smart_pointer_exception = search(r'struct IsDeprecatedTimerSmartPointerException\<.+?\>', line)
     if uses_deprecated_timer_smart_pointer_exception:
@@ -6319,7 +6323,6 @@ class CppChecker(object):
         'safercpp/memmove',
         'safercpp/memset',
         'safercpp/memset_s',
-        'safercpp/weak_ref_exception',
         'safercpp/strcmp',
         'safercpp/strncmp',
         'safercpp/printf',

@@ -654,6 +654,9 @@ media/video-with-alpha-422-10bit.html [ Timeout ]
 media/media-source/media-source-mp4ttsimple.html [ Pass ]
 media/media-source/media-source-inband-cea608-track.html [ Pass ]
 
+# MPEG-TS files as a plain media source
+http/tests/media/media-load-mpegts-teletext.html [ Pass ]
+
 media/media-source/media-source-video-seek-pause.html [ Failure Pass ]
 
 # GStreamer incorrectly demux the webm and creates gaps.
@@ -881,19 +884,8 @@ imported/w3c/web-platform-tests/css/CSS2/linebox/inline-formatting-context-023.x
 # Passing since 325186@main.
 imported/w3c/web-platform-tests/css/css-pseudo/selection-over-highlight-001.html [ Pass ]
 
-# Passing since at least 325332@main.
-imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/opacity-animation.tentative.html [ Pass ]
-
 # Passing since 325530@main.
 imported/w3c/web-platform-tests/svg/struct/reftests/conditional-processing-never-rendered-resources.svg [ Pass ]
-
-# Passing since 325836@main.
-imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/shadow-dom-slotted-moveBefore.tentative.html [ Pass ]
-
-# ASSERTION FAILED: threadLikeAssertion.isCurrent() in ~CoordinatedPlatformLayer() in the second test,
-# probably from a layer the offscreen test, which runs before it, leaves behind.
-imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/hit-test/elementsFromPoint-update-element-geometry-offscreen.tentative.html [ Skip ]
-imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/hit-test/elementsFromPoint-update-element-geometry.tentative.html [ Skip ]
 
 # Passing since 325849@main.
 imported/w3c/web-platform-tests/css/css-images/conic-gradient-calc-angle-percentage.html [ Pass ]
@@ -2090,6 +2082,8 @@ imported/w3c/web-platform-tests/html/semantics/embedded-content/media-elements/p
 imported/w3c/web-platform-tests/html/anonymous-iframe/local-storage.tentative.https.window.html [ Failure Pass ]
 
 imported/w3c/web-platform-tests/html/browsers/browsing-the-web/navigating-across-documents/javascript-url-return-value-handling-dynamic.html [ Pass Failure ]
+imported/w3c/web-platform-tests/html/browsers/browsing-the-web/navigating-across-documents/window-stop-cross-origin-pipe-near-stack-limit.sub.html [ Skip ]
+imported/w3c/web-platform-tests/html/browsers/windows/auxiliary-browsing-contexts/named-lookup-noopener.html [ Skip ]
 
 #////////////////////////////////////////////////////////////////////////////////////////
 # End of HTML-related bugs
@@ -3112,6 +3106,8 @@ webkit.org/b/214029 imported/w3c/web-platform-tests/html/semantics/embedded-cont
 
 webkit.org/b/214125 imported/w3c/web-platform-tests/html/rendering/widgets/select-wrap-no-spill.optional.html [ Failure ]
 imported/w3c/web-platform-tests/html/rendering/widgets/button-layout/propagate-text-decoration.html [ ImageOnlyFailure ]
+webkit.org/b/317093 imported/w3c/web-platform-tests/html/rendering/widgets/appearance/appearance-animation-002.html [ ImageOnlyFailure ]
+webkit.org/b/317093 imported/w3c/web-platform-tests/html/rendering/widgets/appearance/appearance-transition-003.html [ ImageOnlyFailure ]
 
 # GTK/WPE fail newly added WPT `meter` element test cases.
 imported/w3c/web-platform-tests/html/semantics/forms/the-meter-element/meter-appearance-none-even-less-good-value-rendering.html [ ImageOnlyFailure ]
@@ -3684,6 +3680,7 @@ media/media-source/media-source-real-video-layer-size-after-leaving-viewport.htm
 webkit.org/b/279434 fast/canvas/image-buffer-resource-limits.html [ Skip ]
 webkit.org/b/279434 webkit.org/b/267218 webgl/webgl-worker.html [ Skip ]
 webkit.org/b/279434 webgl/webgl-fail-platform-context-creation-no-crash.html [ Skip ]
+webkit.org/b/279434 sar3/fast/canvas/canvas-getContext-reentrant-from-webglcontextcreationerror.html [ Skip ]
 
 # Flaky crash on GCC builds.
 webkit.org/b/303133 [ Debug ] fast/mediastream/video-rotation-clone.html [ Pass Crash ]
@@ -4185,6 +4182,42 @@ fast/webgpu [ Skip ]
 # GraphicsContextGLCocoa upload behaviour. Enable with GStreamer baselines.
 webgl/video-formats [ Skip ]
 fast/webcodecs/videoframe-from-video-copyto.html [ Skip ]
+
+# VideoFrame::copyTo() of GStreamer ignores the color space it is asked for.
+fast/webcodecs/videoframe-copyto-2dcontext-element-default-format.html [ Skip ]
+fast/webcodecs/videoframe-copyto-2dcontext-element-rgb-format.html [ Skip ]
+fast/webcodecs/videoframe-copyto-2dcontext-offscreen-display-p3-default-format.html [ Skip ]
+fast/webcodecs/videoframe-copyto-2dcontext-offscreen-display-p3-rgb-format.html [ Skip ]
+fast/webcodecs/videoframe-copyto-2dcontext-offscreen-srgb-default-format.html [ Skip ]
+fast/webcodecs/videoframe-copyto-2dcontext.html [ Skip ]
+fast/webcodecs/videoframe-copyto-imagebitmap-display-p3-default-format.html [ Skip ]
+fast/webcodecs/videoframe-copyto-imagebitmap-display-p3-rgb-format.html [ Skip ]
+fast/webcodecs/videoframe-copyto-imagebitmap-srgb-default-format.html [ Skip ]
+fast/webcodecs/videoframe-copyto-imagebitmap.html [ Skip ]
+fast/webcodecs/videoframe-copyto-media-stream-track-display-p3-rgb-format.html [ Skip ]
+fast/webcodecs/videoframe-copyto-media-stream-track.html [ Skip ]
+fast/webcodecs/videoframe-copyto-video-decoder-h264-422-444.html [ Skip ]
+fast/webcodecs/videoframe-copyto-video-decoder-hevc-12bit.html [ Skip ]
+fast/webcodecs/videoframe-copyto-video-decoder-hevc-alpha.html [ Skip ]
+fast/webcodecs/videoframe-copyto-video-decoder-p3d65.html [ Skip ]
+fast/webcodecs/videoframe-copyto-video-decoder-smpte240m.html [ Skip ]
+fast/webcodecs/videoframe-copyto-video-decoder.html [ Skip ]
+fast/webcodecs/videoframe-copyto-video-element-av1.html [ Skip ]
+fast/webcodecs/videoframe-copyto-video-element-format-null.html [ Skip ]
+fast/webcodecs/videoframe-copyto-video-element-hevc-10bit.html [ Skip ]
+fast/webcodecs/videoframe-copyto-video-element-hevc-444.html [ Skip ]
+fast/webcodecs/videoframe-copyto-video-element-hevc-alpha-file.html [ Skip ]
+fast/webcodecs/videoframe-copyto-video-element-hevc-alpha-fragmented-file.html [ Skip ]
+fast/webcodecs/videoframe-copyto-video-element-hevc-alpha-mediasource.html [ Skip ]
+fast/webcodecs/videoframe-copyto-video-element-mediasource.html [ Skip ]
+fast/webcodecs/videoframe-copyto-video-element-p3d65.html [ Skip ]
+fast/webcodecs/videoframe-copyto-video-element-raw-bgra.html [ Skip ]
+fast/webcodecs/videoframe-copyto-video-element-smpte240m.html [ Skip ]
+fast/webcodecs/videoframe-copyto-video-element.html [ Skip ]
+fast/webcodecs/videoframe-copyto-videoframe-rgb-default-format.html [ Skip ]
+fast/webcodecs/videoframe-copyto-videoframe.html [ Skip ]
+fast/webcodecs/videoframe-copyto-webgl.html [ Skip ]
+fast/webcodecs/videoframe-copyto-webgpu.html [ Skip ]
 http/tests/webgpu/webgpu/api/operation/memory_sync/buffer/multiple_buffers.html [ Skip ]
 http/wpt/webcodecs/webgpu-importExternalTexture-videoFrame-I420.html [ Skip ]
 inspector/canvas/console-record-webgpu.html [ Skip ]
@@ -4331,6 +4364,9 @@ imported/w3c/web-platform-tests/css/css-view-transitions/old-content-inline-with
 imported/w3c/web-platform-tests/css/css-view-transitions/no-painting-while-render-blocked.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-view-transitions/input-targets-root-while-render-blocked.html [ Failure ]
 imported/w3c/web-platform-tests/css/css-view-transitions/paint-holding-in-iframe.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-view-transitions/paint-holding-in-iframe-named-element.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-view-transitions/paint-holding-in-iframe-no-captured-elements.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-view-transitions/paint-holding-in-iframe-overlap.html [ ImageOnlyFailure ]
 
 imported/w3c/web-platform-tests/css/css-view-transitions/navigation/mismatched-snapshot-containing-block-size-skips.html [ Failure Pass ]
 
@@ -4652,6 +4688,7 @@ webkit.org/b/144864 fast/events/clear-drag-state.html [ Failure ]
 webkit.org/b/157179 fast/events/before-input-events-prevent-drag-and-drop.html [ Failure ]
 webkit.org/b/157179 fast/events/bogus-dropEffect-effectAllowed.html [ Failure ]
 webkit.org/b/157179 fast/events/drag-and-drop-autoscroll.html [ Failure ]
+webkit.org/b/157179 fast/events/drag-and-drop-effectAllowed-dropEffect.html [ Failure ]
 webkit.org/b/157179 fast/events/drag-and-drop-fire-drag-dragover.html [ Failure ]
 webkit.org/b/157179 fast/events/drag-and-drop.html [ Failure ]
 webkit.org/b/157179 fast/events/draggable-div-customdata.html [ Failure ]
@@ -5211,13 +5248,22 @@ media/modern-media-controls/spatial-video-support [ Skip ]
 
 webkit.org/b/309894 [ Release ] http/tests/inspector/target/pause-on-inline-debugger-statement.html [ Pass Timeout Crash ]
 webkit.org/b/320214 [ Debug ] inspector/debugger/async-stack-trace-truncate.html [ Failure Timeout ]
-webkit.org/b/328192 fast/canvas/draw-element-image/2d-drawElementImage-rotated-text.html [ ImageOnlyFailure Pass ]
-webkit.org/b/329530 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/anchor-positioning.tentative.html [ ImageOnlyFailure Timeout ]
-webkit.org/b/329530 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/broken-image.tentative.html [ ImageOnlyFailure ]
-webkit.org/b/329530 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/css-backdrop-filter-with-mix-blend-mode-and-opacity.tentative.html [ ImageOnlyFailure ]
-webkit.org/b/329530 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/css-backdrop-filter-with-mix-blend-mode.tentative.html [ ImageOnlyFailure ]
-webkit.org/b/329530 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/global-alpha-basic.tentative.html [ ImageOnlyFailure ]
-webkit.org/b/329530 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/selection-colors-default.tentative.html [ ImageOnlyFailure ]
+
+webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/moved-nested-content-drawable-canvas.tentative.html [ Skip ]
+webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/moved-webgl-canvas.tentative.html [ Skip ]
+
+webkit.org/b/329532 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/broken-image.tentative.html [ ImageOnlyFailure ]
+webkit.org/b/329532 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/css-backdrop-filter-with-mix-blend-mode-and-opacity.tentative.html [ ImageOnlyFailure ]
+webkit.org/b/329532 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/css-backdrop-filter-with-mix-blend-mode.tentative.html [ ImageOnlyFailure ]
+webkit.org/b/329532 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/css-clip-path-on-div.tentative.html [ ImageOnlyFailure ]
+webkit.org/b/329532 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/global-alpha-basic.tentative.html [ ImageOnlyFailure ]
+webkit.org/b/329532 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/selection-colors-default.tentative.html [ ImageOnlyFailure ]
+
+# ASSERTION FAILED: threadLikeAssertion.isCurrent() in ~CoordinatedPlatformLayer() in the second test,
+# probably from a layer the offscreen test, which runs before it, leaves behind.
+imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/hit-test/elementsFromPoint-update-element-geometry-offscreen.tentative.html [ Skip ]
+imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/hit-test/elementsFromPoint-update-element-geometry.tentative.html [ Skip ]
+
 webkit.org/b/328194 inspector/timeline/timeline-event-EventDispatch.html [ Failure Pass Timeout ]
 webkit.org/b/328194 inspector/timeline/timeline-event-TimerRemove.html [ Failure Pass Timeout ]
 
@@ -5267,8 +5313,6 @@ imported/w3c/web-platform-tests/css/css-inline/text-box-trim/text-box-trim-start
 imported/w3c/web-platform-tests/css/css-inline/text-box-trim/text-box-trim-start-001.html?class=vrl,ideographic [ Skip ]
 imported/w3c/web-platform-tests/css/css-inline/text-box-trim/text-box-trim-start-001.html?class=vrl,ideographic-ink [ Skip ]
 
-webkit.org/b/329247 webkit.org/b/330313 http/tests/inspector/network/fetch-response-body-304.html [ Crash Failure ]
-
 webkit.org/b/329572 fast/history/site-isolation/history-back-initial-vs-final-url.html [ Pass Timeout ]
 webkit.org/b/329573 http/tests/webgl/webgl-in-service-worker-separate-process.html [ Pass Timeout ]
 webkit.org/b/310413 compositing/backing/animate-into-view.html [ Failure Pass ]
@@ -5307,6 +5351,12 @@ webkit.org/b/332825 imported/w3c/web-platform-tests/scroll-animations/crashtests
 
 webkit.org/b/329970 [ Debug ] media/video-orientation.html [ Failure Pass ]
 
+webkit.org/b/333729 webaudio/audioworklet-bad-array-type.html [ Pass Crash ]
+webkit.org/b/334135 [ x86_64 ] webaudio/crashtest/audioworklet-register-processor-after-gc-crash.html [ Crash Pass ]
+webkit.org/b/334136 webrtc/h264-baseline.html [ Failure Pass Slow ]
+webkit.org/b/334136 webrtc/h264-high.html [ Failure Pass Slow ]
+webkit.org/b/334137 webrtc/disable-encryption.html [ Pass Timeout ]
+
 # End: Common failures between GTK and WPE.
 
 #////////////////////////////////////////////////////////////////////////////////////////
@@ -5335,3 +5385,7 @@ imported/w3c/web-platform-tests/css/css-overscroll-behavior/overscroll-behavior-
 imported/w3c/web-platform-tests/css/css-overscroll-behavior/overscroll-behavior-root.html [ Skip ]
 imported/w3c/web-platform-tests/css/css-overscroll-behavior/overscroll-behavior-single-axis-keyboard.html [ Skip ]
 imported/w3c/web-platform-tests/css/css-overscroll-behavior/overscroll-behavior-without-overflow.html [ Skip ]
+
+# GraphicsLayer::contentsLayerIDForCanvas() is only overridden by GraphicsLayerCA, so a canvas has
+# no separate contents layer to identify here.
+compositing/canvas/canvas-contents-layer-id.html [ Skip ]

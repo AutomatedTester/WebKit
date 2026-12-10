@@ -1,7 +1,6 @@
 API/JSWrapperMap.mm
 assembler/AbstractMacroAssembler.h
 b3/B3BasicBlock.cpp
-b3/B3BasicBlockUtils.h
 b3/B3GenericBlockInsertionSet.h
 b3/B3InsertionSet.cpp
 b3/B3LowerToAir.cpp
@@ -17,7 +16,6 @@ b3/air/AirCode.cpp
 b3/air/AirCode.h
 b3/air/AirEmitShuffle.cpp
 b3/air/AirInsertionSet.cpp
-b3/air/AirInst.h
 b3/air/AirLivenessAdapter.h
 b3/air/AirLogRegisterPressure.cpp
 b3/air/AirOptimizeBlockOrder.cpp
@@ -60,11 +58,9 @@ dfg/DFGSpeculativeJIT.cpp
 dfg/DFGSpeculativeJIT.h
 dfg/DFGStrengthReductionPhase.cpp
 dfg/DFGValidate.cpp
-ftl/FTLCompile.cpp
 ftl/FTLLink.cpp
 ftl/FTLLowerDFGToB3.cpp
 ftl/FTLOSRExit.cpp
-heap/GCIncomingRefCountedInlines.h
 heap/GCIncomingRefCountedSetInlines.h
 heap/HeapSnapshotBuilder.cpp
 heap/MarkingConstraintSolver.cpp

@@ -322,7 +322,7 @@ public:
     float usedOutlineOffset(Element&);
 
     String computedAppleColorFilter(Element&);
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     void setAXCustomColorModeElementQuirksForTesting(const String& forceFilterSelector, const String& preserveAuthoredColorsSelector);
 #endif
     String usedBackgroundColor(Element&);
@@ -613,7 +613,7 @@ public:
     };
     ExceptionOr<String> layerTreeAsText(Document&, unsigned short flags) const;
     String viewTransitionOldCaptureState(Document&, const AtomString& name) const;
-    enum class LayerType { Primary, Backdrop };
+    enum class LayerType { Primary, Backdrop, CanvasContents };
     ExceptionOr<uint64_t> layerIDForElement(Element&, LayerType);
     ExceptionOr<String> repaintRectsAsText() const;
 
@@ -960,7 +960,7 @@ public:
     ExceptionOr<void> setCaptionDisplayMode(const String&);
     String captionDisplayMode() const;
 #if ENABLE(VIDEO)
-    RefPtr<TextTrackCueGeneric> createGenericCue(double startTime, double endTime, String text);
+    RefPtr<TextTrackCueGeneric> createGenericCue(double startTime, double endTime, const String& text);
     NODELETE ExceptionOr<String> textTrackBCP47Language(TextTrack&);
     Ref<TimeRanges> createTimeRanges(Float32Array& startTimes, Float32Array& endTimes);
     double closestTimeToTimeRanges(double time, TimeRanges&);
@@ -971,6 +971,7 @@ public:
     void setMockCaptionDisplaySettingsClientCallback(RefPtr<MockCaptionDisplaySettingsClientCallback>&&);
     NODELETE MockCaptionDisplaySettingsClientCallback* mockCaptionDisplaySettingsClientCallback() const;
     NODELETE RefPtr<MediaControlsHost> controlsHostForMediaElement(HTMLMediaElement&);
+    void setProjectionViewportSizeForVideoElement(HTMLVideoElement&, double width, double height);
 #endif
 
     ExceptionOr<Ref<DOMRect>> selectionBounds();
@@ -1094,7 +1095,7 @@ public:
 
     String resourceLoadStatisticsForURL(const DOMURL&);
     NODELETE void setTrackingPreventionEnabled(bool);
-    bool isPrevalentDomainScriptOnStack() const;
+    bool isThirdPartyScriptOnStack() const;
 
     bool isReadableStreamDisturbed(ReadableStream&);
     void observeReadableStreamLifetime(ReadableStream&);
@@ -1245,7 +1246,7 @@ public:
     void setHistoryTotalStateObjectPayloadLimitOverride(uint32_t);
 
     void storeRegistrationsOnDisk(DOMPromiseDeferred<void>&&);
-    void sendH2Ping(String url, DOMPromiseDeferred<IDLDouble>&&);
+    void sendH2Ping(const String& url, DOMPromiseDeferred<IDLDouble>&&);
 
     void clearCacheStorageMemoryRepresentation(DOMPromiseDeferred<void>&&);
     void cacheStorageEngineRepresentation(DOMPromiseDeferred<IDLDOMString>&&);
@@ -1527,6 +1528,7 @@ public:
     };
 
     void setCookie(CookieData&&);
+    void deleteCookie(const String& cookieName);
     Vector<CookieData> getCookies() const;
 
     // In combination with createWebDriverCookieData() this attempts to implement
@@ -1822,7 +1824,7 @@ public:
     NODELETE String effectiveEnvironmentMap(Element&);
 #endif
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     bool isAXCustomColorModeActive(const Document&);
 #endif
 
@@ -1862,7 +1864,7 @@ private:
 
     void updatePageActivityState(OptionSet<ActivityState> statesToChange, bool newValue);
 
-    ExceptionOr<RenderedDocumentMarker*> markerAt(Node&, const String& markerType, unsigned index);
+    ExceptionOr<CheckedPtr<RenderedDocumentMarker>> markerAt(Node&, const String& markerType, unsigned index);
     ExceptionOr<ScrollableArea*> scrollableAreaForNode(Node*) const;
 
 #if ENABLE(IMAGE_ANALYSIS)

@@ -281,8 +281,8 @@ void RenderTable::updateLogicalWidth()
         setLogicalWidth(convertStyleLogicalWidthToComputedWidth(styleLogicalWidth, containerWidthInInlineDirection));
     else {
         // Subtract out any fixed margins from our available width for auto width tables.
-        auto marginStart = usedStyle().marginStart(availableLogicalWidth).value_or(0_lu);
-        auto marginEnd = usedStyle().marginEnd(availableLogicalWidth).value_or(0_lu);
+        auto marginStart = usedStyle().marginStart(availableLogicalWidth).valueOrZero();
+        auto marginEnd = usedStyle().marginEnd(availableLogicalWidth).valueOrZero();
         auto marginTotal = marginStart + marginEnd;
 
         // Subtract out our margins to get the available content width.
@@ -332,8 +332,8 @@ void RenderTable::updateLogicalWidth()
         setMarginStart(marginValues.start);
         setMarginEnd(marginValues.end);
     } else {
-        setMarginStart(usedStyle().marginStart(availableLogicalWidth).value_or(0_lu));
-        setMarginEnd(usedStyle().marginEnd(availableLogicalWidth).value_or(0_lu));
+        setMarginStart(usedStyle().marginStart(availableLogicalWidth).valueOrZero());
+        setMarginEnd(usedStyle().marginEnd(availableLogicalWidth).valueOrZero());
     }
 }
 
@@ -788,7 +788,7 @@ void RenderTable::invalidateCollapsedBorders(RenderTableCell* cellWithStyleChang
 }
 
 // Collect all the unique border values that we want to paint in a sorted list.
-void RenderTable::recalcCollapsedBorders()
+void RenderTable::recalcCollapsedBordersForPainting() const
 {
     if (m_collapsedBordersValid)
         return;
@@ -845,12 +845,7 @@ void RenderTable::addOverflowFromInFlowChildren(OptionSet<ComputeOverflowOptions
         addOverflowFromContainedBox(*section);
 }
 
-void RenderTable::paintObject(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-{
-    Paint::TablePainter::paintObject(*this, paintInfo, paintOffset);
-}
-
-void RenderTable::adjustBorderBoxRectForPainting(LayoutRect& rect)
+void RenderTable::adjustBorderBoxRectForPainting(LayoutRect& rect) const
 {
     for (auto& caption : m_captions) {
         auto captionLogicalHeightInTableWritingMode = captionLogicalHeight(*protect(caption.get()), writingMode());

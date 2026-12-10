@@ -67,7 +67,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 inline TriState foldComparisonWithRange(NodeType op, int64_t min, int64_t max, int64_t right)
 {
@@ -2702,6 +2702,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         break;
     }
 
+    case StringAt:
     case StringCharAt: {
         auto& value = forNode(node->child1());
         JSValue constant = value.value();
@@ -2712,7 +2713,10 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                 break;
             }
         }
-        setTypeForNode(node, SpecStringResolved);
+        if (node->op() == StringAt && node->arrayMode().isOutOfBounds())
+            setTypeForNode(node, SpecStringResolved | SpecOther);
+        else
+            setTypeForNode(node, SpecStringResolved);
         break;
     }
 
@@ -2731,14 +2735,6 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             }
         }
         setNonCellTypeForNode(node, SpecInt32Only);
-        break;
-    }
-
-    case StringAt: {
-        if (node->arrayMode().isOutOfBounds())
-            setTypeForNode(node, SpecStringResolved | SpecOther);
-        else
-            setTypeForNode(node, SpecStringResolved);
         break;
     }
 
@@ -4437,6 +4433,11 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         break;
 
     case GetInternalField: {
+        if (node->hasDoubleResult()) {
+            setTypeForNode(node, SpecBytecodeDouble);
+            break;
+        }
+
         AbstractValue& child = forNode(node->child1());
         if (child.m_type && !(child.m_type & ~SpecProxyObject)) {
             if (node->internalFieldIndex() == static_cast<unsigned>(ProxyObject::Field::Target)) {
@@ -5916,7 +5917,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                     auto& structureSet = argument.m_structure;
                     if (structureSet.isFinite() && structureSet.size() == 1) {
                         JSGlobalObject* globalObject = m_graph.globalObjectFor(node->origin.semantic);
-                        auto conditionSet = m_graph.tryEnsureAbsence(globalObject, structureSet.toStructureSet(), CacheableIdentifier::createFromImmortalIdentifier(m_graph.m_vm.propertyNames->then.impl()));
+                        auto conditionSet = m_graph.tryEnsureAbsence(globalObject, structureSet.toStructureSet(), CacheableIdentifier::createFromImmortalIdentifier(Identifiers::thenAtom().impl()));
                         if (conditionSet.isValid()) {
                             if (m_graph.watchConditions(conditionSet)) {
                                 didFoldClobberWorld();
@@ -6311,7 +6312,7 @@ void AbstractInterpreter<AbstractStateType>::executeDoubleUnaryOpEffects(Node* n
     setNonCellTypeForNode(node, type);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

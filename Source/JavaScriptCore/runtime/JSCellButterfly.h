@@ -26,6 +26,7 @@
 #pragma once
 
 #include <JavaScriptCore/Butterfly.h>
+#include <JavaScriptCore/GCMemoryOperations.h>
 #include <JavaScriptCore/IndexingHeader.h>
 #include <JavaScriptCore/JSArray.h>
 #include <JavaScriptCore/JSCJSValueInlines.h>
@@ -73,9 +74,44 @@ public:
         return result;
     }
 
+    ALWAYS_INLINE static JSCellButterfly* tryCreateFromSpan(VM& vm, Structure* structure, std::span<const JSValue> values)
+    {
+        if (values.size() > IndexingHeader::maximumLength) [[unlikely]]
+            return nullptr;
+
+        // Because of the above maximumLength requirement, allocationSize can never overflow.
+        void* buffer = tryAllocateCell<JSCellButterfly>(vm, allocationSize(values.size()));
+        if (!buffer) [[unlikely]]
+            return nullptr;
+        JSCellButterfly* result = new (NotNull, buffer) JSCellButterfly(vm, structure, values);
+        result->finishCreation(vm);
+        return result;
+    }
+
     static JSCellButterfly* tryCreate(VM& vm, IndexingType indexingType, unsigned length)
     {
         return tryCreate(vm, vm.cellButterflyStructure(indexingType), length);
+    }
+
+    ALWAYS_INLINE static JSCellButterfly* tryCreateFilled(VM& vm, Structure* structure, unsigned length, JSValue value)
+    {
+        ASSERT(hasContiguous(structure->indexingType()));
+        if (length > IndexingHeader::maximumLength) [[unlikely]]
+            return nullptr;
+
+        // Because of the above maximumLength requirement, allocationSize can never overflow.
+        void* buffer = tryAllocateCell<JSCellButterfly>(vm, allocationSize(length));
+        if (!buffer) [[unlikely]]
+            return nullptr;
+        JSCellButterfly* result = new (NotNull, buffer) JSCellButterfly(vm, structure, length, value);
+        result->finishCreation(vm);
+        ensureStillAliveHere(value);
+        return result;
+    }
+
+    ALWAYS_INLINE static JSCellButterfly* tryCreateFilled(VM& vm, IndexingType indexingType, unsigned length, JSValue value)
+    {
+        return tryCreateFilled(vm, vm.cellButterflyStructure(indexingType), length, value);
     }
 
     static JSCellButterfly* create(VM& vm, IndexingType indexingType, unsigned length)
@@ -210,6 +246,26 @@ public:
     }
 
 private:
+    JSCellButterfly(VM& vm, Structure* structure, std::span<const JSValue> values)
+        : Base(vm, structure)
+    {
+        m_header.setVectorLength(values.size());
+        m_header.setPublicLength(values.size());
+        if (hasDouble(indexingType())) {
+            auto doubles = toButterfly()->contiguousDouble().data();
+            for (size_t index = 0; index < values.size(); ++index)
+                doubles[index] = values[index].asNumber();
+        } else {
+            ASSERT(hasInt32(indexingType()) || hasContiguous(indexingType()) || values.empty());
+            auto elements = unsafeMakeSpan(std::bit_cast<EncodedJSValue*>(toButterfly()->contiguous().data()), values.size());
+            auto encodedValues = spanReinterpretCast<const EncodedJSValue>(values);
+            if (hasInt32(indexingType()))
+                memcpySpan(elements, encodedValues);
+            else
+                gcSafeMemcpySpan(elements, encodedValues);
+        }
+    }
+
     JSCellButterfly(VM& vm, Structure* structure, unsigned length)
         : Base(vm, structure)
     {
@@ -218,6 +274,23 @@ private:
         if (hasContiguous(indexingType())) {
             for (unsigned index = 0; index < length; ++index)
                 toButterfly()->contiguous().at(this, index).setStartingValue(JSValue());
+        }
+    }
+
+    JSCellButterfly(VM& vm, Structure* structure, unsigned length, JSValue value)
+        : Base(vm, structure)
+    {
+        m_header.setVectorLength(length);
+        m_header.setPublicLength(length);
+        ASSERT(hasContiguous(indexingType()));
+        if (length) {
+#if OS(DARWIN)
+            EncodedJSValue encoded = JSValue::encode(value);
+            memset_pattern8(static_cast<void*>(toButterfly()->contiguous().data()), &encoded, sizeof(EncodedJSValue) * length);
+#else
+            for (unsigned index = 0; index < length; ++index)
+                toButterfly()->contiguous().at(this, index).setStartingValue(value);
+#endif
         }
     }
 

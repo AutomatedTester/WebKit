@@ -124,6 +124,7 @@ public:
     }
     
     void reconcileWeakReferencesAtGCEnd(VM&, CollectionScope);
+    bool hasDeadWeakReferenceAtGCEnd(VM&);
 
 private:
     class InferredValueWatchpointSet final : public WatchpointSet {
@@ -262,7 +263,7 @@ void InferredValue<JSCellType>::notifyWriteSlow(VM& vm, JSCell* owner, JSCellTyp
 template<typename JSCellType>
 void InferredValue<JSCellType>::notifyWriteSlow(VM& vm, JSCell* owner, JSCellType* value, const char* reason)
 {
-    notifyWriteSlow(vm, owner, value, StringFireDetail(reason));
+    notifyWriteSlow(vm, owner, value, SingletonInvalidationFireDetail(reason));
 }
 
 template<typename JSCellType>

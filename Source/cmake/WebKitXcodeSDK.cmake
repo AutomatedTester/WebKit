@@ -251,11 +251,13 @@ function(_WEBKIT_SDK_DEVICE_FAMILIES _result)
     endif ()
 endfunction()
 
-# UIDeviceFamily as Xcode emits it: TARGETED_DEVICE_FAMILY narrowed to the SDK, or the
-# SDK's primary family when none is given.
+# UIDeviceFamily as Xcode emits it: TARGETED_DEVICE_FAMILY narrowed to the SDK, or, when
+# none is given, the SDK's primary family (iPad and Mac for MacCatalyst).
 function(WEBKIT_GET_DEVICE_FAMILY _result)
     _WEBKIT_SDK_DEVICE_FAMILIES(_supported)
-    if (NOT ARGN)
+    if (NOT ARGN AND WEBKIT_SDK_IS_MACCATALYST)
+        set(_narrowed ${_supported})
+    elseif (NOT ARGN)
         list(GET _supported 0 _narrowed)
     else ()
         set(_narrowed "")
@@ -338,6 +340,7 @@ WEBKIT_RESOLVE_TOOL(CMAKE_INSTALL_NAME_TOOL "install_name_tool")
 WEBKIT_RESOLVE_TOOL(CMAKE_LINKER "ld")
 # FIXME: Move these to proper find modules, as they are not part of any CMake
 # language.
+WEBKIT_RESOLVE_TOOL(DWARFDUMP_EXECUTABLE "dwarfdump")
 WEBKIT_RESOLVE_TOOL(GPERF_EXECUTABLE "gperf")
 WEBKIT_RESOLVE_TOOL(Mig_EXECUTABLE "mig")
 

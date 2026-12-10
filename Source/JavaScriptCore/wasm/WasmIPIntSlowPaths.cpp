@@ -59,7 +59,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <limits>
 #include <wtf/LEBDecoder.h>
 
-namespace JSC { namespace IPInt {
+namespace JSC::IPInt {
 
 #define WASM_RETURN_TWO(first, second) do { \
         return encodeResult(first, second); \
@@ -172,6 +172,12 @@ static inline RefPtr<Wasm::JITCallee> jitCompileAndSetHeuristics(Wasm::IPIntCall
     Wasm::CalleeGroup& calleeGroup = *instance->calleeGroup();
     ASSERT(instance->memory0Mode() == memoryMode);
     ASSERT(memoryMode == calleeGroup.mode());
+
+    if (!calleeGroup.canTierUp()) [[unlikely]] {
+        // Not deferIndefinitely(): the counter is shared with the group for the other memory mode, which may tier up.
+        tierUpCounter.optimizeAfterWarmUp();
+        return nullptr;
+    }
 
     Wasm::FunctionCodeIndex functionIndex = callee.functionIndex();
     const Wasm::ModuleInformation& moduleInformation = instance->module().moduleInformation();
@@ -1536,7 +1542,7 @@ WASM_IPINT_EXTERN_CPP_DECL(handle_debugger_trap_if_needed, CallFrame* callFrame,
     IPINT_RETURN(static_cast<EncodedJSValue>(static_cast<uint32_t>(resumeOpcode)));
 }
 
-} } // namespace JSC::IPInt
+} // namespace JSC::IPInt
 
 #endif
 

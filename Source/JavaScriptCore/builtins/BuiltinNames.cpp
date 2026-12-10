@@ -28,6 +28,7 @@
 #include "BuiltinNames.h"
 
 #include "IdentifierInlines.h"
+#include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace JSC {
@@ -47,55 +48,50 @@ SymbolImpl::StaticSymbolImpl dollarVMPrivateName { "$vm", SymbolImpl::s_flagIsPr
 SymbolImpl::StaticSymbolImpl polyProtoPrivateName { "PolyProto", SymbolImpl::s_flagIsPrivate };
 SymbolImpl::StaticSymbolImpl stackPrivateName { "stack", SymbolImpl::s_flagIsPrivate };
 
-} // namespace Symbols
+#define WELL_KNOWN_SYMBOL_IDENTIFIER(name) { &name##Symbol },
+constinit const std::array<StaticSymbolIdentifier, static_cast<unsigned>(WellKnownSymbolIndex::Count)> wellKnownSymbolIdentifiers { {
+    JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_WELL_KNOWN_SYMBOL(WELL_KNOWN_SYMBOL_IDENTIFIER)
+    JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_EXPLICIT_RESOURCE_MANAGEMENT_WELL_KNOWN_SYMBOL(WELL_KNOWN_SYMBOL_IDENTIFIER)
+} };
+#undef WELL_KNOWN_SYMBOL_IDENTIFIER
 
-#define INITIALIZE_BUILTIN_NAMES_IN_JSC(name) , m_##name(JSC::Identifier::fromString(vm, #name ""_s))
-#define INITIALIZE_BUILTIN_SYMBOLS_IN_JSC(name) \
-    , m_##name##Symbol(JSC::Identifier::fromUid(vm, &static_cast<SymbolImpl&>(JSC::Symbols::name##Symbol))) \
-    , m_##name##SymbolPrivateIdentifier(JSC::Identifier::fromString(vm, #name ""_s))
+#define PRIVATE_NAME_IDENTIFIER(name) { &name##PrivateName },
+constinit const std::array<StaticSymbolIdentifier, static_cast<unsigned>(PrivateNameIndex::Count)> privateNameIdentifiers { {
+    JSC_FOREACH_BUILTIN_FUNCTION_NAME(PRIVATE_NAME_IDENTIFIER)
+    JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(PRIVATE_NAME_IDENTIFIER)
+    JSC_PRIVATE_NAMES_WITHOUT_BUILTIN_PUBLIC_NAME(PRIVATE_NAME_IDENTIFIER)
+} };
+#undef PRIVATE_NAME_IDENTIFIER
+
+} // namespace Symbols
 
 #define INITIALIZE_PUBLIC_TO_PRIVATE_ENTRY(name) \
     do { \
         SymbolImpl* symbol = &static_cast<SymbolImpl&>(JSC::Symbols::name##PrivateName); \
-        checkPublicToPrivateMapConsistency(symbol); \
+        checkPublicToPrivateMapConsistency(m_privateNameSet, symbol); \
         m_privateNameSet.add(symbol); \
     } while (0);
 
 #define INITIALIZE_WELL_KNOWN_SYMBOL_PUBLIC_TO_PRIVATE_ENTRY(name) \
-    do { \
-        SymbolImpl* symbol = static_cast<SymbolImpl*>(m_##name##Symbol.impl()); \
-        m_wellKnownSymbolsMap.add(m_##name##SymbolPrivateIdentifier.impl(), symbol); \
-    } while (0);
+    m_wellKnownSymbolsMap.add(Identifiers::name##Atom().impl(), &static_cast<SymbolImpl&>(JSC::Symbols::name##Symbol));
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(BuiltinNames);
 
-// We treat the dollarVM name as a special case below for $vm (because CommonIdentifiers does not
-// yet support the $ character).
-BuiltinNames::BuiltinNames(VM& vm, CommonIdentifiers* commonIdentifiers)
-    : m_emptyIdentifier(commonIdentifiers->emptyIdentifier)
-    JSC_FOREACH_BUILTIN_FUNCTION_NAME(INITIALIZE_BUILTIN_NAMES_IN_JSC)
-    JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(INITIALIZE_BUILTIN_NAMES_IN_JSC)
-    JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_WELL_KNOWN_SYMBOL(INITIALIZE_BUILTIN_SYMBOLS_IN_JSC)
-    JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_EXPLICIT_RESOURCE_MANAGEMENT_WELL_KNOWN_SYMBOL(INITIALIZE_BUILTIN_SYMBOLS_IN_JSC)
-    , m_dollarVMName(Identifier::fromString(vm, "$vm"_s))
-    , m_dollarVMPrivateName(Identifier::fromUid(vm, &static_cast<SymbolImpl&>(Symbols::dollarVMPrivateName)))
-    , m_polyProtoPrivateName(Identifier::fromUid(vm, &static_cast<SymbolImpl&>(Symbols::polyProtoPrivateName)))
-    , m_stackPrivateName(Identifier::fromUid(vm, &static_cast<SymbolImpl&>(Symbols::stackPrivateName)))
+BuiltinNames::BuiltinNames()
 {
-    // Pre-size so the set does not rehash repeatedly while it fills. It holds JSC's own private
-    // names and well-known symbols, plus whatever the embedder appends through appendExternalName -
-    // WebCore adds about 750 of them, which is what dominates the final size.
-    m_privateNameSet.reserveInitialCapacity(1024);
-
     JSC_FOREACH_BUILTIN_FUNCTION_NAME(INITIALIZE_PUBLIC_TO_PRIVATE_ENTRY)
     JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(INITIALIZE_PUBLIC_TO_PRIVATE_ENTRY)
     JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_WELL_KNOWN_SYMBOL(INITIALIZE_WELL_KNOWN_SYMBOL_PUBLIC_TO_PRIVATE_ENTRY)
     JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_EXPLICIT_RESOURCE_MANAGEMENT_WELL_KNOWN_SYMBOL(INITIALIZE_WELL_KNOWN_SYMBOL_PUBLIC_TO_PRIVATE_ENTRY)
-    m_privateNameSet.add(static_cast<SymbolImpl*>(m_dollarVMPrivateName.impl()));
+    m_privateNameSet.add(&static_cast<SymbolImpl&>(Symbols::dollarVMPrivateName));
 }
 
-#undef INITIALIZE_BUILTIN_NAMES_IN_JSC
-#undef INITIALIZE_BUILTIN_SYMBOLS_IN_JSC
+const BuiltinNames& BuiltinNames::singleton()
+{
+    static NeverDestroyed<const BuiltinNames> builtinNames;
+    return builtinNames;
+}
+
 #undef INITIALIZE_PUBLIC_TO_PRIVATE_ENTRY
 #undef INITIALIZE_WELL_KNOWN_SYMBOL_PUBLIC_TO_PRIVATE_ENTRY
 
@@ -139,26 +135,26 @@ static SymbolImpl* lookUpWellKnownSymbolImpl(const BuiltinNames::WellKnownSymbol
     return iterator->value;
 }
 
-PrivateSymbolImpl* BuiltinNames::lookUpPrivateName(std::span<const Latin1Character> characters) const
+PrivateSymbolImpl* BuiltinNames::lookUpPrivateName(const PrivateNameSet& set, std::span<const Latin1Character> characters)
 {
     Latin1Buffer buffer { characters };
-    return lookUpPrivateNameImpl(m_privateNameSet, buffer);
+    return lookUpPrivateNameImpl(set, buffer);
 }
 
-PrivateSymbolImpl* BuiltinNames::lookUpPrivateName(std::span<const char16_t> characters) const
+PrivateSymbolImpl* BuiltinNames::lookUpPrivateName(const PrivateNameSet& set, std::span<const char16_t> characters)
 {
     UTF16Buffer buffer { characters };
-    return lookUpPrivateNameImpl(m_privateNameSet, buffer);
+    return lookUpPrivateNameImpl(set, buffer);
 }
 
-PrivateSymbolImpl* BuiltinNames::lookUpPrivateName(const String& string) const
+PrivateSymbolImpl* BuiltinNames::lookUpPrivateName(const PrivateNameSet& set, const String& string)
 {
     if (string.is8Bit()) {
         Latin1Buffer buffer { string.span8(), string.hash() };
-        return lookUpPrivateNameImpl(m_privateNameSet, buffer);
+        return lookUpPrivateNameImpl(set, buffer);
     }
     UTF16Buffer buffer { string.span16(), string.hash() };
-    return lookUpPrivateNameImpl(m_privateNameSet, buffer);
+    return lookUpPrivateNameImpl(set, buffer);
 }
 
 SymbolImpl* BuiltinNames::lookUpWellKnownSymbol(std::span<const Latin1Character> characters) const

@@ -605,9 +605,6 @@ typedef enum {
 - (/* nullable */ UIPresentationController *)_existingPresentationControllerImmediate:(BOOL)immediate effective:(BOOL)effective;
 @end
 
-extern NSString * const UIPresentationControllerDismissalTransitionDidEndNotification;
-extern NSString * const UIPresentationControllerDismissalTransitionDidEndCompletedKey;
-
 @interface _UIViewControllerTransitionContext : NSObject <UIViewControllerContextTransitioning>
 - (id <UIViewControllerTransitionCoordinator>)_transitionCoordinator;
 @end
@@ -825,7 +822,6 @@ typedef NS_ENUM(NSInteger, UIWKGestureType) {
 
 @interface _UINavigationInteractiveTransitionBase ()
 - (id)initWithGestureRecognizerView:(UIView *)gestureRecognizerView animator:(id<UIViewControllerAnimatedTransitioning>)animator delegate:(id<_UINavigationInteractiveTransitionBaseDelegate>)delegate;
-- (void)_completeStoppedInteractiveTransition;
 @property (nonatomic, weak) UIPanGestureRecognizer *gestureRecognizer;
 @property (nonatomic, assign) BOOL shouldReverseTranslation;
 @property (nonatomic, retain) _UINavigationParallaxTransition *animationController;
@@ -1338,6 +1334,16 @@ typedef NS_ENUM(NSUInteger, _UIScrollDeviceCategory) {
 - (void)setInitialDirection;
 @end
 
+#if HAVE(UIKIT_KEYBOARD_INPUT_SCENE)
+#if __has_include(<UIKit/_UIKeyboardInputScene_ForTextInputUIOnly.h>)
+#import <UIKit/_UIKeyboardInputScene_ForTextInputUIOnly.h>
+#else
+@interface _UIKeyboardInputScene : UIWindowScene
+@property (nullable, strong, nonatomic, readonly) UIScene *_targetScene;
+@end
+#endif
+#endif
+
 #if __has_include(<UIKit/UITextInputMultiDocument.h>)
 #import <UIKit/UITextInputMultiDocument.h>
 #else
@@ -1358,10 +1364,6 @@ typedef NS_ENUM(NSUInteger, _UIScrollDeviceCategory) {
 - (void)makeTextWritingDirectionNatural:(id)sender;
 @property (nonatomic, setter=_setSuppressSoftwareKeyboard:) BOOL _suppressSoftwareKeyboard;
 @property (nonatomic, readonly) UITextInteractionAssistant *interactionAssistant;
-@end
-
-@interface _UINavigationInteractiveTransitionBase ()
-- (void)_stopInteractiveTransition;
 @end
 
 #if __has_include(<UIKit/UITextAutofillSuggestion.h>)
@@ -1455,42 +1457,9 @@ BOOL UIKeyboardEnabledInputModesAllowOneToManyShortcuts(void);
 BOOL UIKeyboardEnabledInputModesAllowChineseTransliterationForText(NSString *);
 BOOL UIKeyboardIsRightToLeftInputModeActive(void);
 
-extern NSString * const UIWindowDidMoveToScreenNotification;
-extern NSString * const UIWindowDidRotateNotification;
-extern NSString * const UIWindowNewScreenUserInfoKey;
-extern NSString * const UIWindowWillRotateNotification;
-
-extern NSString * const UIKeyboardPrivateDidRequestDismissalNotification;
-
 extern NSString * const UIKeyboardIsLocalUserInfoKey;
 
-BOOL _UIApplicationIsExtension(void);
-
 void UIImageDataWriteToSavedPhotosAlbum(NSData *imageData, id completionTarget, SEL completionSelector, void *contextInfo);
-
-extern const NSString *UIPreviewDataLink;
-extern const NSString *UIPreviewDataDDResult;
-extern const NSString *UIPreviewDataDDContext;
-
-extern const NSString *UIPreviewDataAttachmentList;
-extern const NSString *UIPreviewDataAttachmentIndex;
-
-extern NSString * const UIPreviewDataAttachmentListIsContentManaged;
-
-UIEdgeInsets UIEdgeInsetsAdd(UIEdgeInsets lhs, UIEdgeInsets rhs, UIRectEdge);
-
-extern NSString *const UIBacklightLevelChangedNotification;
-
-extern NSString * const NSTextEncodingNameDocumentOption;
-extern NSString * const NSBaseURLDocumentOption;
-extern NSString * const NSTimeoutDocumentOption;
-extern NSString * const NSWebPreferencesDocumentOption;
-extern NSString * const NSWebResourceLoadDelegateDocumentOption;
-extern NSString * const NSTextSizeMultiplierDocumentOption;
-
-extern NSNotificationName const _UISceneWillBeginSystemSnapshotSequence;
-extern NSNotificationName const _UISceneDidCompleteSystemSnapshotSequence;
-extern NSNotificationName const _UIWindowSceneEnhancedWindowingModeChanged;
 
 extern CGRect UIRectInsetEdges(CGRect, UIRectEdge edges, CGFloat v);
 extern CGRect UIRectInset(CGRect, CGFloat top, CGFloat right, CGFloat bottom, CGFloat left);

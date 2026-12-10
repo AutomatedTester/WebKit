@@ -40,6 +40,7 @@
 #include "NinePieceImagePainter.h"
 #include "PaintInfo.h"
 #include "PathUtilities.h"
+#include "RenderBlock.h"
 #include "RenderBlockFlow.h"
 #include "RenderChildIterator.h"
 #include "RenderElementInlines.h"
@@ -55,6 +56,43 @@
 
 namespace WebCore {
 namespace Paint {
+
+static LayoutRect fieldsetLegendRectToClipOut(const RenderBlock& block, const LayoutRect& paintRect)
+{
+    LayoutRect clipRect;
+    if (!block.isFieldset())
+        return clipRect;
+    CheckedPtr legend = block.findFieldsetLegend();
+    if (!legend)
+        return clipRect;
+
+    LayoutUnit borderExtent = block.RenderBox::borderBefore();
+    if (block.writingMode().isHorizontal()) {
+        clipRect.setX(paintRect.x() + legend->x());
+        clipRect.setY(block.writingMode().isBlockTopToBottom() ? paintRect.y() : paintRect.y() + paintRect.height() - borderExtent);
+        clipRect.setWidth(legend->borderBoxWidth());
+        clipRect.setHeight(borderExtent);
+        // When the legend overlaps a non-block-start border (e.g. via negative
+        // margin), extend the clip in the block direction to cover the legend's
+        // layout box so that border behind it is not painted.
+        if (!borderExtent) {
+            LayoutUnit adjustment = block.intrinsicBorderForFieldset() ? std::max(0_lu, (legend->borderBoxHeight() - borderExtent) / 2) : 0_lu;
+            clipRect.setY(paintRect.y() + legend->y() - adjustment);
+            clipRect.setHeight(legend->borderBoxHeight());
+        }
+    } else {
+        clipRect.setX(block.writingMode().isBlockLeftToRight() ? paintRect.x() : paintRect.x() + paintRect.width() - borderExtent);
+        clipRect.setY(paintRect.y() + legend->y());
+        clipRect.setWidth(borderExtent);
+        clipRect.setHeight(legend->borderBoxHeight());
+        if (!borderExtent) {
+            LayoutUnit adjustment = block.intrinsicBorderForFieldset() ? std::max(0_lu, (legend->borderBoxWidth() - borderExtent) / 2) : 0_lu;
+            clipRect.setX(paintRect.x() + legend->x() - adjustment);
+            clipRect.setWidth(legend->borderBoxWidth());
+        }
+    }
+    return clipRect;
+}
 
 template<typename> struct NinePieceImageSizingKind;
 template<> struct NinePieceImageSizingKind<Style::BorderImage> { using type = Style::BorderImageSizing; };
@@ -249,7 +287,8 @@ void BorderPainter::paintBorder(const LayoutRect& rect, const UsedStyle& usedSty
     if (rect.isEmpty() && !paintsBorderImage(rect, style.borderImage()))
         return;
 
-    auto rectToClipOut = const_cast<RenderElement&>(m_renderer.get()).paintRectToClipOutFromBorder(rect);
+    CheckedPtr block = dynamicDowncast<RenderBlock>(m_renderer);
+    auto rectToClipOut = block ? fieldsetLegendRectToClipOut(*block, rect) : LayoutRect { };
     bool appliedClipAlready = !rectToClipOut.isEmpty();
     GraphicsContextStateSaver stateSave(graphicsContext, appliedClipAlready);
     if (!rectToClipOut.isEmpty())
@@ -314,23 +353,35 @@ void BorderPainter::paintBorderShape(const BorderShapePainter& borderShape, cons
         return;
 
     auto& graphicsContext = m_paintInfo.context();
-    auto deviceScaleFactor = document().deviceScaleFactor();
+    // This has to snap the same way as the shadow and background painters, which also use the pixel snapping scale factor
+    // (it includes the page scale on platforms where that is applied by the UI process). Otherwise the inner edge of the
+    // border and the edge of the inner shadow's clip don't line up, leaving a seam when the page is pinch zoomed.
+    auto deviceScaleFactor = document().pixelSnappingScaleFactor();
 
-    if (borderShape.hasSingleBorderShape()) {
+    // When the outer edge is going to be clipped (see BleedAvoidance::UseTransparencyLayer), the border has to extend beyond it, so that antialiasing
+    // of the clip is the only thing that produces a partially covered edge.
+    bool extendsBeyondOuterEdge = sides.bleedAvoidance == BleedAvoidance::UseTransparencyLayer;
+
+    // An offset shape is the area between its two edges, whichever form of border-shape it came from.
+    bool isStrokeMode = borderShape.hasSingleBorderShape() && !borderShape.isOffsetBorderShape();
+    if (isStrokeMode && !edge.width())
+        return;
+
+    if (isStrokeMode && !extendsBeyondOuterEdge) {
         // Stroke mode: stroke the path using the relevant side's width and color.
-        if (!edge.width())
-            return;
-
         GraphicsContextStateSaver stateSaver(graphicsContext);
         graphicsContext.setStrokeStyle(StrokeStyle::SolidStroke);
         graphicsContext.setStrokeThickness(edge.width().toFloat());
         graphicsContext.setStrokeColor(edge.color());
-        graphicsContext.strokePath(borderShape.pathForOuterShape(deviceScaleFactor));
+        graphicsContext.setLineJoin(LineJoin::Miter);
+        auto centerline = borderShape.pathForStrokeCenterline(deviceScaleFactor);
+        graphicsContext.setMiterLimit(BorderShapePainter::miterLimitForPath(centerline));
+        graphicsContext.strokePath(centerline);
         return;
     }
 
     // Fill mode: fill the area between the outer and inner shapes with the relevant side's color.
-    auto path = borderShape.pathForOuterShape(deviceScaleFactor);
+    auto path = extendsBeyondOuterEdge ? borderShape.pathForOuterShapeExpandedForBleed(2 / deviceScaleFactor, deviceScaleFactor) : borderShape.pathForOuterShape(deviceScaleFactor);
     borderShape.addInnerShapeToPath(path, deviceScaleFactor);
 
     GraphicsContextStateSaver stateSaver(graphicsContext);
@@ -513,6 +564,7 @@ bool BorderPainter::paintNinePieceImageImpl(const LayoutRect& rect, const UsedSt
 
     ImageDrawDescriptor descriptor {
         ConcreteObjectSize::fixed(FloatSize(source)),
+        image->renditionOptionsForRenderer(m_renderer),
         op,
         m_renderer->imageOrientation(),
         m_paintInfo.paintBehavior.contains(PaintBehavior::DrawsHDRContent) ? DrawsHDRContent::Yes : DrawsHDRContent::No,

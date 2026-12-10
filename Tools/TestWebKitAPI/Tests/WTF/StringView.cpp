@@ -44,24 +44,42 @@ StringView stringViewFromUTF8(String& ref, const char* characters)
 TEST(WTF, StringViewASCII)
 {
     // Null StringView.
-    EXPECT_STREQ("", StringView().ascii().data());
+    EXPECT_STREQ("", makeASCIICString(StringView()).data());
 
     // Empty StringView.
-    EXPECT_STREQ("", emptyStringView().ascii().data());
+    EXPECT_STREQ("", makeASCIICString(emptyStringView()).data());
 
     // 8-bit StringView.
     String eightBit("foobar"_s);
-    EXPECT_STREQ("foobar", StringView(eightBit).ascii().data());
+    EXPECT_STREQ("foobar", makeASCIICString(StringView(eightBit)).data());
 
     // Substring, to check the view's own length is used rather than the underlying string's.
-    EXPECT_STREQ("oob", StringView(eightBit).substring(1, 3).ascii().data());
+    EXPECT_STREQ("oob", makeASCIICString(StringView(eightBit).substring(1, 3)).data());
 
-    // Characters outside 32..127 become '?', in both 8-bit and 16-bit views.
-    String backingStore;
-    EXPECT_STREQ("caf?", stringViewFromUTF8(backingStore, "caf\xC3\xA9").ascii().data());
-    EXPECT_STREQ("caf?", stringViewFromUTF8(backingStore, "caf\xE6\xBC\xA2").ascii().data());
-    String withTab("a\tb"_s);
-    EXPECT_STREQ("a?b", StringView(withTab).ascii().data());
+    // Every ASCII character, in both 8-bit and 16-bit views.
+    std::array<Latin1Character, 128> ascii8;
+    std::array<char16_t, 128> ascii16;
+    std::array<char, 128> expected;
+    for (unsigned i = 0; i < 128; ++i) {
+        ascii8[i] = i;
+        ascii16[i] = i;
+        expected[i] = i;
+    }
+    EXPECT_TRUE(equalSpans(std::span { expected }, makeASCIICString(StringView(std::span { ascii8 })).span()));
+    EXPECT_TRUE(equalSpans(std::span { expected }, makeASCIICString(StringView(std::span { ascii16 })).span()));
+}
+
+TEST(WTF, StringViewLatin1)
+{
+    EXPECT_FALSE(makeLatin1CString(StringView()).isNull());
+    EXPECT_TRUE(makeLatin1CString(StringView()).span().empty());
+    EXPECT_FALSE(makeLatin1CString(emptyStringView()).isNull());
+    EXPECT_TRUE(makeLatin1CString(emptyStringView()).span().empty());
+
+    constexpr std::array<Latin1Character, 5> latin1 { 'a', 0, 0x7F, 0xE9, 0xFF };
+    EXPECT_TRUE(equalSpans(std::span { latin1 }, makeLatin1CString(StringView(std::span { latin1 })).span()));
+    constexpr std::array<char16_t, 5> latin1In16Bit { 'a', 0, 0x7F, 0xE9, 0xFF };
+    EXPECT_TRUE(equalSpans(std::span { latin1 }, makeLatin1CString(StringView(std::span { latin1In16Bit })).span()));
 }
 
 TEST(WTF, StringViewStartsWithEmptyVsNull)

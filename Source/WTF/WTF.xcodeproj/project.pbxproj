@@ -193,10 +193,11 @@
 		5FAD3AE221B9636600BEE178 /* URLHelpers.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5FAD3AE121B9636600BEE178 /* URLHelpers.cpp */; };
 		6311592628989A55006A9A12 /* LibraryPathDiagnostics.h in Headers */ = {isa = PBXBuildFile; fileRef = 6311592428989A55006A9A12 /* LibraryPathDiagnostics.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		6311592728989A55006A9A12 /* LibraryPathDiagnostics.mm in Sources */ = {isa = PBXBuildFile; fileRef = 6311592528989A55006A9A12 /* LibraryPathDiagnostics.mm */; };
-		63F9BED42898D96400371416 /* CFPrivSPI.h in Headers */ = {isa = PBXBuildFile; fileRef = 63F9BED32898D96400371416 /* CFPrivSPI.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		6C590092C493481082B46764 /* LayeredHashMap.h in Headers */ = {isa = PBXBuildFile; fileRef = 5F7FF33281764EBABC8DFF84 /* LayeredHashMap.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		70A993FE1AD7151300FA615B /* SymbolRegistry.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 70A993FC1AD7151300FA615B /* SymbolRegistry.cpp */; };
 		70ECA60D1B02426800449739 /* AtomStringImpl.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 70ECA60A1B02426800449739 /* AtomStringImpl.cpp */; };
+		E3A70D042F0C000100A1B2C3 /* AtomStrings.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E3A70D012F0C000100A1B2C3 /* AtomStrings.cpp */; };
+		E3A70D062F0C000100A1B2C3 /* AtomStrings.yaml in Headers */ = {isa = PBXBuildFile; fileRef = E3A70D022F0C000100A1B2C3 /* AtomStrings.yaml */; settings = {ATTRIBUTES = (Private, ); }; };
 		70ECA60F1B02426800449739 /* UniquedStringImpl.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 70ECA60E1B02426800449739 /* UniquedStringImpl.cpp */; };
 		7203449B26A6C44C000A5F54 /* MonotonicObjectIdentifier.h in Headers */ = {isa = PBXBuildFile; fileRef = 7203449A26A6C44C000A5F54 /* MonotonicObjectIdentifier.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		7310722B5EF464F16AAE91D7 /* CanBorrow.h in Headers */ = {isa = PBXBuildFile; fileRef = 41036C754D844912316DC00E /* CanBorrow.h */; settings = {ATTRIBUTES = (Private, ); }; };
@@ -228,7 +229,6 @@
 		9785729929FAC2BB00350CBA /* ReferenceWrapperVector.h in Headers */ = {isa = PBXBuildFile; fileRef = 9785729829FAC2BB00350CBA /* ReferenceWrapperVector.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		9A4E1A012E6B4C1F00D3A711 /* Nonallocatable.h in Headers */ = {isa = PBXBuildFile; fileRef = 9A4E1A002E6B4C1F00D3A711 /* Nonallocatable.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		9B5605902D9691ED00FCE33E /* NoVirtualDestructorBase.h in Headers */ = {isa = PBXBuildFile; fileRef = 9B56058F2D9691ED00FCE33E /* NoVirtualDestructorBase.h */; settings = {ATTRIBUTES = (Private, ); }; };
-		9BC70F05176C379D00101DEC /* AtomStringTable.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 9BC70F04176C379D00101DEC /* AtomStringTable.cpp */; };
 		9BD8464C2980B6C100FAE3BD /* WeakListHashSet.h in Headers */ = {isa = PBXBuildFile; fileRef = 9BD8464B2980B6C100FAE3BD /* WeakListHashSet.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		9FA6E9C851704768955938F6 /* SpinBackoff.h in Headers */ = {isa = PBXBuildFile; fileRef = 94A250FE7BAD45FC95BF810C /* SpinBackoff.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		A1657D3F2CB46E25003579FC /* RuntimeApplicationChecks.h in Headers */ = {isa = PBXBuildFile; fileRef = A1657D3D2CB46E25003579FC /* RuntimeApplicationChecks.h */; settings = {ATTRIBUTES = (Private, ); }; };
@@ -281,6 +281,7 @@
 		A8A47435151A825B004123FF /* AtomString.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A8A4731D151A825B004123FF /* AtomString.cpp */; };
 		A8A47439151A825B004123FF /* CString.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A8A47321151A825B004123FF /* CString.cpp */; };
 		A8A4743C151A825B004123FF /* StringBuilder.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A8A47324151A825B004123FF /* StringBuilder.cpp */; };
+		8AAC9E2E9F56BC5F5E64C186 /* StringImplFunctions.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 15C1751E1AE2DC2028B30342 /* StringImplFunctions.cpp */; };
 		A8A47440151A825B004123FF /* StringImpl.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A8A47328151A825B004123FF /* StringImpl.cpp */; };
 		A8A47445151A825B004123FF /* WTFString.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A8A4732D151A825B004123FF /* WTFString.cpp */; };
 		A8A4744A151A825B004123FF /* Threading.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A8A47332151A825B004123FF /* Threading.cpp */; };
@@ -723,6 +724,7 @@
 		DDF307E827C086DF006A526F /* UTF8ConversionError.h in Headers */ = {isa = PBXBuildFile; fileRef = FEF295BF20B49DCB00CF283A /* UTF8ConversionError.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DDF307E927C086DF006A526F /* ASCIIFastPath.h in Headers */ = {isa = PBXBuildFile; fileRef = A8A4731C151A825B004123FF /* ASCIIFastPath.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DDF307EA27C086DF006A526F /* StringConcatenate.h in Headers */ = {isa = PBXBuildFile; fileRef = A8A47326151A825B004123FF /* StringConcatenate.h */; settings = {ATTRIBUTES = (Private, ); }; };
+		F44F24DAEBAB6548799A9275 /* StringImplFunctions.h in Headers */ = {isa = PBXBuildFile; fileRef = 48766E68F75646DCF86E9E0C /* StringImplFunctions.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DDF307EB27C086DF006A526F /* ASCIILiteral.h in Headers */ = {isa = PBXBuildFile; fileRef = 382029E246C84B0099FD6764 /* ASCIILiteral.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DDF307EC27C086DF006A526F /* SymbolRegistry.h in Headers */ = {isa = PBXBuildFile; fileRef = 70A993FD1AD7151300FA615B /* SymbolRegistry.h */; settings = {ATTRIBUTES = (Private, ); }; };
 		DDF307ED27C086DF006A526F /* StringConcatenateCF.h in Headers */ = {isa = PBXBuildFile; fileRef = 93D0017B264DBACF00BCF109 /* StringConcatenateCF.h */; settings = {ATTRIBUTES = (Private, ); }; };
@@ -1019,6 +1021,23 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXBuildRule section */
+		E3A70D072F0C000100A1B2C3 /* PBXBuildRule */ = {
+			isa = PBXBuildRule;
+			compilerSpec = com.apple.compilers.proxy.script;
+			filePatterns = "*/wtf/text/AtomStrings.yaml";
+			fileType = pattern.proxy;
+			inputFiles = (
+				"$(SRCROOT)/Scripts/GenerateAtomStrings.rb",
+			);
+			isEditable = 1;
+			name = "Generate Atom Strings";
+			outputFiles = (
+				"$(HEADER_OUTPUT_DIR)/text/AtomStrings.h",
+				"$(DERIVED_FILE_DIR)/AtomStringsData.h",
+			);
+			runOncePerArchitecture = 0;
+			script = "mkdir -p \"$(dirname \"${SCRIPT_OUTPUT_FILE_0}\")\" \"$(dirname \"${SCRIPT_OUTPUT_FILE_1}\")\"\n/usr/bin/env ruby \"${SCRIPT_INPUT_FILE_0}\" --input \"${INPUT_FILE_PATH}\" --header \"${SCRIPT_OUTPUT_FILE_0}\" --data \"${SCRIPT_OUTPUT_FILE_1}\"\n";
+		};
 		147572882CCD82170027BA8F /* PBXBuildRule */ = {
 			isa = PBXBuildRule;
 			compilerSpec = com.apple.compilers.proxy.script;
@@ -1499,10 +1518,12 @@
 		5FAD3AE121B9636600BEE178 /* URLHelpers.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = URLHelpers.cpp; sourceTree = "<group>"; };
 		6311592428989A55006A9A12 /* LibraryPathDiagnostics.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = LibraryPathDiagnostics.h; sourceTree = "<group>"; };
 		6311592528989A55006A9A12 /* LibraryPathDiagnostics.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = LibraryPathDiagnostics.mm; sourceTree = "<group>"; };
-		63F9BED32898D96400371416 /* CFPrivSPI.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CFPrivSPI.h; sourceTree = "<group>"; };
 		70A993FC1AD7151300FA615B /* SymbolRegistry.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = SymbolRegistry.cpp; sourceTree = "<group>"; };
 		70A993FD1AD7151300FA615B /* SymbolRegistry.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = SymbolRegistry.h; sourceTree = "<group>"; };
 		70ECA60A1B02426800449739 /* AtomStringImpl.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = AtomStringImpl.cpp; sourceTree = "<group>"; };
+		E3A70D012F0C000100A1B2C3 /* AtomStrings.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = AtomStrings.cpp; sourceTree = "<group>"; };
+		E3A70D022F0C000100A1B2C3 /* AtomStrings.yaml */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.yaml; path = AtomStrings.yaml; sourceTree = "<group>"; };
+		E3A70D032F0C000100A1B2C3 /* GenerateAtomStrings.rb */ = {isa = PBXFileReference; lastKnownFileType = text.script.ruby; path = GenerateAtomStrings.rb; sourceTree = "<group>"; };
 		70ECA60B1B02426800449739 /* SymbolImpl.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = SymbolImpl.h; sourceTree = "<group>"; };
 		70ECA60C1B02426800449739 /* UniquedStringImpl.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = UniquedStringImpl.h; sourceTree = "<group>"; };
 		70ECA60E1B02426800449739 /* UniquedStringImpl.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = UniquedStringImpl.cpp; sourceTree = "<group>"; };
@@ -1584,7 +1605,6 @@
 		9B67F3F12228D5310030DE9C /* WeakHashSet.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = WeakHashSet.h; sourceTree = "<group>"; };
 		9B96E9B324FF77B8001756C3 /* CompactUniquePtrTuple.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CompactUniquePtrTuple.h; sourceTree = "<group>"; };
 		9BB91F512648EA4D00A56217 /* CheckedPtr.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CheckedPtr.h; sourceTree = "<group>"; };
-		9BC70F04176C379D00101DEC /* AtomStringTable.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = AtomStringTable.cpp; sourceTree = "<group>"; };
 		9BD8464B2980B6C100FAE3BD /* WeakListHashSet.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = WeakListHashSet.h; sourceTree = "<group>"; };
 		9BD8F40A176C2AD80002D865 /* AtomStringTable.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = AtomStringTable.h; sourceTree = "<group>"; };
 		9BE153352671F00F00C7D096 /* WeakHashMap.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = WeakHashMap.h; sourceTree = "<group>"; };
@@ -1730,6 +1750,8 @@
 		A8A47325151A825B004123EE /* StringBuilderInternals.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = StringBuilderInternals.h; sourceTree = "<group>"; };
 		A8A47325151A825B004123FF /* StringBuilder.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = StringBuilder.h; sourceTree = "<group>"; };
 		A8A47326151A825B004123FF /* StringConcatenate.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = StringConcatenate.h; sourceTree = "<group>"; };
+		48766E68F75646DCF86E9E0C /* StringImplFunctions.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = StringImplFunctions.h; sourceTree = "<group>"; };
+		15C1751E1AE2DC2028B30342 /* StringImplFunctions.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = StringImplFunctions.cpp; sourceTree = "<group>"; };
 		A8A47327151A825B004123FF /* StringHash.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = StringHash.h; sourceTree = "<group>"; };
 		A8A47328151A825B004123FF /* StringImpl.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = StringImpl.cpp; sourceTree = "<group>"; };
 		3DE3ADCE64AB44B5A01CCDD5 /* StringImplMallocWithBackgroundPrefault.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = StringImplMallocWithBackgroundPrefault.h; sourceTree = "<group>"; };
@@ -3011,7 +3033,8 @@
 				A8A4731F151A825B004123FF /* AtomStringHash.h */,
 				70ECA60A1B02426800449739 /* AtomStringImpl.cpp */,
 				A8A47320151A825B004123FF /* AtomStringImpl.h */,
-				9BC70F04176C379D00101DEC /* AtomStringTable.cpp */,
+				E3A70D012F0C000100A1B2C3 /* AtomStrings.cpp */,
+				E3A70D022F0C000100A1B2C3 /* AtomStrings.yaml */,
 				9BD8F40A176C2AD80002D865 /* AtomStringTable.h */,
 				8134013615B092FD001FF0B8 /* Base64.cpp */,
 				8134013715B092FD001FF0B8 /* Base64.h */,
@@ -3049,6 +3072,8 @@
 				FF8CB4022A88C125004AF498 /* StringHasherInlines.h */,
 				A8A47328151A825B004123FF /* StringImpl.cpp */,
 				A8A47329151A825B004123FF /* StringImpl.h */,
+				15C1751E1AE2DC2028B30342 /* StringImplFunctions.cpp */,
+				48766E68F75646DCF86E9E0C /* StringImplFunctions.h */,
 				3DE3ADCE64AB44B5A01CCDD5 /* StringImplMallocWithBackgroundPrefault.h */,
 				7C3B06E824A116E600FD26C7 /* StringParsingBuffer.h */,
 				E324FAA228C9ADBA007089DF /* StringSearch.h */,
@@ -3123,6 +3148,7 @@
 				DDBF3D852EE23C2400F32872 /* check-ccache-compilation-caching.sh */,
 				DD28DF2329D368BD00BBB459 /* generate-tapi-filelist.py */,
 				DDE7455D2F731D80008013AB /* generate-unified-source-bundles.py */,
+				E3A70D032F0C000100A1B2C3 /* GenerateAtomStrings.rb */,
 				DD3DCA0627A4E176007E5B61 /* GeneratePreferences.rb */,
 				DD3DCA0727A4E176007E5B61 /* GenerateSecurityFlags.rb */,
 			);
@@ -3374,7 +3400,6 @@
 			isa = PBXGroup;
 			children = (
 				DDF306C327C08654006A526F /* CFBundleSPI.h */,
-				63F9BED32898D96400371416 /* CFPrivSPI.h */,
 				DDF306C227C08654006A526F /* CFRunLoopSPI.h */,
 				DDF306C127C08654006A526F /* CFStringSPI.h */,
 			);
@@ -3551,6 +3576,7 @@
 				DDF307CE27C086DF006A526F /* AtomString.h in Headers */,
 				DDF307E327C086DF006A526F /* AtomStringHash.h in Headers */,
 				DDF307CA27C086DF006A526F /* AtomStringImpl.h in Headers */,
+				E3A70D062F0C000100A1B2C3 /* AtomStrings.yaml in Headers */,
 				DDF307DB27C086DF006A526F /* AtomStringTable.h in Headers */,
 				DD725ECA2D8A443E00E72544 /* audit-spi-if-needed.sh in Headers */,
 				E382C9E12E9089E600843CA6 /* AuditToken.h in Headers */,
@@ -3587,7 +3613,6 @@
 				DD3DC99B27A4BF8E007E5B61 /* CancellableTask.h in Headers */,
 				1470EAF72BD6FB3F00E26254 /* CanMakeWeakPtr.h in Headers */,
 				DDF306DA27C08654006A526F /* CFBundleSPI.h in Headers */,
-				63F9BED42898D96400371416 /* CFPrivSPI.h in Headers */,
 				DDF306D927C08654006A526F /* CFRunLoopSPI.h in Headers */,
 				DDF306D827C08654006A526F /* CFStringSPI.h in Headers */,
 				2A0CF001302E77880086000B /* CFTypeTraits.h in Headers */,
@@ -4001,6 +4026,7 @@
 				DDF307C927C086DF006A526F /* StringHasher.h in Headers */,
 				FF8CB4032A88C125004AF498 /* StringHasherInlines.h in Headers */,
 				DDF307CB27C086DF006A526F /* StringImpl.h in Headers */,
+				F44F24DAEBAB6548799A9275 /* StringImplFunctions.h in Headers */,
 				4957F69D0A984F2B81516091 /* StringImplMallocWithBackgroundPrefault.h in Headers */,
 				DDF307C727C086DF006A526F /* StringParsingBuffer.h in Headers */,
 				DD3DC90427A4BF8E007E5B61 /* StringPrintStream.h in Headers */,
@@ -4352,6 +4378,7 @@
 				077FEABC2EE0084F0071F92D /* Verify Module */,
 			);
 			buildRules = (
+				E3A70D072F0C000100A1B2C3 /* PBXBuildRule */,
 				147572882CCD82170027BA8F /* PBXBuildRule */,
 				DDE748582F77554F008013AB /* PBXBuildRule */,
 				DDF307FB27C08869006A526F /* PBXBuildRule */,
@@ -4566,7 +4593,7 @@
 				A8A47435151A825B004123FF /* AtomString.cpp in Sources */,
 				70ECA60D1B02426800449739 /* AtomStringImpl.cpp in Sources */,
 				A5BA15FA182435A600A82E69 /* AtomStringImplCF.cpp in Sources */,
-				9BC70F05176C379D00101DEC /* AtomStringTable.cpp in Sources */,
+				E3A70D042F0C000100A1B2C3 /* AtomStrings.cpp in Sources */,
 				E382C9E22E9089E600843CA6 /* AuditToken.mm in Sources */,
 				1469419D16EAB10A0024E146 /* AutodrainedPool.cpp in Sources */,
 				0F43D8F11DB5ADDC00108FB6 /* AutomaticThread.cpp in Sources */,
@@ -4719,6 +4746,7 @@
 				A8A47440151A825B004123FF /* StringImpl.cpp in Sources */,
 				A5BA15FC182435A600A82E69 /* StringImplCF.cpp in Sources */,
 				A5BA15F51824348000A82E69 /* StringImplCocoa.mm in Sources */,
+				8AAC9E2E9F56BC5F5E64C186 /* StringImplFunctions.cpp in Sources */,
 				0FDDBFA71666DFA300C55FEF /* StringPrintStream.cpp in Sources */,
 				93F1993E19D7958D00C2390B /* StringView.cpp in Sources */,
 				93934BD518A1F16900D0D6A1 /* StringViewCF.cpp in Sources */,

@@ -38,6 +38,7 @@
 #include "DOMPointInit.h"
 #include "DefaultSizing.h"
 #include "Document.h"
+#include "DrawableImage.h"
 #include "Element.h"
 #include "FloatPoint.h"
 #include "GPUCanvasContext.h"
@@ -888,10 +889,10 @@ int InspectorCanvas::indexForData(DuplicateDataVariant data)
         [&](const Ref<HTMLImageElement>& imageElement) {
             String dataURL = "data:,"_s;
 
-            if (RefPtr image = imageElement->sourceImage())
-                dataURL = encodeDataURL(image->currentNativeImage(ImageDrawDescriptor { DefaultSizing { }.resolve(image->naturalDimensions()) }), "image/png"_s);
+            if (auto drawableImage = imageElement->drawableImageForSourceImage(DefaultSizing { }))
+                dataURL = encodeDataURL(protect(drawableImage->image)->currentNativeImage(drawableImage->descriptor), "image/png"_s);
 
-            index = indexForData(dataURL);
+            index = indexForData(WTF::move(dataURL));
         },
 #if ENABLE(VIDEO)
         [&](Ref<HTMLVideoElement>& videoElement) {
@@ -910,7 +911,7 @@ int InspectorCanvas::indexForData(DuplicateDataVariant data)
             if (!result.hasException())
                 dataURL = result.releaseReturnValue().string;
 
-            index = indexForData(dataURL);
+            index = indexForData(WTF::move(dataURL));
         },
         [&](Ref<CanvasGradient>& canvasGradient) { item = buildArrayForCanvasGradient(canvasGradient); },
         [&](Ref<CanvasPattern>& canvasPattern) { item = buildArrayForCanvasPattern(canvasPattern); },
@@ -955,12 +956,10 @@ int InspectorCanvas::indexForData(DuplicateDataVariant data)
         [&](const Ref<CSSStyleImageValue>& cssImageValue) {
             String dataURL = "data:,"_s;
 
-            if (RefPtr cachedImage = cssImageValue->image()) {
-                if (RefPtr image = cachedImage->image())
-                    dataURL = encodeDataURL(image->currentNativeImage(ImageDrawDescriptor { DefaultSizing { }.resolve(image->naturalDimensions()) }), "image/png"_s);
-            }
+            if (auto drawableImage = cssImageValue->drawableImage(DefaultSizing { }))
+                dataURL = encodeDataURL(protect(drawableImage->image)->currentNativeImage(drawableImage->descriptor), "image/png"_s);
 
-            index = indexForData(dataURL);
+            index = indexForData(WTF::move(dataURL));
         },
         [&](const ScriptCallFrame& scriptCallFrame) {
             auto array = JSON::ArrayOf<double>::create();
@@ -975,7 +974,7 @@ int InspectorCanvas::indexForData(DuplicateDataVariant data)
             String dataURL = "data:,"_s;
             if (offscreenCanvas->originClean())
                 dataURL = encodeDataURL(offscreenCanvas->makeRenderingResultsAvailable(), "image/png"_s);
-            index = indexForData(dataURL);
+            index = indexForData(WTF::move(dataURL));
         },
 #endif
         [&](const String& value) { item = JSON::Value::create(value); }

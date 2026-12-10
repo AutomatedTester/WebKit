@@ -469,6 +469,11 @@ void WebPageInspectorController::processDidTerminate(WebProcessProxy& process)
     if (!shouldManageFrameTargets())
         return;
 
+    if (m_networkAgent)
+        m_networkAgent->processDidTerminate(process);
+    if (m_pageAgent)
+        m_pageAgent->processDidTerminate(process);
+
     // A frame can outlive its process, but its target in that process can never answer again. Compare process
     // identifiers, because the process of a stale target may already be destroyed.
     // When a remote process exits, its paused provisional frame targets are already gone: the provisional frame is
@@ -501,6 +506,7 @@ void WebPageInspectorController::didCreateFrame(WebFrameProxy& frame)
     if (m_pageAgent && m_pageAgent->isEnabled()) {
         if (auto pageID = frame.webPageIDInCurrentProcess())
             m_pageAgent->enableInstrumentationForProcess(process, *pageID);
+        m_pageAgent->frameCreated(frame);
     }
 }
 
@@ -548,8 +554,10 @@ void WebPageInspectorController::didCreateProvisionalFrame(ProvisionalFrameProxy
     auto pageID = protect(m_inspectedPage)->webPageIDInProcess(process);
     if (m_networkAgent && m_networkAgent->isEnabled())
         m_networkAgent->enableInstrumentationForProcess(process, pageID);
-    if (m_pageAgent && m_pageAgent->isEnabled())
+    if (m_pageAgent && m_pageAgent->isEnabled()) {
         m_pageAgent->enableInstrumentationForProcess(process, pageID);
+        m_pageAgent->provisionalFrameCreated(protect(provisionalFrame.frame()), process->coreProcessIdentifier());
+    }
 }
 
 void WebPageInspectorController::willDestroyProvisionalFrame(const ProvisionalFrameProxy& provisionalFrame)

@@ -367,7 +367,6 @@ namespace JSC {
         
         VM& vm() const { return m_vm; }
         ParserArena& parserArena() const LIFETIME_BOUND { return m_scopeNode->parserArena(); }
-        const CommonIdentifiers& propertyNames() const { return *m_vm.propertyNames; }
 
         bool isConstructor() const { return m_codeBlock->isConstructor(); }
         bool allowsTailCallOptimization() const { return m_allowTailCallOptimization; }
@@ -758,8 +757,9 @@ namespace JSC {
 
         RegisterID* emitCreateThis(RegisterID* dst);
         RegisterID* emitCreatePromise(RegisterID* dst, RegisterID* newTarget);
-        RegisterID* emitCreateGenerator(RegisterID* dst, RegisterID* newTarget);
-        RegisterID* emitCreateAsyncGenerator(RegisterID* dst, RegisterID* newTarget);
+        // Returns the number of frame slots the body needs in its generator object.
+        unsigned emitNewGeneratorBodyFunction(RegisterID* dst, FuncExprNode* body);
+        void emitCreateGeneratorObject(unsigned numberOfFrameSlots);
         RegisterID* emitInstanceFieldInitializationIfNeeded(RegisterID* dst, RegisterID* constructor, const JSTextPosition& divot, const JSTextPosition& divotStart, const JSTextPosition& divotEnd);
         void emitTDZCheck(RegisterID* target);
         bool needsTDZCheck(const Variable&);
@@ -767,8 +767,6 @@ namespace JSC {
         void liftTDZCheckIfPossible(const Variable&);
         RegisterID* emitNewObject(RegisterID* dst);
         RegisterID* emitNewPromise(RegisterID* dst);
-        RegisterID* emitNewGenerator(RegisterID* dst);
-        RegisterID* emitNewAsyncFunctionGenerator(RegisterID* dst);
         RegisterID* emitNewArray(RegisterID* dst, ElementNode*, unsigned length, IndexingType recommendedIndexingType); // stops at first elision
         RegisterID* emitNewArrayByReversingArguments(RegisterID* dst, CallArguments&);
         RegisterID* emitNewArrayBuffer(RegisterID* dst, JSCellButterfly*, IndexingType recommendedIndexingType);
@@ -871,7 +869,6 @@ namespace JSC {
 
         RegisterID* emitGetArgument(RegisterID* dst, int32_t index);
 
-        // Initialize object with generator fields (@generatorThis, @generatorNext, @generatorState, @generatorFrame)
         void emitPutGeneratorFields(RegisterID* nextFunction);
         
         void emitPutAsyncGeneratorFields(RegisterID* nextFunction);
@@ -984,7 +981,7 @@ namespace JSC {
         void emitRequireObjectCoercible(RegisterID* value, ASCIILiteral error);
         void emitRequireObjectCoercibleForDestructuring(RegisterID* value, UniquedStringImpl* propertyName);
 
-        void emitIteratorOpen(RegisterID* iterator, RegisterID* nextOrIndex, RegisterID* symbolIterator, CallArguments& iterable, const ThrowableExpressionData*);
+        void emitIteratorOpen(RegisterID* iterator, RegisterID* nextOrIndex, RegisterID* symbolIterator, CallArguments& iterable, const ThrowableExpressionData*, bool isImmediatelyStepped);
         void emitIteratorNext(RegisterID* done, RegisterID* value, RegisterID* iterable, RegisterID* nextOrIndex, CallArguments& iterator, const ThrowableExpressionData*);
 
         RegisterID* emitGetGenericIterator(RegisterID*, ThrowableExpressionData*);
@@ -1111,7 +1108,7 @@ namespace JSC {
         RegisterID* generatorStateRegister() { return &m_parameters[static_cast<int32_t>(JSGenerator::Argument::State)]; }
         RegisterID* generatorValueRegister() { return &m_parameters[static_cast<int32_t>(JSGenerator::Argument::Value)]; }
         RegisterID* generatorResumeModeRegister() { return &m_parameters[static_cast<int32_t>(JSGenerator::Argument::ResumeMode)]; }
-        RegisterID* generatorFrameRegister() { return &m_parameters[static_cast<int32_t>(JSGenerator::Argument::Frame)]; }
+
 
         CodeType codeType() const { return m_codeType; }
 
@@ -1341,7 +1338,7 @@ namespace JSC {
             return isFunctionNode()
                 && !needsArguments()
                 && !hasShadowsArgumentsCodeFeature()
-                && node->isArgumentsLengthAccess(vm())
+                && node->isArgumentsLengthAccess()
                 && !isArrowFunctionParseMode(parseMode())
                 && !isGeneratorOrAsyncFunctionBodyParseMode(parseMode());
         }
@@ -1461,6 +1458,7 @@ namespace JSC {
         bool m_defaultAllowCallIgnoreResultOptimization { false };
         bool m_usesExceptions { false };
         bool m_expressionTooDeep { false };
+        ParserError m_generatorBodyError;
         bool m_isBuiltinFunction { false };
         bool m_isBuiltinDefaultClassConstructor { false };
         bool m_usesSloppyEval { false };

@@ -75,7 +75,7 @@
 #include <wtf/StackStats.h>
 #include <wtf/TZoneMallocInlines.h>
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 #include <WebKitAdditions/RenderViewAdditions.cpp>
 #endif
 
@@ -127,11 +127,8 @@ void RenderView::styleDidChange(Style::Difference diff, const Style::ComputedSty
     bool writingModeChanged = writingMode().computedWritingMode() != oldStyle->writingMode().computedWritingMode();
     bool directionChanged = writingMode().bidiDirection() != oldStyle->writingMode().bidiDirection();
 
-    if ((writingModeChanged || directionChanged) && multiColumnFlow()) {
-        if (frameView().pagination().mode != Pagination::Mode::Unpaginated)
-            updateColumnProgressionFromStyle(protect(style()));
-        updateStylesForColumnChildren(oldStyle);
-    }
+    if ((writingModeChanged || directionChanged) && frameView().pagination().mode != Pagination::Mode::Unpaginated)
+        updateColumnProgressionFromStyle(protect(style()));
 
     if (directionChanged)
         frameView().topContentDirectionDidChange();

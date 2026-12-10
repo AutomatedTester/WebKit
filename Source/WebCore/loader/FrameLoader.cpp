@@ -1425,11 +1425,13 @@ void FrameLoader::updateURLAndHistory(const URL& newURL, RefPtr<SerializedScript
         history->pushState(WTF::move(stateObject), newURL.string());
         protect(client())->dispatchDidPushStateWithinPage();
     }
+
+    InspectorInstrumentation::didNavigateWithinPage(protect(m_frame));
 }
 
 // This does the same kind of work that didOpenURL does, except it relies on the fact
 // that a higher level already checked that the URLs match and the scrolling is the right thing to do.
-void FrameLoader::loadInSameDocument(URL url, RefPtr<SerializedScriptValue> stateObject, const SecurityOrigin* requesterOrigin, bool isNewNavigation, NavigationHistoryBehavior historyHandling)
+void FrameLoader::loadInSameDocument(URL&& url, RefPtr<SerializedScriptValue> stateObject, const SecurityOrigin* requesterOrigin, bool isNewNavigation, NavigationHistoryBehavior historyHandling)
 {
     FRAMELOADER_RELEASE_LOG(ResourceLoading, "loadInSameDocument: frame load started");
 
@@ -1509,6 +1511,7 @@ void FrameLoader::loadInSameDocument(URL url, RefPtr<SerializedScriptValue> stat
     }
 
     m_client->dispatchDidNavigateWithinPage();
+    InspectorInstrumentation::didNavigateWithinPage(protect(m_frame));
 
     document->statePopped(stateObject ? stateObject.releaseNonNull() : SerializedScriptValue::nullValue());
     m_client->dispatchDidPopStateWithinPage();
@@ -2128,7 +2131,7 @@ void FrameLoader::loadWithDocumentLoader(DocumentLoader* loader, FrameLoadType t
     if (frame->isMainFrame()) {
         if (RefPtr page = frame->page()) {
             FRAMELOADER_RELEASE_LOG_FORWARDABLE(FrameLoaderLoadWithDocumentLoaderMainFrameLoadStarted);
-            page->mainFrameLoadStarted(newURL, type);
+            page->mainFrameLoadStarted(type);
             page->performanceLogging().didReachPointOfInterest(PerformanceLogging::MainFrameLoadStarted);
         }
     }
@@ -2338,6 +2341,15 @@ bool FrameLoader::shouldReloadToHandleUnreachableURL(DocumentLoader& docLoader)
         return m_policyDocumentLoader && unreachableURL == m_policyDocumentLoader->request().url();
 
     return unreachableURL == m_provisionalLoadErrorBeingHandledURL;
+}
+
+void FrameLoader::setProvisionalLoadErrorBeingHandledHistoryItem(Ref<HistoryItem>&& item, FrameLoadType loadType)
+{
+    ASSERT(isBackForwardLoadType(loadType));
+    if (RefPtr provisionalItem = history().provisionalItem(); provisionalItem && provisionalItem->itemID() == item->itemID() && isBackForwardLoadType(policyChecker().loadType()))
+        return;
+    history().setProvisionalItem(WTF::move(item));
+    policyChecker().setLoadType(loadType);
 }
 
 void FrameLoader::reloadWithOverrideEncoding(const String& encoding)
@@ -3361,14 +3373,6 @@ void FrameLoader::checkLoadCompleteForThisFrame(LoadWillContinueInAnotherProcess
                 cache->frameLoadingEventNotification(protect(m_frame).ptr(), loadingEvent);
         }
 
-        // The above calls to dispatchDidFinishLoad() might have detached the Frame
-        // from its Page and also might have caused Page to be deleted.
-        // Don't assume 'page' is still available to use.
-        if (m_frame->isMainFrame() && m_frame->page()) {
-            ASSERT(&m_frame->page()->mainFrame() == m_frame.ptr());
-            protect(protect(m_frame->page())->diagnosticLoggingClient())->logDiagnosticMessageWithResult(DiagnosticLoggingKeys::pageLoadedKey(), emptyString(), error.isNull() ? DiagnosticLoggingResultPass : DiagnosticLoggingResultFail, ShouldSample::Yes);
-        }
-
         m_shouldSkipHTTPSUpgradeForSameSiteNavigation = isHTTPFallbackInProgressOrUpgradeDisabled();
         resetHTTPFallbackInProgress();
 
@@ -3623,9 +3627,9 @@ String FrameLoader::navigatorPlatform() const
     return String();
 }
 
-void FrameLoader::dispatchOnloadEvents()
+void FrameLoader::dispatchOnloadEvents(DocumentWasOpenedByScript documentWasOpenedByScript)
 {
-    m_client->dispatchDidDispatchOnloadEvents();
+    m_client->dispatchDidDispatchOnloadEvents(documentWasOpenedByScript);
 
     if (auto* documentLoader = this->documentLoader())
         documentLoader->dispatchOnloadEvents();
@@ -4109,6 +4113,9 @@ void FrameLoader::receivedMainResourceError(const ResourceError& error, LoadWill
     }
     if (frame->page())
         checkLoadComplete(loadWillContinueInAnotherProcess);
+
+    if (loadWillContinueInAnotherProcess == LoadWillContinueInAnotherProcess::No)
+        InspectorInstrumentation::didReceiveMainResourceError(frame);
 }
 
 void FrameLoader::continueFragmentScrollAfterNavigationPolicy(const ResourceRequest& request, const SecurityOrigin* requesterOrigin, bool shouldContinue, NavigationHistoryBehavior historyHandling)
@@ -4130,7 +4137,7 @@ void FrameLoader::continueFragmentScrollAfterNavigationPolicy(const ResourceRequ
     }
 
     bool isRedirect = m_quickRedirectComing || policyChecker().loadType() == FrameLoadType::RedirectWithLockedBackForwardList;
-    loadInSameDocument(request.url(), nullptr, requesterOrigin, !isRedirect, historyHandling);
+    loadInSameDocument(URL { request.url() }, nullptr, requesterOrigin, !isRedirect, historyHandling);
 }
 
 #if ENABLE(DOCUMENT_PIP)
@@ -4966,7 +4973,7 @@ void FrameLoader::loadSameDocumentItem(HistoryItem& item)
     history->setCurrentItem(item);
         
     // loadInSameDocument() actually changes the URL and notifies load delegates of a "fake" load
-    loadInSameDocument(item.url(), item.stateObject(), nullptr, false);
+    loadInSameDocument(URL { item.url() }, item.stateObject(), nullptr, false);
 
     // Restore user view state from the current history item here since we don't do a normal load.
     if (!scrollingSuppressedByNavigationAPI(protect(frame->document()).get()))
@@ -5286,9 +5293,6 @@ String FrameLoader::referrer() const
 
 void FrameLoader::dispatchDidClearWindowObjectsInAllWorlds()
 {
-    if (!protect(m_frame->script())->canExecuteScripts(ReasonForCallingCanExecuteScripts::NotAboutToExecuteScript))
-        return;
-
     Vector<Ref<DOMWrapperWorld>> worlds;
     ScriptController::getAllWorlds(worlds);
     for (auto& world : borrow(worlds))
@@ -5298,10 +5302,11 @@ void FrameLoader::dispatchDidClearWindowObjectsInAllWorlds()
 void FrameLoader::dispatchDidClearWindowObjectInWorld(DOMWrapperWorld& world)
 {
     Ref frame = m_frame.get();
-    if (!protect(frame->script())->canExecuteScripts(ReasonForCallingCanExecuteScripts::NotAboutToExecuteScript) || !protect(frame->windowProxy())->existingJSWindowProxy(world))
+    if (!protect(frame->windowProxy())->existingJSWindowProxy(world))
         return;
 
-    m_client->dispatchDidClearWindowObjectInWorld(world);
+    if (protect(frame->script())->canExecuteScripts(ReasonForCallingCanExecuteScripts::NotAboutToExecuteScript))
+        m_client->dispatchDidClearWindowObjectInWorld(world);
 
     if (RefPtr page = frame->page())
         page->inspectorController().didClearWindowObjectInWorld(frame, world);

@@ -50,6 +50,7 @@
 #include "AccessibilityRegionContext.h"
 #include "BitmapImage.h"
 #include "BorderShapePainter.h"
+#include "BoxHitTester.h"
 #include "BoxLayoutShape.h"
 #include "CSSFilterRenderer.h"
 #include "CSSPropertyNames.h"
@@ -185,7 +186,7 @@
 #include <wtf/text/MakeString.h>
 #include <wtf/text/TextStream.h>
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 #include <WebKitAdditions/AXCustomColorBackdropContext.h>
 #endif
 
@@ -701,7 +702,7 @@ bool RenderLayer::setIsNormalFlowOnly(bool isNormalFlowOnly)
 
     m_isNormalFlowOnly = isNormalFlowOnly;
 
-    if (auto* p = parent())
+    if (CheckedPtr p = parent())
         p->dirtyNormalFlowList();
     dirtyStackingContextZOrderLists();
     return true;
@@ -1119,7 +1120,7 @@ OptionSet<RenderLayer::UpdateLayerPositionsFlag> RenderLayer::flagsForUpdateLaye
 {
     OptionSet<UpdateLayerPositionsFlag> flags = { CheckForRepaint };
 
-    if (auto* parent = startingLayer.parent()) {
+    if (CheckedPtr parent = startingLayer.parent()) {
         if (parent->hasFixedContainingBlockAncestor() || (!parent->isRenderViewLayer() && parent->renderer().canContainFixedPositionObjects()))
             flags.add(SeenFixedContainingBlockLayer);
 
@@ -1870,6 +1871,11 @@ void RenderLayer::updateTransformFromStyle(TransformationMatrix& transform, cons
     if (m_anchorScrollAdjustment)
         transform.translate(m_anchorScrollAdjustment->width(), m_anchorScrollAdjustment->height());
 
+    // The canvas transform positions a canvas drawable element within its canvas,
+    // so it is applied outside of the element's own CSS transforms.
+    if (auto canvasTransform = renderer().canvasTransform())
+        transform.multiply(*canvasTransform);
+
     auto referenceBoxRect = snapRectToDevicePixelsIfNeeded(renderer().transformReferenceBoxRect(style), renderer());
     renderer().applyTransform(transform, style, referenceBoxRect, options);
 
@@ -2140,6 +2146,9 @@ void RenderLayer::updateAncestorDependentState()
         updateAncestorDependentStateForSVG();
 
     bool insideSVGForeignObject = false;
+    bool insideDrawableCanvas = false;
+    bool canvasDrawable = false;
+
     if (renderer().document().mayHaveRenderedSVGForeignObjects()) {
         if (ancestorsOfType<LegacyRenderSVGForeignObject>(renderer()).first())
             insideSVGForeignObject = true;
@@ -2147,13 +2156,19 @@ void RenderLayer::updateAncestorDependentState()
             insideSVGForeignObject = true;
     }
 
-    bool insideDrawableCanvas = renderer().settings().htmlInCanvasEnabled() && renderer().isInsideDrawableCanvas();
+    if (CheckedPtr renderBox = this->renderBox(); renderBox && renderer().settings().htmlInCanvasEnabled()) {
+        insideDrawableCanvas = renderBox->isInsideDrawableCanvas();
+        canvasDrawable = renderBox->isCanvasDrawable();
+    }
 
-    if (insideSVGForeignObject == m_insideSVGForeignObject && insideDrawableCanvas == m_insideDrawableCanvas)
+    if (insideSVGForeignObject == m_insideSVGForeignObject
+        && insideDrawableCanvas == m_insideDrawableCanvas
+        && canvasDrawable == m_canvasDrawable)
         return;
 
     m_insideSVGForeignObject = insideSVGForeignObject;
     m_insideDrawableCanvas = insideDrawableCanvas;
+    m_canvasDrawable = canvasDrawable;
     updateSelfPaintingLayer();
 }
 
@@ -2438,8 +2453,8 @@ TransformationMatrix RenderLayer::perspectiveTransform() const
     if (!renderer().hasTransformRelatedProperty())
         return { };
 
-    const auto& style = renderer().style();
-    if (style.perspective().isNone())
+    CheckedRef style = renderer().style();
+    if (style->perspective().isNone())
         return { };
 
     auto transformReferenceBoxRect = snapRectToDevicePixelsIfNeeded(renderer().transformReferenceBoxRect(style), renderer());
@@ -2479,7 +2494,7 @@ FloatPoint3D RenderLayer::transformOriginPixelSnappedIfNeeded() const
     if (!renderer().hasTransformRelatedProperty())
         return { };
 
-    const auto& style = renderer().style();
+    CheckedRef style = renderer().style();
     auto referenceBoxRect = renderer().transformReferenceBoxRect(style);
 
     auto origin = Style::TransformResolver::computeTransformOrigin(style, referenceBoxRect);
@@ -2544,7 +2559,7 @@ RenderLayer* RenderLayer::enclosingAncestorForPosition(PositionType position) co
 
 RenderLayer* RenderLayer::enclosingLayerInContainingBlockOrder() const
 {
-    for (const auto* currentBlock = renderer().containingBlock(); currentBlock; currentBlock = currentBlock->containingBlock()) {
+    for (CheckedPtr currentBlock = renderer().containingBlock(); currentBlock; currentBlock = currentBlock->containingBlock()) {
         if (auto* layer = currentBlock->layer())
             return layer;
     }
@@ -2589,9 +2604,11 @@ RenderLayer* RenderLayer::enclosingScrollableLayer(IncludeSelfOrNot includeSelf,
         return const_cast<RenderLayer*>(this);
     }
     
-    for (auto* nextLayer = enclosingContainingBlockLayer(crossFrameBoundaries); nextLayer; nextLayer = nextLayer->enclosingContainingBlockLayer(crossFrameBoundaries)) {
+    CheckedPtr<const RenderLayer> layer = this;
+    while (CheckedPtr nextLayer = layer->enclosingContainingBlockLayer(crossFrameBoundaries)) {
         if (isConsideredScrollable(*nextLayer))
-            return nextLayer;
+            return layer->enclosingContainingBlockLayer(crossFrameBoundaries);
+        layer = WTF::move(nextLayer);
     }
 
     return nullptr;
@@ -2831,7 +2848,7 @@ bool RenderLayer::cannotBlitToWindow() const
 
 RenderLayer* RenderLayer::transparentPaintingAncestor(const LayerPaintingInfo& info)
 {
-    if (this == info.rootLayer || isComposited() || paintsIntoProvidedBacking())
+    if (this == info.rootLayer || isComposited() || paintsIntoProvidedBacking() || isCanvasDrawable())
         return nullptr;
     for (auto* ancestor = parent(); ancestor; ancestor = ancestor->parent()) {
         if (ancestor->isStackingContext()) {
@@ -2840,7 +2857,7 @@ RenderLayer* RenderLayer::transparentPaintingAncestor(const LayerPaintingInfo& i
             if (ancestor->isTransparent())
                 return ancestor;
         }
-        if (ancestor == info.rootLayer)
+        if (ancestor == info.rootLayer || ancestor->isCanvasDrawable())
             return nullptr;
     }
     return nullptr;
@@ -2891,8 +2908,12 @@ static LayoutRect transparencyClipBox(const RenderLayer& layer, const RenderLaye
     // paintDirtyRect, and that should cut down on the amount we have to paint.  Still it
     // would be better to respect clips.
     
-    if (rootLayer != &layer && ((transparencyBehavior == PaintingTransparencyClipBox && layer.paintsWithTransform(paintBehavior))
-        || (transparencyBehavior == HitTestingTransparencyClipBox && layer.isTransformed()))) {
+    bool hasTransform = (transparencyBehavior == PaintingTransparencyClipBox && layer.paintsWithTransform(paintBehavior))
+        || (transparencyBehavior == HitTestingTransparencyClipBox && layer.isTransformed());
+#if ENABLE(SPATIAL_PORTAL)
+    hasTransform = hasTransform || (transparencyBehavior == HitTestingTransparencyClipBox && layer.isHostedInSpatialPortalScene());
+#endif
+    if (rootLayer != &layer && hasTransform) {
         // The best we can do here is to use enclosed bounding boxes to establish a "fuzzy" enough clip to encompass
         // the transformed layer and all of its children.
         RenderLayer::PaginationInclusionMode mode = transparencyBehavior == HitTestingTransparencyClipBox ? RenderLayer::IncludeCompositedPaginatedLayers : RenderLayer::ExcludeCompositedPaginatedLayers;
@@ -2902,7 +2923,14 @@ static LayoutRect transparencyClipBox(const RenderLayer& layer, const RenderLaye
 
         TransformationMatrix transform;
         transform.translate(delta.width(), delta.height());
-        transform.multiply(*layer.transform());
+        if (auto* layerTransform = layer.transform())
+            transform.multiply(*layerTransform);
+#if ENABLE(SPATIAL_PORTAL)
+        if (rootLayerForTransform) {
+            if (auto projection = layer.hostedPortalContentProjection(*rootLayerForTransform))
+                transform = *projection * transform;
+        }
+#endif
 
         // We don't use fragment boxes when collecting a transformed layer's bounding box, since it always
         // paints unfragmented.
@@ -3484,7 +3512,7 @@ void RenderLayer::applyAncestorClippingForBorderRadius(GraphicsContext& context,
         if (paintBehavior.contains(PaintBehavior::CompositedOverflowScrollContent) && layer->usesCompositedScrolling())
             break;
 
-        if (layer->renderer().hasNonVisibleOverflow() && layer->renderer().usedStyle().hasBorderRadius() && ancestorLayerIsInContainingBlockChain(*layer)) {
+        if (layer->renderer().hasNonVisibleOverflow() && layer->renderer().usedStyle().hasBorderRadiusOrBorderShape() && ancestorLayerIsInContainingBlockChain(*layer)) {
             auto adjustedClipRect = LayoutRect { LayoutPoint { layer->offsetFromAncestor(paintingInfo.rootLayer, AdjustForColumns) }, layer->rendererBorderBoxRect().size() };
             adjustedClipRect.move(paintingInfo.subpixelOffset);
             auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(layer->renderer().usedStyle(), adjustedClipRect);
@@ -3536,15 +3564,34 @@ NODELETE static inline bool paintForFixedRootBackground(const RenderLayer* layer
 
 static inline DisplayList::RecorderImpl* canvasDrawableRecorder(const RenderLayer& layer, GraphicsContext& context, const RenderLayer* rootLayer)
 {
-    if (!layer.renderer().isCanvasDrawable())
+    CheckedPtr renderBox = layer.renderBox();
+    if (!renderBox || !renderBox->isCanvasDrawable())
         return nullptr;
 
-    CheckedPtr canvasRenderer = layer.renderer().drawableCanvas();
-    if (!canvasRenderer)
+    CheckedPtr canvasRender = renderBox->drawableCanvas();
+    if (!canvasRender)
         return nullptr;
 
-    auto elementRelativeBounds = enclosingIntRect(LayoutRect { LayoutPoint { layer.offsetFromAncestor(rootLayer) }, layer.renderer().absoluteBoundingBoxRect().size() });
-    return canvasRenderer->canvasDrawableRecorder(layer.renderer(), context, elementRelativeBounds);
+    auto boundingRect = renderBox->absoluteBoundingBoxRect();
+    auto inverseCanvasTransform = renderBox->inverseCanvasTransform();
+
+    // Get the boundingRect in logical coordinates.
+    if (inverseCanvasTransform)
+        boundingRect = inverseCanvasTransform->mapRect(boundingRect);
+
+    auto snapshotSize = boundingRect.size();
+    auto recorder = canvasRender->canvasDrawableRecorder(*renderBox, context, snapshotSize);
+    if (!recorder)
+        return nullptr;
+
+    // Remove all transforms (the canvasTransform and the drawing offset) so the
+    // element is recorded in its own logical coordinates.
+    if (inverseCanvasTransform)
+        recorder->concatCTM(inverseCanvasTransform->toAffineTransform());
+
+    auto offset = FloatPoint { layer.offsetFromAncestor(rootLayer) };
+    recorder->translate(-offset.x(), -offset.y());
+    return recorder;
 }
 
 void RenderLayer::paintLayer(GraphicsContext& context, const LayerPaintingInfo& paintingInfo, OptionSet<PaintLayerFlag> paintFlags)
@@ -3581,7 +3628,11 @@ void RenderLayer::paintLayer(GraphicsContext& context, const LayerPaintingInfo& 
     }
 
     if (RefPtr recorder = canvasDrawableRecorder(*this, context, paintingInfo.rootLayer)) {
-        paintLayerWithEffects(*recorder, paintingInfo, paintFlags);
+        auto localPaintingInfo = paintingInfo;
+        // FIXME: Using an infinite dirty rect works around the DisplayList partial-repaint problem for now.
+        localPaintingInfo.paintDirtyRect = LayoutRect::infiniteRect();
+        localPaintingInfo.paintBehavior.add(PaintBehavior::RecordCanvasDrawable);
+        paintLayerWithEffects(*recorder, localPaintingInfo, paintFlags);
         return;
     }
 
@@ -3615,14 +3666,22 @@ void RenderLayer::paintLayerWithEffects(GraphicsContext& context, const LayerPai
 
     // PaintLayerFlag::AppliedTransform is used in RenderReplica, to avoid applying the transform twice.
     if (paintsWithTransform(paintingInfo.paintBehavior) && !(paintFlags & PaintLayerFlag::AppliedTransform)) {
-        TransformationMatrix layerTransform = renderableTransform(paintingInfo.paintBehavior);
-        // If the transform can't be inverted, then don't paint anything.
-        if (!layerTransform.isInvertible())
-            return;
+#if ENABLE(SPATIAL_PORTAL)
+        if (isHostedInSpatialPortalScene()) {
+            if (!effectiveTransformForPainting(paintingInfo))
+                return;
+        } else
+#endif
+        {
+            TransformationMatrix layerTransform = renderableTransform(paintingInfo.paintBehavior);
+            // If the transform can't be inverted, then don't paint anything.
+            if (!layerTransform.isInvertible())
+                return;
+        }
 
         // If we have a transparency layer enclosing us and we are the root of a transform, then we need to establish the transparency
         // layer from the parent now, assuming there is a parent
-        if (paintFlags & PaintLayerFlag::HaveTransparency) {
+        if ((paintFlags & PaintLayerFlag::HaveTransparency) && !isCanvasDrawable()) {
             if (this != paintingInfo.rootLayer && parent())
                 parent()->beginTransparencyLayers(context, paintingInfo, paintingInfo.paintDirtyRect);
             else
@@ -3762,7 +3821,34 @@ GraphicsContext* RenderLayer::setupFilters(GraphicsContext& destinationContext, 
     LayoutRect filterRepaintRect = paintingFilters->dirtySourceRect();
     filterRepaintRect.move(offsetFromRoot);
 
-    auto rootRelativeBounds = calculateLayerBounds(protect(paintingInfo.rootLayer), offsetFromRoot, { RenderLayer::PreserveAncestorFlags, RenderLayer::IncludeDescendantTransforms });
+    // The ink overflow bounds of the element and its descendants. This sizes the filter's source image and
+    // output, so that overflowing content isn't clipped for filter functions like blur() and drop-shadow().
+    auto layerBounds = calculateLayerBounds(protect(paintingInfo.rootLayer), offsetFromRoot, { RenderLayer::PreserveAncestorFlags, RenderLayer::IncludeDescendantTransforms });
+
+    // The reference box for SVG reference filters is the border box (the bounding client rects for split inlines),
+    // for both filterUnits="userSpaceOnUse" and filterUnits="objectBoundingBox". For SVG elements, it's the object bounding box.
+    // https://github.com/w3c/csswg-drafts/issues/13964
+    auto referenceBox = layerBounds;
+    if (CheckedPtr boxModelObject = dynamicDowncast<RenderBoxModelObject>(renderer())) {
+        // The border box of a box, or the union of the fragments (bounding client rects) of a split inline.
+        // These are in the coordinate space of the renderer's layer, whose origin is the containing block's for an inline.
+        FloatRect borderBoxRects;
+        for (auto& rect : boxModelObject->localBorderBoxRects())
+            borderBoxRects.unite(rect);
+        referenceBox = LayoutRect { borderBoxRects };
+        // Inline fragments are block-start relative to the containing block, like localBoundingBox() in calculateLayerBounds().
+        // A box's own border box is the same rect in both coordinate spaces.
+        if (!renderer().isRenderBox() && renderer().view().frameView().hasFlippedBlockRenderers())
+            renderer().containingBlock()->blockStartRelativeToPhysical(referenceBox);
+        referenceBox.move(offsetFromRoot);
+    }
+
+    LOG_WITH_STREAM(Filters, stream << "RenderLayer " << this << " setupFilters: objectBoundingBox " << renderer().objectBoundingBox()
+        << " offsetFromRoot " << offsetFromRoot
+        << " referenceBox " << referenceBox
+        << " layerBounds " << layerBounds
+        << " paintDirtyRect " << paintingInfo.paintDirtyRect
+        << " backgroundRect " << backgroundRect.rect());
 
     // When the filter is applied via a transparency layer directly on the destination context (e.g. CG drop-shadow),
     // the switcher doesn't consult applyFilters's clipToRect path, so the ancestor border-radius clip would be lost.
@@ -3774,7 +3860,7 @@ GraphicsContext* RenderLayer::setupFilters(GraphicsContext& destinationContext, 
         };
     }
 
-    GraphicsContext* filterContext = paintingFilters->beginFilterEffect(renderer(), destinationContext, paintingInfo.paintBehavior, enclosingIntRect(rootRelativeBounds), enclosingIntRect(paintingInfo.paintDirtyRect), enclosingIntRect(filterRepaintRect),
+    GraphicsContext* filterContext = paintingFilters->beginFilterEffect(renderer(), destinationContext, paintingInfo.paintBehavior, enclosingIntRect(referenceBox), enclosingIntRect(layerBounds), enclosingIntRect(paintingInfo.paintDirtyRect), enclosingIntRect(filterRepaintRect),
         backgroundRect.rect(), applyAdditionalDestinationClip);
     if (!filterContext)
         return nullptr;
@@ -3824,7 +3910,7 @@ void RenderLayer::paintLayerContents(GraphicsContext& context, const LayerPainti
     bool isPaintingOverflowContents = localPaintFlags.contains(PaintLayerFlag::PaintingOverflowContents);
     bool isCollectingEventRegion = localPaintFlags.contains(PaintLayerFlag::CollectingEventRegion);
     bool isCollectingAccessibilityRegion = is<AccessibilityRegionContext>(paintingInfo.regionContext);
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     bool isCollectingAXCustomColorBackdrops = is<AXCustomColorBackdropContext>(paintingInfo.regionContext);
 #endif
 
@@ -4087,7 +4173,7 @@ void RenderLayer::paintLayerContents(GraphicsContext& context, const LayerPainti
 
         LayoutRect paintDirtyRect = localPaintingInfo.paintDirtyRect;
         bool needsFragments = shouldPaintContent || shouldPaintOutline || isPaintingOverlayScrollbars || isCollectingEventRegion || isCollectingAccessibilityRegion;
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
         needsFragments = needsFragments || isCollectingAXCustomColorBackdrops;
 #endif
         if (needsFragments) {
@@ -4129,7 +4215,7 @@ void RenderLayer::paintLayerContents(GraphicsContext& context, const LayerPainti
         if (isCollectingAccessibilityRegion)
             collectAccessibilityRegionsForFragments(layerFragments, currentContext, localPaintingInfo, paintBehavior);
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
         if (isCollectingAXCustomColorBackdrops && !isInsideSkippedSubtree) {
             collectAXCustomColorBackdropsForFragments(PaintPhase::AXCustomColorCollectBackgrounds, layerFragments, currentContext, localPaintingInfo, paintBehavior);
             collectAXCustomColorBackdropsForFragments(PaintPhase::AXCustomColorComputeBackdrops, layerFragments, currentContext, localPaintingInfo, paintBehavior);
@@ -4211,30 +4297,51 @@ void RenderLayer::paintLayerContents(GraphicsContext& context, const LayerPainti
         context.setShouldSubpixelQuantizeFonts(didQuantizeFonts);
 }
 
-void RenderLayer::paintLayerByApplyingTransform(GraphicsContext& context, const LayerPaintingInfo& paintingInfo, OptionSet<PaintLayerFlag> paintFlags, const LayoutSize& translationOffset)
+std::optional<TransformationMatrix> RenderLayer::effectiveTransformForPainting(const LayerPaintingInfo& paintingInfo, const LayoutSize& translationOffset, LayoutSize* adjustedSubpixelOffset) const
 {
     // This involves subtracting out the position of the layer in our current coordinate space, but preserving
     // the accumulated error for sub-pixel layout.
     // Note: The pixel-snapping logic is disabled for the whole SVG render tree, except the outermost <svg>.
     float snappingScaleFactor = renderer().document().pixelSnappingScaleFactor();
-    LayoutSize offsetFromParent = offsetFromAncestor(paintingInfo.rootLayer);
-    offsetFromParent += translationOffset;
-    TransformationMatrix transform(renderableTransform(paintingInfo.paintBehavior));
+    LayoutSize offsetFromParent = offsetFromAncestor(paintingInfo.rootLayer) + translationOffset;
     // Add the subpixel accumulation to the current layer's offset so that we can always snap the translateRight value to where the renderer() is supposed to be painting.
     LayoutSize offsetForThisLayer = offsetFromParent + paintingInfo.subpixelOffset;
     FloatSize alignedOffsetForThisLayer = rendererNeedsPixelSnapping(renderer()) ? toFloatSize(roundPointToDevicePixels(toLayoutPoint(offsetForThisLayer), snappingScaleFactor)) : offsetForThisLayer;
+    // Only propagate the subpixel offsets to the descendant layers, if we're not the root
+    // of a SVG subtree, where no pixel snapping is applied -- only the outermost <svg> layer
+    // is pixel-snapped "as whole", if it's part of a compound document, e.g. inline SVG in HTML.
+    if (adjustedSubpixelOffset) {
+        *adjustedSubpixelOffset = { };
+        if (rendererNeedsPixelSnapping(renderer()) && !renderer().isRenderSVGRoot())
+            *adjustedSubpixelOffset = offsetForThisLayer - LayoutSize(alignedOffsetForThisLayer);
+    }
+
+#if ENABLE(SPATIAL_PORTAL)
+    if (CheckedPtr rootLayer = paintingInfo.rootLayer; rootLayer && rootLayer != this && isHostedInSpatialPortalScene()) {
+        if (auto projection = hostedPortalContentProjection(*rootLayer))
+            return hostedPortalTransformForPainting(*projection, paintingInfo, alignedOffsetForThisLayer);
+    }
+#endif
+
+    TransformationMatrix transform(renderableTransform(paintingInfo.paintBehavior));
+    if (!transform.isInvertible())
+        return std::nullopt;
     // We handle accumulated subpixels through nested layers here. Since the context gets translated to device pixels,
     // all we need to do is add the delta to the accumulated pixels coming from ancestor layers.
     // Translate the graphics context to the snapping position to avoid off-device-pixel positing.
     transform.translateRight(alignedOffsetForThisLayer.width(), alignedOffsetForThisLayer.height());
-    // Only propagate the subpixel offsets to the descendant layers, if we're not the root
-    // of a SVG subtree, where no pixel snapping is applied -- only the outermost <svg> layer
-    // is pixel-snapped "as whole", if it's part of a compound document, e.g. inline SVG in HTML.
-    LayoutSize adjustedSubpixelOffset;
-    if (rendererNeedsPixelSnapping(renderer()) && !renderer().isRenderSVGRoot())
-        adjustedSubpixelOffset = offsetForThisLayer - LayoutSize(alignedOffsetForThisLayer);
+    return transform;
+}
 
-    Paint::TransformScope scope(context, paintingInfo, transform, snappingScaleFactor, adjustedSubpixelOffset, this);
+void RenderLayer::paintLayerByApplyingTransform(GraphicsContext& context, const LayerPaintingInfo& paintingInfo, OptionSet<PaintLayerFlag> paintFlags, const LayoutSize& translationOffset)
+{
+    float snappingScaleFactor = renderer().document().pixelSnappingScaleFactor();
+    LayoutSize adjustedSubpixelOffset;
+    auto transform = effectiveTransformForPainting(paintingInfo, translationOffset, &adjustedSubpixelOffset);
+    if (!transform)
+        return;
+
+    Paint::TransformScope scope(context, paintingInfo, *transform, snappingScaleFactor, adjustedSubpixelOffset, this);
 
     paintFlags.remove(PaintLayerFlag::PaintingOverflowContents);
     paintLayerContentsAndReflection(context, scope.transformedPaintingInfo(), paintFlags);
@@ -4267,9 +4374,10 @@ RenderLayer* RenderLayer::enclosingPaginationLayerInSubtree(const RenderLayer* r
 {
     // If we don't have an enclosing layer, or if the root layer is the same as the enclosing layer,
     // then just return the enclosing pagination layer (it will be 0 in the former case and the rootLayer in the latter case).
-    RenderLayer* paginationLayer = enclosingPaginationLayer(mode);
-    if (!paginationLayer || rootLayer == paginationLayer)
-        return paginationLayer;
+    if (!enclosingPaginationLayer(mode))
+        return nullptr;
+    if (rootLayer == m_enclosingPaginationLayer.get())
+        return m_enclosingPaginationLayer.get();
     
     // Walk up the layer tree and see which layer we hit first. If it's the root, then the enclosing pagination
     // layer isn't in our subtree and we return nullptr. If we hit the enclosing pagination layer first, then
@@ -4277,8 +4385,8 @@ RenderLayer* RenderLayer::enclosingPaginationLayerInSubtree(const RenderLayer* r
     for (const RenderLayer* layer = this; layer; layer = layer->parent()) {
         if (layer == rootLayer)
             return nullptr;
-        if (layer == paginationLayer)
-            return paginationLayer;
+        if (layer == m_enclosingPaginationLayer.get())
+            return m_enclosingPaginationLayer.get();
     }
     
     // This should never be reached, since an enclosing layer should always either be the rootLayer or be
@@ -4291,7 +4399,7 @@ void RenderLayer::collectFragments(LayerFragments& fragments, const RenderLayer*
     ClipRectsType clipRectsType, OptionSet<ClipRectsOption> clipRectOptions, const LayoutSize& offsetFromRoot,
     const LayoutRect* layerBoundingBox, ShouldApplyRootOffsetToFragments applyRootOffsetToFragments)
 {
-    RenderLayer* paginationLayer = enclosingPaginationLayerInSubtree(rootLayer, inclusionMode);
+    CheckedPtr paginationLayer = enclosingPaginationLayerInSubtree(rootLayer, inclusionMode);
     if (!paginationLayer || isTransformed()) {
         // For unpaginated layers, there is only one fragment.
         ClipRectsContext clipRectsContext(rootLayer, clipRectsType, clipRectOptions);
@@ -4313,7 +4421,7 @@ void RenderLayer::collectFragments(LayerFragments& fragments, const RenderLayer*
     layerBoundingBoxInFragmentedFlow.intersect(rectsInFragmentedFlow.dirtyBackgroundRect().rect());
 
     auto& enclosingFragmentedFlow = downcast<RenderFragmentedFlow>(paginationLayer->renderer());
-    RenderLayer* parentPaginationLayer = paginationLayer->parent()->enclosingPaginationLayerInSubtree(rootLayer, inclusionMode);
+    CheckedPtr parentPaginationLayer = protect(paginationLayer->parent())->enclosingPaginationLayerInSubtree(rootLayer, inclusionMode);
     LayerFragments ancestorFragments;
     if (parentPaginationLayer) {
         // Compute a bounding box accounting for fragments.
@@ -4374,7 +4482,7 @@ void RenderLayer::collectFragments(LayerFragments& fragments, const RenderLayer*
     }
     
     // Shift the dirty rect into flow thread coordinates.
-    LayoutSize offsetOfPaginationLayerFromRoot = enclosingPaginationLayer(inclusionMode)->offsetFromAncestor(rootLayer);
+    LayoutSize offsetOfPaginationLayerFromRoot = paginationLayer->offsetFromAncestor(rootLayer);
     LayoutRect dirtyRectInFragmentedFlow(dirtyRect);
     dirtyRectInFragmentedFlow.move(-offsetOfPaginationLayerFromRoot);
 
@@ -4540,6 +4648,7 @@ void RenderLayer::paintForegroundForFragments(const LayerFragments& layerFragmen
         PaintBehavior::FixedAndStickyLayersOnly,
         PaintBehavior::DontShowVisitedLinks,
         PaintBehavior::DrawsHDRContent,
+        PaintBehavior::RecordCanvasDrawable,
     };
     localPaintBehavior.add(localPaintingInfo.paintBehavior & flagsToCopy);
 
@@ -4685,7 +4794,7 @@ void RenderLayer::collectAccessibilityRegionsForFragments(const LayerFragments& 
     }
 }
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 
 void RenderLayer::collectAXCustomColorBackdropsForFragments(PaintPhase phase, const LayerFragments& layerFragments, GraphicsContext& context, const LayerPaintingInfo& localPaintingInfo, OptionSet<PaintBehavior> paintBehavior)
 {
@@ -4705,7 +4814,7 @@ void RenderLayer::collectAXCustomColorBackdropsForFragments(PaintPhase phase, co
     }
 }
 
-#endif // ENABLE(AX_CUSTOM_COLOR_MODE)
+#endif // ENABLE(ADAPTIVE_DARK_MODE)
 
 bool RenderLayer::hitTest(const HitTestRequest& request, HitTestResult& result)
 {
@@ -4864,7 +4973,12 @@ Ref<HitTestingTransformState> RenderLayer::createLocalTransformState(RenderLayer
 
     if (renderer().shouldUseTransformFromContainer(containerLayer ? &containerLayer->renderer() : nullptr)) {
         TransformationMatrix containerTransform;
-        renderer().getTransformFromContainer(offset, containerTransform);
+        auto includePerspective = RenderObject::IncludePerspective::Yes;
+#if ENABLE(SPATIAL_PORTAL)
+        if (ignoresParentPerspectiveInSpatialPortalScene())
+            includePerspective = RenderObject::IncludePerspective::No;
+#endif
+        renderer().getTransformFromContainer(offset, containerTransform, includePerspective);
         transformState->applyTransform(containerTransform);
     } else {
         transformState->translate(offset.width(), offset.height());
@@ -4879,21 +4993,99 @@ bool RenderLayer::isHostedInSpatialPortalScene() const
     return m_backing && m_backing->hostingSpatialPortalController();
 }
 
+bool RenderLayer::depthSortsSpatialPortalScene() const
+{
+    if (preserves3D() || !renderer().settings().spatialPortalEnabled())
+        return false;
+
+    CheckedPtr portalLayer = RenderLayerCompositor::spatialPortalReachableFrom(*this);
+    RefPtr portalElement = portalLayer ? portalLayer->renderer().element() : nullptr;
+    CheckedPtr controller = portalElement ? portalElement->spatialPortalController() : nullptr;
+    return controller && controller->hasPromotedChildren();
+}
+
+bool RenderLayer::ignoresParentPerspectiveInSpatialPortalScene() const
+{
+    if (isHostedInSpatialPortalScene())
+        return true;
+
+    for (CheckedPtr current = this; current->participatesInPreserve3D(); current = current->parent()) {
+        if (current->parent()->isHostedInSpatialPortalScene())
+            return true;
+    }
+    return false;
+}
+
+RenderLayer* RenderLayer::enclosingSpatialPortalLayerIfHosted() const
+{
+    CheckedPtr promotedChild = RenderLayerCompositor::promotedSpatialPortalChildForLayer(const_cast<RenderLayer&>(*this));
+    if (!promotedChild || !promotedChild->isHostedInSpatialPortalScene())
+        return nullptr;
+    return const_cast<RenderLayer*>(RenderLayerCompositor::spatialPortalForPromotedChild(*promotedChild));
+}
+
+static LayoutSize rendererOffsetInPortal(const RenderLayerModelObject& childRenderer, const RenderLayerModelObject& portalRenderer)
+{
+    CheckedPtr childContainer = childRenderer.container();
+    if (!childContainer)
+        return { };
+    LayoutSize offset = childRenderer.offsetFromContainer(*childContainer, LayoutPoint());
+    if (childContainer == &portalRenderer)
+        return offset;
+    if (portalRenderer.isDescendantOf(childContainer.get()))
+        return offset - portalRenderer.offsetFromAncestorContainer(*childContainer);
+    if (childContainer->isDescendantOf(&portalRenderer))
+        return offset + childContainer->offsetFromAncestorContainer(portalRenderer);
+    return offset;
+}
+
+std::optional<TransformationMatrix> RenderLayer::hostedPortalTransformForPainting(const TransformationMatrix& projection, const LayerPaintingInfo& paintingInfo, FloatSize alignedOffsetForThisLayer) const
+{
+    TransformationMatrix transform;
+    if (m_transform)
+        transform = (paintingInfo.paintBehavior & PaintBehavior::Snapshotting) ? currentTransform() : *m_transform;
+    transform.translateRight(alignedOffsetForThisLayer.width(), alignedOffsetForThisLayer.height());
+    transform = projection * transform;
+
+    FloatPoint referencePoint = FloatRect(rendererBorderBoxRect()).center();
+    if (!transform.isAffine() && !paintingInfo.paintDirtyRect.isInfinite()) {
+        if (auto inverse = transform.inverse()) {
+            bool clamped = false;
+            auto projected = inverse->projectPoint(FloatRect(paintingInfo.paintDirtyRect).center(), &clamped);
+            if (!clamped)
+                referencePoint = projected;
+        }
+    }
+
+    auto affine = transform.affineApproximation(referencePoint);
+    if (!affine || !affine->isInvertible())
+        return std::nullopt;
+    return affine->toTransformationMatrix();
+}
+
 std::optional<TransformationMatrix> RenderLayer::hostedPortalContentProjection(const RenderLayer& space) const
 {
     CheckedPtr controller = m_backing ? m_backing->hostingSpatialPortalController() : nullptr;
-    CheckedPtr portalLayer = parent();
+    CheckedPtr portalLayer = RenderLayerCompositor::spatialPortalForPromotedChild(*this);
     if (!controller || !portalLayer)
         return std::nullopt;
 
-    auto portalOffset = offsetFromAncestor(&space) - offsetFromAncestor(portalLayer.get());
+    CheckedRef portalRenderer = portalLayer->renderer();
+    CheckedRef spaceRenderer = space.renderer();
+    LayoutSize portalOffset;
+    if (&space != portalLayer) {
+        if (portalRenderer->isDescendantOf(spaceRenderer.ptr()))
+            portalOffset = portalRenderer->offsetFromAncestorContainer(spaceRenderer);
+        else if (spaceRenderer->isDescendantOf(portalRenderer.ptr()))
+            portalOffset = -spaceRenderer->offsetFromAncestorContainer(portalRenderer);
+    }
     TransformationMatrix projection;
     projection.translate(portalOffset.width(), portalOffset.height());
 
     RefPtr element = renderer().element();
     if (auto anchoredProjection = element ? controller->anchoredPromotedChildProjection(element->nodeIdentifier()) : std::nullopt) {
         projection.multiply(*anchoredProjection);
-        auto offsetInPortal = offsetFromAncestor(portalLayer.get());
+        auto offsetInPortal = rendererOffsetInPortal(renderer(), portalRenderer);
         projection.translate(-offsetInPortal.width(), -offsetInPortal.height());
     } else
         projection.multiply(controller->hostedContentProjection());
@@ -5036,12 +5228,17 @@ RenderLayer::HitLayer RenderLayer::hitTestLayer(RenderLayer* rootLayer, RenderLa
     // Ensure our lists and 3d status are up-to-date.
     update3DTransformedDescendantStatus();
 
+    bool depthSortsSpatialPortalScene = false;
+#if ENABLE(SPATIAL_PORTAL)
+    depthSortsSpatialPortalScene = this->depthSortsSpatialPortalScene();
+#endif
+
     RefPtr<HitTestingTransformState> localTransformState;
     if (appliedTransform) {
         // We computed the correct state in the caller (above code), so just reference it.
         ASSERT(transformState);
         localTransformState = const_cast<HitTestingTransformState*>(transformState);
-    } else if (transformState || has3DTransformedDescendant() || preserves3D()) {
+    } else if (transformState || has3DTransformedDescendant() || preserves3D() || depthSortsSpatialPortalScene) {
         // We need transform state for the first time, or to offset the container state, so create it here.
         localTransformState = createLocalTransformState(rootLayer, containerLayer, hitTestRect, hitTestLocation, transformState);
     }
@@ -5060,7 +5257,7 @@ RenderLayer::HitLayer RenderLayer::hitTestLayer(RenderLayer* rootLayer, RenderLa
     double* zOffsetForDescendantsPtr = nullptr;
 
     bool depthSortDescendants = false;
-    if (preserves3D()) {
+    if (preserves3D() || depthSortsSpatialPortalScene) {
         depthSortDescendants = true;
         // Our layers can depth-test with our container, so share the z depth pointer with the container, if it passed one down.
         zOffsetForDescendantsPtr = zOffset ? zOffset : &localZOffset;
@@ -5077,7 +5274,7 @@ RenderLayer::HitLayer RenderLayer::hitTestLayer(RenderLayer* rootLayer, RenderLa
 
     auto offsetFromRoot = offsetFromAncestor(rootLayer);
     // FIXME: We need to correctly hit test the clip-path when we have an inline box too.
-    if (CheckedPtr rendererBox = this->renderBox(); rendererBox && !rendererBox->hitTestClipPath(hitTestLocation, toLayoutPoint(offsetFromRoot - toLayoutSize(rendererLocation()))))
+    if (CheckedPtr rendererBox = this->renderBox(); rendererBox && !Paint::BoxHitTester::hitTestClipPath(*rendererBox, hitTestLocation, toLayoutPoint(offsetFromRoot - toLayoutSize(rendererLocation()))))
         return { };
 
     // Collect the fragments. This will compute the clip rectangles for each layer fragment.
@@ -5104,7 +5301,13 @@ RenderLayer::HitLayer RenderLayer::hitTestLayer(RenderLayer* rootLayer, RenderLa
         }
     }
 
-    auto isHitCandidate = [&]() {
+    auto isHitCandidate = [&](HitTestFilter filter) {
+#if ENABLE(SPATIAL_PORTAL)
+        if (filter == HitTestFilter::Self && depthSortDescendants && candidateLayer.layer && RenderLayerCompositor::isSpatialPortal(renderer()))
+            return false;
+#else
+        UNUSED_PARAM(filter);
+#endif
         return !depthSortDescendants || selfZOffset > candidateLayer.zOffset;
     };
 
@@ -5114,7 +5317,7 @@ RenderLayer::HitLayer RenderLayer::hitTestLayer(RenderLayer* rootLayer, RenderLa
         // Hit test with a temporary HitTestResult, because we only want to commit to 'result' if we know we're frontmost.
         HitTestResult tempResult(result.hitTestLocation());
         bool insideFragmentForegroundRect = false;
-        if (hitTestContentsForFragments(layerFragments, request, tempResult, hitTestLocation, HitTestFilter::Descendants, insideFragmentForegroundRect) && isHitCandidate()) {
+        if (hitTestContentsForFragments(layerFragments, request, tempResult, hitTestLocation, HitTestFilter::Descendants, insideFragmentForegroundRect) && isHitCandidate(HitTestFilter::Descendants)) {
             if (request.resultIsElementList())
                 result.append(tempResult, request);
             else
@@ -5149,7 +5352,7 @@ RenderLayer::HitLayer RenderLayer::hitTestLayer(RenderLayer* rootLayer, RenderLa
     if (isSelfPaintingLayer()) {
         HitTestResult tempResult(result.hitTestLocation());
         bool insideFragmentBackgroundRect = false;
-        if (hitTestContentsForFragments(layerFragments, request, tempResult, hitTestLocation, HitTestFilter::Self, insideFragmentBackgroundRect) && isHitCandidate()) {
+        if (hitTestContentsForFragments(layerFragments, request, tempResult, hitTestLocation, HitTestFilter::Self, insideFragmentBackgroundRect) && isHitCandidate(HitTestFilter::Self)) {
             if (request.resultIsElementList())
                 result.append(tempResult, request);
             else
@@ -5257,29 +5460,25 @@ RenderLayer::HitLayer RenderLayer::hitTestLayerByApplyingTransform(RenderLayer* 
 
 bool RenderLayer::hitTestContentForRenderer(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& hitTestLocation, const LayoutPoint& accumulatedOffset, HitTestFilter hitTestFilter) const
 {
-    if (!renderer().isInlineBox())
-        return renderer().hitTest(request, result, hitTestLocation, accumulatedOffset, hitTestFilter);
+    if (Paint::isBoxTreeBox(renderer()))
+        return Paint::hitTestAllActions(downcast<RenderBox>(renderer()), request, result, hitTestLocation, accumulatedOffset, hitTestFilter);
+
+    if (renderer().isSVGRenderer()) {
+        return Paint::hitTestInActionOrder(hitTestFilter, [&](HitTestAction hitTestAction) {
+            return Paint::hitTestSVG(renderer(), request, result, hitTestLocation, accumulatedOffset, hitTestAction);
+        });
+    }
 
     // An inline box has no box of its own to hit test. Its fragments are part of the containing block's inline content.
+    ASSERT(renderer().isInlineBox());
     CheckedRef inlineBox = downcast<RenderBoxModelObject>(renderer());
     CheckedPtr lineLayout = LayoutIntegration::LineLayout::containing(inlineBox.get());
     if (!lineLayout)
         return false;
 
-    auto hitTestForAction = [&](HitTestAction hitTestAction) {
+    return Paint::hitTestInActionOrder(hitTestFilter, [&](HitTestAction hitTestAction) {
         return lineLayout->hitTest(request, result, hitTestLocation, accumulatedOffset, hitTestAction, inlineBox.ptr());
-    };
-
-    // See RenderObject::hitTest for the phase order.
-    if (hitTestFilter != HitTestFilter::Self) {
-        if (hitTestForAction(HitTestAction::Foreground) || hitTestForAction(HitTestAction::Float) || hitTestForAction(HitTestAction::ChildBlockBackgrounds))
-            return true;
-    }
-
-    if (hitTestFilter != HitTestFilter::Descendants)
-        return hitTestForAction(HitTestAction::BlockBackground);
-
-    return false;
+    });
 }
 
 bool RenderLayer::hitTestContents(const HitTestRequest& request, HitTestResult& result, const LayoutRect& layerBounds, const HitTestLocation& hitTestLocation, HitTestFilter hitTestFilter) const
@@ -5340,13 +5539,6 @@ RenderLayer::HitLayer RenderLayer::hitTestList(LayerList layerIterator, RenderLa
         HitTestResult tempResult(result.hitTestLocation());
         auto hitLayer = childLayer->hitTestLayer(rootLayer, this, request, tempResult, hitTestRect, hitTestLocation, false, transformStateForChild, zOffsetForDescendants);
 
-#if ENABLE(SPATIAL_PORTAL)
-        if (hitLayer.layer && !depthSortDescendants && !request.resultIsElementList() && childLayer->isHostedInSpatialPortalScene()) {
-            if (auto frontmost = hitTestFrontmostHostedChild(rootLayer, request, tempResult, hitTestRect, hitTestLocation, transformStateForChild); frontmost.layer)
-                hitLayer = frontmost;
-        }
-#endif
-
         // If it is a list-based test, we can safely append the temporary result since it might had hit
         // nodes but not necessarily had hitLayer set.
         ASSERT(!result.isRectBasedTest() || request.resultIsElementList());
@@ -5356,8 +5548,13 @@ RenderLayer::HitLayer RenderLayer::hitTestList(LayerList layerIterator, RenderLa
         if (hitLayer.layer) {
             // If the child was flattened, then override the returned depth with the depth of the
             // plane we flattened into (ourselves) instead.
-            if (transformStateForChild == flattenedTransformState)
+            if (transformStateForChild == flattenedTransformState) {
+#if ENABLE(SPATIAL_PORTAL)
+                CheckedPtr promotedChild = RenderLayerCompositor::isSpatialPortal(childLayer->renderer()) ? nullptr : RenderLayerCompositor::promotedSpatialPortalChildForLayer(*hitLayer.layer);
+                if (!promotedChild || !promotedChild->isHostedInSpatialPortalScene() || RenderLayerCompositor::promotedSpatialPortalChildForLayer(*this))
+#endif
                 hitLayer.zOffset = unflattenedZOffset;
+            }
 
             if (!depthSortDescendants || hitLayer.zOffset > resultLayer.zOffset) {
                 resultLayer = hitLayer;
@@ -5371,34 +5568,6 @@ RenderLayer::HitLayer RenderLayer::hitTestList(LayerList layerIterator, RenderLa
 
     return resultLayer;
 }
-
-#if ENABLE(SPATIAL_PORTAL)
-RenderLayer::HitLayer RenderLayer::hitTestFrontmostHostedChild(RenderLayer* rootLayer, const HitTestRequest& request, HitTestResult& result, const LayoutRect& hitTestRect, const HitTestLocation& hitTestLocation, const HitTestingTransformState* transformState)
-{
-    static constexpr double coplanarTolerance = 0.01;
-
-    auto frontmost = HitLayer { nullptr, -std::numeric_limits<double>::infinity() };
-    for (auto layers : { negativeZOrderLayers(), normalFlowLayers(), positiveZOrderLayers() }) {
-        for (auto* childLayer : layers) {
-            if (!childLayer->isHostedInSpatialPortalScene())
-                continue;
-
-            HitTestResult childResult(result.hitTestLocation());
-            auto hitLayer = childLayer->hitTestLayer(rootLayer, this, request, childResult, hitTestRect, hitTestLocation, false, transformState, nullptr);
-            if (!hitLayer.layer)
-                continue;
-
-            auto depth = computeZOffset(childLayer->createLocalTransformState(rootLayer, this, hitTestRect, hitTestLocation, transformState).get());
-            if (frontmost.layer && depth < frontmost.zOffset - coplanarTolerance)
-                continue;
-
-            frontmost = { hitLayer.layer, depth };
-            result = childResult;
-        }
-    }
-    return frontmost;
-}
-#endif
 
 RenderLayer::HitLayer RenderLayer::hitTestPositiveAndNormalFlowLists(RenderLayer* rootLayer, const HitTestRequest& request, HitTestResult& result, const LayoutRect& hitTestRect, const HitTestLocation& hitTestLocation, const HitTestingTransformState* transformState, double* zOffsetForDescendants, bool depthSortDescendants, HitLayer& candidateLayer)
 {
@@ -5591,7 +5760,7 @@ void RenderLayer::calculateClipRects(const ClipRectsContext& clipRectsContext, C
                 if (needsTransform)
                     newOverflowClip = LayoutRect(renderer().localToContainerQuad(FloatRect(newOverflowClip.rect()), &clipRectsContext.rootLayer->renderer()).boundingBox());
                 newOverflowClip.moveBy(offset);
-                newOverflowClip.setAffectedByRadius(renderer().usedStyle().hasBorderRadius());
+                newOverflowClip.setAffectedByRadius(renderer().usedStyle().hasBorderRadiusOrBorderShape());
                 clipRects.setOverflowClipRect(intersection(newOverflowClip, clipRects.overflowClipRect()));
                 if (renderer().canContainAbsolutelyPositionedObjects())
                     clipRects.setPosClipRect(intersection(newOverflowClip, clipRects.posClipRect()));
@@ -5610,7 +5779,7 @@ void RenderLayer::calculateClipRects(const ClipRectsContext& clipRectsContext, C
                 clipRects.setFixedClipRect(intersection(newPosClip, clipRects.fixedClipRect()));
             }
         }
-    } else if (renderer().hasNonVisibleOverflow() && transform() && renderer().usedStyle().hasBorderRadius())
+    } else if (renderer().hasNonVisibleOverflow() && transform() && renderer().usedStyle().hasBorderRadiusOrBorderShape())
         clipRects.setOverflowClipRectAffectedByRadius();
 
     // A float painted as its own root layer (e.g. through its transform) is already clipped as a whole (see backgroundClipRect).
@@ -5761,7 +5930,7 @@ ClipRect RenderLayer::calculateForegroundRect(const ClipRectsContext& clipRectsC
         return foregroundRect;
     }
 
-    if (transform() && renderer().usedStyle().hasBorderRadius())
+    if (transform() && renderer().usedStyle().hasBorderRadiusOrBorderShape())
         foregroundRect.setAffectedByRadius(true);
 
     return foregroundRect;
@@ -6194,7 +6363,11 @@ bool RenderLayer::hasCompositedMask() const
 bool RenderLayer::paintsWithTransform(OptionSet<PaintBehavior> paintBehavior) const
 {
     bool paintsToWindow = !isComposited() || backing()->paintsIntoWindow();
-    return transform() && ((paintBehavior & PaintBehavior::FlattenCompositingLayers) || paintsToWindow);
+    bool hasTransform = transform();
+#if ENABLE(SPATIAL_PORTAL)
+    hasTransform = hasTransform || isHostedInSpatialPortalScene();
+#endif
+    return hasTransform && ((paintBehavior & PaintBehavior::FlattenCompositingLayers) || paintsToWindow);
 }
 
 bool RenderLayer::shouldPaintMask(OptionSet<PaintBehavior> paintBehavior, OptionSet<PaintLayerFlag> paintFlags) const
@@ -6390,7 +6563,7 @@ void RenderLayer::updateSelfPaintingLayer()
     parent()->dirtyVisibleContentStatusIncludingAncestors();
 
     if (isSelfPaintingLayer)
-        parent()->setAncestorChainHasSelfPaintingLayerDescendant();
+        protect(parent())->setAncestorChainHasSelfPaintingLayerDescendant();
     else {
         parent()->dirtyAncestorChainHasSelfPaintingLayerDescendantStatus();
         clearRepaintRects();
@@ -6605,14 +6778,14 @@ void RenderLayer::styleChanged(Style::Difference diff, const Style::ComputedStyl
     // FIXME: RenderLayer already handles visibility changes through our visibility dirty bits. This logic could
     // likely be folded along with the rest.
     if (oldStyle) {
-        auto& newStyle = renderer().style();
-        bool visibilityChanged = (oldStyle->visibility() != newStyle.visibility() || oldStyle->isForceHidden() != newStyle.isForceHidden());
-        if (oldStyle->usedZIndex() != newStyle.usedZIndex() || oldStyle->usedContentVisibility() != newStyle.usedContentVisibility() || visibilityChanged) {
+        CheckedRef newStyle = renderer().style();
+        bool visibilityChanged = (oldStyle->visibility() != newStyle->visibility() || oldStyle->isForceHidden() != newStyle->isForceHidden());
+        if (oldStyle->usedZIndex() != newStyle->usedZIndex() || oldStyle->usedContentVisibility() != newStyle->usedContentVisibility() || visibilityChanged) {
             dirtyStackingContextZOrderLists();
             if (isStackingContext())
                 dirtyZOrderLists();
             // Also dirty the parent layer's SVG children list since z-index affects sort order.
-            if (auto* parentLayer = parent(); parentLayer && parentLayer->m_svgData)
+            if (CheckedPtr parentLayer = parent(); parentLayer && parentLayer->m_svgData)
                 parentLayer->dirtyChildrenInDOMOrderForSVG();
         }
 
@@ -6620,11 +6793,11 @@ void RenderLayer::styleChanged(Style::Difference diff, const Style::ComputedStyl
             updateAlwaysIncludedInZOrderLists();
 
         // Visibility and scrollability are input to canUseCompositedScrolling().
-        if (m_scrollableArea) {
+        if (CheckedPtr scrollableArea = m_scrollableArea) {
             if (oldStyle->writingMode() != renderer().style().writingMode())
-                m_scrollableArea->invalidateScrollCornerRect({ });
+                scrollableArea->invalidateScrollCornerRect({ });
             if (visibilityChanged || oldStyle->isOverflowVisible() != renderer().style().isOverflowVisible())
-                m_scrollableArea->computeHasCompositedScrollableOverflow(diff <= Style::DifferenceResult::RepaintLayer ? LayoutUpToDate::Yes : LayoutUpToDate::No);
+                scrollableArea->computeHasCompositedScrollableOverflow(diff <= Style::DifferenceResult::RepaintLayer ? LayoutUpToDate::Yes : LayoutUpToDate::No);
         }
 
         if (oldStyle->isOverflowVisible() != renderer().style().isOverflowVisible())
@@ -6642,9 +6815,9 @@ void RenderLayer::styleChanged(Style::Difference diff, const Style::ComputedStyl
         }
     }
 
-    if (m_scrollableArea) {
-        m_scrollableArea->createOrDestroyMarquee();
-        m_scrollableArea->updateScrollbarsAfterStyleChange(oldStyle);
+    if (CheckedPtr scrollableArea = m_scrollableArea) {
+        scrollableArea->createOrDestroyMarquee();
+        scrollableArea->updateScrollbarsAfterStyleChange(oldStyle);
     }
     // Overlay scrollbars can make this layer self-painting so we need
     // to recompute the bit once scrollbars have been updated.
@@ -6656,19 +6829,19 @@ void RenderLayer::styleChanged(Style::Difference diff, const Style::ComputedStyl
         if (!m_reflection)
             createReflection();
         else
-            m_reflection->setStyle(createReflectionStyle());
+            protect(m_reflection)->setStyle(createReflectionStyle());
     }
     
     // FIXME: Need to detect a swap from custom to native scrollbars (and vice versa).
-    if (m_scrollableArea)
-        m_scrollableArea->updateAllScrollbarRelatedStyle();
+    if (CheckedPtr scrollableArea = m_scrollableArea)
+        scrollableArea->updateAllScrollbarRelatedStyle();
 
     updateDescendantDependentFlags();
     updateBlendMode();
     updateFiltersAfterStyleChange(diff, oldStyle);
     clearClipRects();
 
-    compositor().layerStyleChanged(diff, *this, oldStyle);
+    protect(compositor())->layerStyleChanged(diff, *this, oldStyle);
 
     updateTransform();
     updateFilterPaintingStrategy();
@@ -7125,6 +7298,7 @@ TextStream& operator<<(TextStream& ts, PaintBehavior behavior)
     case PaintBehavior::DraggableSnapshot: ts << "DraggableSnapshot"_s; break;
     case PaintBehavior::IncludeDocumentMarkers: ts << "IncludeDocumentMarkers"_s; break;
     case PaintBehavior::FastAndLowQualityFilters: ts << "FastAndLowQualityFilters"_s; break;
+    case PaintBehavior::RecordCanvasDrawable: ts << "RecordCanvasDrawable"_s; break;
     }
 
     return ts;

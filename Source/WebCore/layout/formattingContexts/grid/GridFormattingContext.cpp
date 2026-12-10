@@ -104,6 +104,60 @@ static LeadingImplicitTracks computeLeadingImplicitTracks(const LogicalGridItems
     };
 }
 
+struct GridItemPlacementResult {
+    GridAreas gridAreas;
+    size_t columnsCount { 0 };
+    size_t rowsCount { 0 };
+};
+
+// https://drafts.csswg.org/css-grid-1/#auto-placement-algo
+// "To aid in clarity, this algorithm is written with the assumption that grid-auto-flow has row specified.
+// If it is instead set to column, swap all mentions of rows and columns, inline and block, etc. in this algorithm."
+static GridAutoFlowRelativeItemPositions gridAutoFlowRelativeItemPositions(const LogicalGridItems& logicalGridItems, GridAutoFlowDirection direction)
+{
+    bool isColumnFlow = direction == GridAutoFlowDirection::Column;
+    return logicalGridItems.map([&](auto& gridItem) {
+        CheckedRef gridItemStyle = gridItem->style();
+
+        auto gridItemColumnStart = gridItemStyle->gridItemColumnStart();
+        auto gridItemColumnEnd = gridItemStyle->gridItemColumnEnd();
+        auto gridItemRowStart = gridItemStyle->gridItemRowStart();
+        auto gridItemRowEnd = gridItemStyle->gridItemRowEnd();
+
+        return GridAutoFlowRelativeItemPosition {
+            gridItem,
+            isColumnFlow ? gridItemRowStart : gridItemColumnStart,
+            isColumnFlow ? gridItemRowEnd : gridItemColumnEnd,
+            isColumnFlow ? gridItemColumnStart : gridItemRowStart,
+            isColumnFlow ? gridItemColumnEnd : gridItemRowEnd
+        };
+    });
+}
+
+static GridAutoFlowRelativeTrackCounts gridAutoFlowRelativeTrackCounts(size_t columnsCount, size_t rowsCount, GridAutoFlowDirection direction)
+{
+    if (direction == GridAutoFlowDirection::Column)
+        return { rowsCount, columnsCount };
+    return { columnsCount, rowsCount };
+}
+
+static GridItemPlacementResult gridItemPlacementResultFromGridAutoFlowRelative(GridAutoFlowRelativePlacementResult&& placementResult, GridAutoFlowDirection direction)
+{
+    bool isColumnFlow = direction == GridAutoFlowDirection::Column;
+    auto gridAreas = WTF::map(WTF::move(placementResult.gridAreas), [&](std::pair<UnplacedGridItem, GridAutoFlowRelativeAreaLines>&& flowRelativeGridArea) {
+        auto& [item, flowRelativeLines] = flowRelativeGridArea;
+        auto lines = isColumnFlow
+            ? GridAreaLines { flowRelativeLines.autoFlowStartLine, flowRelativeLines.autoFlowEndLine, flowRelativeLines.nonAutoFlowStartLine, flowRelativeLines.nonAutoFlowEndLine }
+            : GridAreaLines { flowRelativeLines.nonAutoFlowStartLine, flowRelativeLines.nonAutoFlowEndLine, flowRelativeLines.autoFlowStartLine, flowRelativeLines.autoFlowEndLine };
+        return std::pair { WTF::move(item), lines };
+    });
+
+    auto& trackCounts = placementResult.trackCounts;
+    auto columnsCount = isColumnFlow ? trackCounts.autoFlowTracksCount : trackCounts.nonAutoFlowTracksCount;
+    auto rowsCount = isColumnFlow ? trackCounts.nonAutoFlowTracksCount : trackCounts.autoFlowTracksCount;
+    return { WTF::move(gridAreas), columnsCount, rowsCount };
+}
+
 static Style::GridTrackSizes gridAutoTrackSizesWithPercentagesConvertedToAuto(const Style::GridTrackSizes& gridAutoTrackSizes)
 {
     return Style::GridTrackSizes { Style::GridTrackSizeList::map(gridAutoTrackSizes, GridLayoutUtils::trackSizeWithPercentagesConvertedToAuto) };
@@ -290,6 +344,32 @@ static UsedTrackPositions computeUsedTrackPositions(UsedTrackSizes&& usedTrackSi
     };
 }
 
+static LayoutUnit usedGapValue(const Style::GapGutter& gap, const Style::ComputedStyle& style)
+{
+    if (gap.isNormal())
+        return { };
+
+    // Only handle fixed length gaps for now
+    if (auto fixedGap = gap.tryFixed())
+        return Style::evaluate<LayoutUnit>(*fixedGap, 0_lu, style.usedZoomForLength());
+
+    ASSERT_NOT_REACHED();
+    return { };
+}
+
+static std::optional<LayoutUnit> blockAxisBaselineForGridItem(const ElementBox& gridItemBox, const WritingMode& gridItemWritingMode, const WritingMode& gridWritingMode,
+    Style::BaselineAlignmentPreferenceKind baselineAlignmentPreference, const IntegrationUtils& integrationUtils)
+{
+    // An item orthogonal to the grid has no baseline set in the grid's block axis.
+    // https://drafts.csswg.org/css-align-3/#baseline-export
+    if (gridItemWritingMode.isOrthogonal(gridWritingMode))
+        return { };
+
+    if (baselineAlignmentPreference == Style::BaselineAlignmentPreferenceKind::First)
+        return integrationUtils.firstLineBaselineForGridItem(gridItemBox);
+    return integrationUtils.lastLineBaselineForGridItem(gridItemBox);
+}
+
 GridLayoutResult GridFormattingContext::layout(GridLayoutConstraints layoutConstraints)
 {
     auto logicalGridItems = constructLogicalGridItems(root());
@@ -331,7 +411,12 @@ GridLayoutResult GridFormattingContext::layout(GridLayoutConstraints layoutConst
 
     // https://drafts.csswg.org/css-grid-1/#layout-algorithm
     // 1. Run the Grid Item Placement Algorithm to resolve the placement of all grid items in the grid.
-    auto gridItemPlacementResult = GridItemPlacer { autoFlowOptions }.placeItems(logicalGridItems, leadingImplicitTracks, gridDefinition.explicitGridTrackSizes.columnsCount(), gridDefinition.explicitGridTrackSizes.rowsCount());
+    auto direction = autoFlowOptions.direction;
+    auto gridAutoFlowRelativePlacementResult = GridItemPlacer { autoFlowOptions.strategy }.placeItems(
+        gridAutoFlowRelativeItemPositions(logicalGridItems, direction),
+        gridAutoFlowRelativeTrackCounts(leadingImplicitTracks.columnsCount, leadingImplicitTracks.rowsCount, direction),
+        gridAutoFlowRelativeTrackCounts(gridDefinition.explicitGridTrackSizes.columnsCount(), gridDefinition.explicitGridTrackSizes.rowsCount(), direction));
+    auto gridItemPlacementResult = gridItemPlacementResultFromGridAutoFlowRelative(WTF::move(gridAutoFlowRelativePlacementResult), direction);
 
     auto& gridAreas = gridItemPlacementResult.gridAreas;
     auto collapsedColumnTracks = gridStyle->gridTemplateColumns().autoRepeatType == AutoRepeatType::Fit ? collapsedColumnTracksList(gridDefinition.explicitGridTrackSizes, leadingImplicitTracks, gridAreas) : BitVector { };
@@ -379,7 +464,7 @@ GridLayoutResult GridFormattingContext::layout(GridLayoutConstraints layoutConst
         rowTrackSizingFunctionsList = WTF::move(resolvedRowTrackSizingFunctionsList);
     }
 
-    auto usedTrackPositions = computeUsedTrackPositions(UsedTrackSizes { usedTrackSizes }, layoutState);
+    auto usedTrackPositions = computeUsedTrackPositions(WTF::move(usedTrackSizes), layoutState);
 
     // 4. Lay out the grid items into their respective containing blocks. Each grid area’s
     // width and height are considered definite for this purpose.
@@ -399,12 +484,14 @@ GridLayoutResult GridFormattingContext::layout(GridLayoutConstraints layoutConst
     mapGridItemLocationsToGrid();
     setGridItemGeometries(gridItemRects);
 
+    auto baselines = computeGridContainerBaselines(placedGridItems, gridItemRects);
+
     auto autoRepeatColumnsCount = gridDefinition.explicitGridTrackSizes.columnAutoRepeatTracksIndexes.distance();
     auto autoRepeatRowsCount = gridDefinition.explicitGridTrackSizes.rowAutoRepeatTracksIndexes.distance();
-    return { WTF::move(usedTrackSizes), WTF::move(gridItemRects), usedBlockContentSize,
+    return { WTF::move(usedTrackPositions), WTF::move(gridItemRects), usedBlockContentSize,
         autoRepeatColumnsCount, autoRepeatRowsCount,
         leadingImplicitTracks.columnsCount, leadingImplicitTracks.rowsCount,
-        layoutState.collapsedColumnTracksList, layoutState.collapsedRowTracksList };
+        layoutState.collapsedColumnTracksList, layoutState.collapsedRowTracksList, baselines };
 }
 
 PlacedGridItems GridFormattingContext::constructPlacedGridItems(const GridAreas& gridAreas) const
@@ -447,6 +534,21 @@ void GridFormattingContext::setGridItemGeometries(const GridItemRects& gridItemR
 
         boxGeometry.setContentBoxSize({ contentBoxInlineSize, contentBoxBlockSize });
     }
+}
+
+// https://drafts.csswg.org/css-grid-2/#grid-baselines
+GridContainerBaselines GridFormattingContext::computeGridContainerBaselines(const PlacedGridItems& placedGridItems, const GridItemRects& gridItemRects) const
+{
+    ASSERT(gridItemRects.size() == placedGridItems.size());
+    auto gridItems = gridItemRects.map([](auto& gridItemRect) {
+        auto& borderBoxRect = gridItemRect.borderBoxRect;
+        return GridContainerBaselineItem { gridItemRect.lineNumbersForGridArea, borderBoxRect.y(), borderBoxRect.height() };
+    });
+
+    return GridContainerBaselineResolver::resolve(gridItems.span(), [&](size_t gridItemIndex, Style::BaselineAlignmentPreferenceKind baselineAlignmentPreference) {
+        auto& gridItem = placedGridItems[gridItemIndex];
+        return blockAxisBaselineForGridItem(gridItem.layoutBox(), gridItem.writingMode(), writingMode(), baselineAlignmentPreference, integrationUtils());
+    });
 }
 
 IntrinsicWidthSizingPath GridFormattingContext::classifyIntrinsicWidthSizingPath() const
@@ -503,7 +605,12 @@ GridFormattingContext::IntrinsicWidths GridFormattingContext::computeIntrinsicWi
     // https://drafts.csswg.org/css-grid-1/#layout-algorithm
     // 1. Run the Grid Item Placement Algorithm to resolve the placement of all grid items in the grid.
     // The placement does not depend on the axis constraints, so it is shared by both intrinsic sizing scenarios.
-    auto gridItemPlacementResult = GridItemPlacer { autoFlowOptions }.placeItems(logicalGridItems, leadingImplicitTracks, gridDefinition.explicitGridTrackSizes.columnsCount(), gridDefinition.explicitGridTrackSizes.rowsCount());
+    auto direction = autoFlowOptions.direction;
+    auto gridAutoFlowRelativePlacementResult = GridItemPlacer { autoFlowOptions.strategy }.placeItems(
+        gridAutoFlowRelativeItemPositions(logicalGridItems, direction),
+        gridAutoFlowRelativeTrackCounts(leadingImplicitTracks.columnsCount, leadingImplicitTracks.rowsCount, direction),
+        gridAutoFlowRelativeTrackCounts(gridDefinition.explicitGridTrackSizes.columnsCount(), gridDefinition.explicitGridTrackSizes.rowsCount(), direction));
+    auto gridItemPlacementResult = gridItemPlacementResultFromGridAutoFlowRelative(WTF::move(gridAutoFlowRelativePlacementResult), direction);
     auto& gridAreas = gridItemPlacementResult.gridAreas;
     auto collapsedColumnTracks = gridStyle->gridTemplateColumns().autoRepeatType == AutoRepeatType::Fit ? collapsedColumnTracksList(gridDefinition.explicitGridTrackSizes, leadingImplicitTracks, gridAreas) : BitVector { };
     auto collapsedRowTracks = gridStyle->gridTemplateRows().autoRepeatType == AutoRepeatType::Fit ? collapsedRowTracksList(gridDefinition.explicitGridTrackSizes, leadingImplicitTracks, gridAreas) : BitVector { };

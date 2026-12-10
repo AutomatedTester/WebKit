@@ -31,6 +31,8 @@
 
 namespace WebCore {
 
+class MIMEType;
+
 struct TypeExtensionPair {
     ASCIILiteral type;
     ASCIILiteral extension;
@@ -58,6 +60,7 @@ public:
     WEBCORE_EXPORT static Vector<String> extensionsForMIMEType(const String& type);
     WEBCORE_EXPORT static String preferredExtensionForMIMEType(const String& type);
     WEBCORE_EXPORT static String mediaMIMETypeForExtension(StringView extension);
+    static std::optional<MIMEType> mediaMIMETypeForURL(const URL&);
 
     WEBCORE_EXPORT static String mimeTypeForPath(StringView);
 
@@ -72,6 +75,11 @@ public:
 
     // Check to see if a MIME type is suitable for being encoded.
     WEBCORE_EXPORT static bool isSupportedImageMIMETypeForEncoding(const String& mimeType);
+
+    // The type a canvas serializes its bitmap as for a requested type: the requested type in ASCII lowercase
+    // if it can be encoded, otherwise image/png.
+    // https://html.spec.whatwg.org/multipage/canvas.html#a-serialisation-of-the-bitmap-as-a-file
+    WEBCORE_EXPORT static String imageMIMETypeForEncoding(const String& requestedMIMEType);
 
     // Check to see if a MIME type is suitable for being loaded as a JavaScript or JSON resource.
     NODELETE WEBCORE_EXPORT static bool isSupportedJavaScriptMIMEType(StringView mimeType);

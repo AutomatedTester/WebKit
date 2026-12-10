@@ -193,6 +193,10 @@ accessibility/isolated-tree/dismiss-action-returns-whether-keyevent-handled.html
 fast/events/touch [ Skip ]
 imported/w3c/web-platform-tests/touch-events [ Skip ]
 
+# These tests drive touch gestures with UIScriptController::liftUpAtPoint(), which is only implemented on iOS.
+http/tests/security/model-element/model-element-determines-if-scroll-gesture-updates-position-information-cross-site-frames.html [ Skip ]
+http/tests/security/model-element/model-element-stage-mode-in-iframes.html [ Skip ]
+
 # No button tracked
 fast/events/mouseover-button.html [ Skip ]
 
@@ -648,7 +652,6 @@ webkit.org/b/158836 imported/w3c/web-platform-tests/encrypted-media/clearkey-mp4
 webkit.org/b/158836 imported/w3c/web-platform-tests/encrypted-media/clearkey-mp4-playback-retrieve-persistent-usage-record.https.html [ Failure ]
 webkit.org/b/158836 imported/w3c/web-platform-tests/encrypted-media/clearkey-mp4-playback-temporary-clear-encrypted.https.html [ Failure ]
 webkit.org/b/158836 imported/w3c/web-platform-tests/encrypted-media/clearkey-mp4-playback-temporary-multikey-sequential-readyState.https.html [ Failure ]
-webkit.org/b/158836 imported/w3c/web-platform-tests/encrypted-media/clearkey-mp4-requestmediakeysystemaccess.https.html [ Failure ]
 webkit.org/b/158836 imported/w3c/web-platform-tests/encrypted-media/clearkey-mp4-reset-src-after-setmediakeys.https.html [ Failure ]
 webkit.org/b/158836 imported/w3c/web-platform-tests/encrypted-media/clearkey-mp4-syntax-mediakeys.https.html [ Failure ]
 webkit.org/b/158836 imported/w3c/web-platform-tests/encrypted-media/clearkey-mp4-unique-origin.https.html [ Failure ]
@@ -952,7 +955,7 @@ webkit.org/b/181832 inspector/unit-tests/throttler.html [ Pass Failure ]
 webkit.org/b/161361 inspector/unit-tests/yieldable-task.html [ Pass Failure ]
 webkit.org/b/169228 inspector/worker/console-basic.html [ Pass Timeout ]
 webkit.org/b/164872 inspector/worker/debugger-multiple-targets-pause.html [ Pass Failure Timeout ]
-webkit.org/b/167203 inspector/worker/debugger-shared-breakpoint.html [ Pass Failure Timeout ]
+webkit.org/b/167203 inspector/worker/debugger-shared-breakpoint.html [ Pass Failure ]
 webkit.org/b/155607 inspector/heap/imported-snapshot.html [ Pass Failure Timeout ]
 webkit.org/b/155607 inspector/heap/snapshot.html [ Pass Failure ]
 webkit.org/b/143719 inspector/console/console-api.html [ Pass Timeout ]
@@ -965,6 +968,7 @@ webkit.org/b/302413 inspector/timeline/timeline-event-TimerInstall.html [ Skip ]
 inspector/timeline/timeline-recording-multiple-targets.html [ Pass ]
 inspector/timeline/timeline-recording-stop-waiting.html [ Pass ]
 inspector/timeline/timeline-recording-programmatic-capture-breakpoints.html [ Pass ]
+inspector/timeline/timeline-recording-stop-waiting-late-events.html [ Pass ]
 webkit.org/b/191539 http/tests/inspector/network/resource-security-connection.html [ Skip ]
 
 # Touch events are not enabled on Mac
@@ -1115,8 +1119,6 @@ http/tests/media/video-served-as-text-with-type.html [ Skip ]
 webkit.org/b/168132 http/tests/xmlhttprequest/simple-cross-origin-progress-events.html [ Pass Timeout ]
 
 webkit.org/b/169838 [ Release ] fast/workers/worker-close-more.html [ Pass Timeout ]
-
-webkit.org/b/158420 http/tests/navigation/redirect-to-fragment2.html [ Failure ]
 
 webkit.org/b/168390 fast/images/slower-animation-than-decoding-image.html [ Pass Failure ]
 
@@ -2316,6 +2318,9 @@ imported/w3c/web-platform-tests/fetch/h1-parsing/lone-cr.window.html [ Pass Fail
 imported/w3c/web-platform-tests/digital-credentials/allow-attribute-with-get.https.html [ Pass Failure ]
 webkit.org/b/332651 imported/w3c/web-platform-tests/digital-credentials/protocol-filtering-openid4vp.https.html [ Failure ]
 webkit.org/b/332651 imported/w3c/web-platform-tests/digital-credentials/webdriver/get-openid4vp.https.html [ Failure ]
+webkit.org/b/332651 imported/w3c/web-platform-tests/digital-credentials/get-openid4vp-request-validation.https.html [ Failure ]
+webkit.org/b/332651 imported/w3c/web-platform-tests/digital-credentials/initial-about-blank-navigation.https.html [ Failure ]
+webkit.org/b/332651 imported/w3c/web-platform-tests/digital-credentials/user-agent-allows-protocol.https.html [ Failure ]
 imported/w3c/web-platform-tests/cookies/name/name-ctl.html [ Pass Failure ]
 imported/w3c/web-platform-tests/cookies/value/value-ctl.html [ Pass Failure ]
 http/tests/inspector/network/xhr-response-body.html [ Pass Failure ]
@@ -2482,9 +2487,6 @@ imported/w3c/web-platform-tests/css/filter-effects/backdrop-filter-plus-filter-2
 # rdar://177432726 ([macOS 27] fast/mediastream/stream-switch.html is a flaky text failure)
 [ Tahoe+ ] fast/mediastream/stream-switch.html [ Pass Failure Crash ]
 
-# rdar://179279626 ([macOS 26.x and later] http/tests/inspector/target/pause-on-inline-debugger-statement.html is a flaky Crash Timeout)
-[ Tahoe+ ] http/tests/inspector/target/pause-on-inline-debugger-statement.html [ Pass Crash Timeout ]
-
 # rdar://184139090 ([macOS 27] fast/mediastream/mediastreamtrack-video-frameRate-clone-increasing.html is a flaky test failure)
 [ Tahoe+ ] fast/mediastream/mediastreamtrack-video-frameRate-clone-increasing.html [ Pass Failure ]
 
@@ -2514,6 +2516,8 @@ webkit.org/b/328460 [ Sequoia Tahoe ] http/wpt/webcodecs/audio-decoder-channel-o
 webkit.org/b/329245 [ Sequoia ] webgl/video-formats/upload-path-av1-420-bt709-videorange.html [ Failure ]
 webkit.org/b/329239 webkit.org/b/329245 [ Sequoia ] webgl/video-formats/upload-path-h264-rgb.html [ Failure ]
 webkit.org/b/329237 webkit.org/b/329241 webkit.org/b/329244 [ Sequoia ] webgl/video-formats/upload-path-decoder.html [ Failure ]
+# The video element plays AV1 only on Macs with an AV1 hardware decoder.
+webkit.org/b/329245 fast/webcodecs/videoframe-copyto-video-element-av1.html [ Pass Failure ]
 
 webkit.org/b/329245 [ x86_64 ] webgl/video-formats/upload-path-h264-420-bt709-fullrange.html [ Failure ]
 webkit.org/b/329245 [ x86_64 ] webgl/video-formats/upload-path-h264-422-bt709-videorange.html [ Failure ]
@@ -2523,6 +2527,8 @@ webkit.org/b/329245 [ x86_64 ] webgl/video-formats/upload-path-hevc-444-8bit-bt7
 webkit.org/b/322966 webkit.org/b/329234 webkit.org/b/329243 [ x86_64 ] webgl/video-formats/upload-path-hevcvt-alpha-bt709-videorange.html [ Failure ]
 webkit.org/b/329243 [ x86_64 ] webgl/video-formats/upload-path-raw-2vuy-bt709-videorange.html [ Failure ]
 webkit.org/b/322966 webkit.org/b/329234 webkit.org/b/329243 [ x86_64 ] webgl/video-formats/upload-path-raw-bgra.html [ Failure ]
+# 4:4:4 HEVC decodes to BGRA, which copyTo() without a format converts to the colorSpace of the options.
+webkit.org/b/329245 webkit.org/b/333746 [ x86_64 ] fast/webcodecs/videoframe-copyto-video-element-hevc-444.html [ Failure ]
 
 imported/w3c/web-platform-tests/service-workers/cache-storage/cache-add.https.any.html [ Skip ]
 imported/w3c/web-platform-tests/service-workers/cache-storage/cache-add.https.any.serviceworker.html [ Skip ]

@@ -154,15 +154,15 @@ RenderObject* firstContentfulChild(RenderBoxModelObject& renderer)
 
 void RenderBoxModelObject::styleWillChange(Style::Difference diff, const Style::ComputedStyle& newStyle)
 {
-    const Style::ComputedStyle* oldStyle = hasInitializedStyle() ? &style() : nullptr;
+    CheckedPtr oldStyle = hasInitializedStyle() ? &style() : nullptr;
 
     if (oldStyle)
         removeOutOfFlowBoxesIfNeededOnStyleChange(*oldStyle, newStyle);
 
     if (Style::AnchorPositionEvaluator::isAnchor(newStyle))
-        view().registerAnchor(*this);
+        protect(view())->registerAnchor(*this);
     else if (oldStyle && Style::AnchorPositionEvaluator::isAnchor(*oldStyle))
-        view().unregisterAnchor(*this);
+        protect(view())->unregisterAnchor(*this);
 
     RenderLayerModelObject::styleWillChange(diff, newStyle);
 }
@@ -283,11 +283,11 @@ void RenderBoxModelObject::updateFromStyle()
 
     // Set the appropriate bits for a box model object.  Since all bits are cleared in styleWillChange,
     // we only check for bits that could possibly be set to true.
-    const auto& styleToUse = style();
+    CheckedRef styleToUse = style();
     setHasVisibleBoxDecorations(hasVisibleBoxDecorationStyle());
-    setInline(styleToUse.display().isInlineType());
-    setPositionState(styleToUse.position());
-    setHorizontalWritingMode(styleToUse.writingMode().isHorizontal());
+    setInline(styleToUse->display().isInlineType());
+    setPositionState(styleToUse->position());
+    setHorizontalWritingMode(styleToUse->writingMode().isHorizontal());
     setPaintContainmentApplies(shouldApplyPaintContainment());
     if (writingMode().isBlockFlipped())
         view().frameView().setHasFlippedBlockRenderers(true);
@@ -471,10 +471,10 @@ LayoutSize RenderBoxModelObject::relativePositionOffset() const
     };
     auto left = usedStyle.left(availableWidth);
     auto right = usedStyle.right(availableWidth);
-    if (left && (!right || containingBlock->writingMode().isAnyLeftToRight()))
-        offset.setWidth(*left);
-    else if (right)
-        offset.setWidth(-*right);
+    if (!left.isAuto() && (right.isAuto() || containingBlock->writingMode().isAnyLeftToRight()))
+        offset.setWidth(left.value());
+    else if (!right.isAuto())
+        offset.setWidth(-right.value());
 
     // If the containing block of a relatively positioned element does not
     // specify a height, a percentage top or bottom offset should be resolved as
@@ -501,10 +501,10 @@ LayoutSize RenderBoxModelObject::relativePositionOffset() const
         }
         return **containingBlockContentHeight;
     };
-    if (auto top = usedStyle.top(availableHeight))
-        offset.setHeight(*top);
-    else if (auto bottom = usedStyle.bottom(availableHeight))
-        offset.setHeight(-*bottom);
+    if (auto top = usedStyle.top(availableHeight); !top.isAuto())
+        offset.setHeight(top.value());
+    else if (auto bottom = usedStyle.bottom(availableHeight); !bottom.isAuto())
+        offset.setHeight(-bottom.value());
     return offset;
 }
 
@@ -605,10 +605,10 @@ void RenderBoxModelObject::computeStickyPositionConstraints(StickyPositionViewpo
     // Sticky positioned element ignore any override logical width on the containing block (as they don't call
     // containingBlockLogicalWidthForContent). It's unclear whether this is totally fine.
     LayoutBoxExtent minMargin(
-        usedStyle().marginTop(maxWidth).value_or(0_lu),
-        usedStyle().marginRight(maxWidth).value_or(0_lu),
-        usedStyle().marginBottom(maxWidth).value_or(0_lu),
-        usedStyle().marginLeft(maxWidth).value_or(0_lu)
+        usedStyle().marginTop(maxWidth).valueOrZero(),
+        usedStyle().marginRight(maxWidth).valueOrZero(),
+        usedStyle().marginBottom(maxWidth).valueOrZero(),
+        usedStyle().marginLeft(maxWidth).valueOrZero()
     );
 
     // Compute the container-relative area within which the sticky element is allowed to move.
@@ -661,23 +661,23 @@ void RenderBoxModelObject::computeStickyPositionConstraints(StickyPositionViewpo
     auto constrainingWidth = LayoutUnit { constrainingRect.width() };
     auto constrainingHeight = LayoutUnit { constrainingRect.height() };
 
-    if (auto left = usedStyle.left(constrainingWidth)) {
-        constraints.setLeftOffset(left->toFloat());
+    if (auto left = usedStyle.left(constrainingWidth); !left.isAuto()) {
+        constraints.setLeftOffset(left.value().toFloat());
         constraints.addAnchorEdge(ViewportConstraints::AnchorEdgeLeft);
     }
 
-    if (auto right = usedStyle.right(constrainingWidth)) {
-        constraints.setRightOffset(right->toFloat());
+    if (auto right = usedStyle.right(constrainingWidth); !right.isAuto()) {
+        constraints.setRightOffset(right.value().toFloat());
         constraints.addAnchorEdge(ViewportConstraints::AnchorEdgeRight);
     }
 
-    if (auto top = usedStyle.top(constrainingHeight)) {
-        constraints.setTopOffset(top->toFloat());
+    if (auto top = usedStyle.top(constrainingHeight); !top.isAuto()) {
+        constraints.setTopOffset(top.value().toFloat());
         constraints.addAnchorEdge(ViewportConstraints::AnchorEdgeTop);
     }
 
-    if (auto bottom = usedStyle.bottom(constrainingHeight)) {
-        constraints.setBottomOffset(bottom->toFloat());
+    if (auto bottom = usedStyle.bottom(constrainingHeight); !bottom.isAuto()) {
+        constraints.setBottomOffset(bottom.value().toFloat());
         constraints.addAnchorEdge(ViewportConstraints::AnchorEdgeBottom);
     }
 
@@ -761,27 +761,6 @@ LayoutUnit RenderBoxModelObject::offsetLeft() const
 LayoutUnit RenderBoxModelObject::offsetTop() const
 {
     return adjustedPositionRelativeToOffsetParent(firstFragmentBorderBoxRect().location()).y();
-}
-
-void RenderBoxModelObject::paintMaskForTextFillBox(GraphicsContext& context, const FloatRect& paintRect, const InlineIterator::InlineBoxIterator& inlineBox, const LayoutRect& scrolledPaintRect)
-{
-    // Now add the text to the clip. We do this by painting using a special paint phase that signals to
-    // the painter it should just modify the clip.
-    PaintInfo maskInfo(context, LayoutRect { paintRect }, PaintPhase::TextClip, PaintBehavior::ForceBlackText);
-    if (inlineBox) {
-        auto paintOffset = scrolledPaintRect.location() - toLayoutSize(LayoutPoint(inlineBox->blockStartRelativePhysicalRect().location()));
-
-        for (auto& box : inlineBox->leafDescendants()) {
-            if (!box.isText())
-                continue;
-            Paint::TextBoxPainter { box.inlineContent(), box.displayBox(), protect(box.displayBox().style()), maskInfo, paintOffset }.paint();
-        }
-        return;
-    }
-
-    auto* renderBox = dynamicDowncast<RenderBox>(*this);
-    auto localOffset = renderBox ? renderBox->locationOffset() : LayoutSize();
-    Paint::paint(*this, maskInfo, scrolledPaintRect.location() - localOffset);
 }
 
 LayoutSize RenderBoxModelObject::calculateImageIntrinsicDimensions(const Style::Image& image, const ImageSizingContext& sizing, ScaleByUsedZoom scaleByUsedZoom) const
@@ -949,7 +928,7 @@ public:
     void addDescendant(const RenderBoxModelObject& containingBlock, RenderBox& outOfFlowDescendant)
     {
         // Protect against double insert where a descendant would end up with multiple containing blocks.
-        auto previousContainingBlock = m_containerMap.get(outOfFlowDescendant);
+        CheckedPtr previousContainingBlock = m_containerMap.get(outOfFlowDescendant);
         if (previousContainingBlock && previousContainingBlock != &containingBlock) {
             if (auto* descendants = m_descendantsMap.get(*previousContainingBlock))
                 descendants->remove(outOfFlowDescendant);
@@ -1013,7 +992,7 @@ public:
         if (!descendants)
             return;
 
-        for (auto& renderer : *descendants)
+        for (CheckedRef renderer : *descendants)
             m_containerMap.remove(renderer);
     }
 
@@ -1069,7 +1048,7 @@ static inline void markRendererAndParentForLayout(RenderBox& renderer)
     renderer.setChildNeedsLayout(MarkingBehavior::OnlyThis);
     if (renderer.shouldInvalidateContentWidths())
         renderer.invalidateContentLogicalWidths(MarkingBehavior::OnlyThis);
-    auto* parentBlock = RenderObject::containingBlockForPositionType(PositionType::Static, renderer);
+    CheckedPtr parentBlock = RenderObject::containingBlockForPositionType(PositionType::Static, renderer);
     if (!parentBlock) {
         ASSERT_NOT_REACHED();
         return;
@@ -1200,42 +1179,42 @@ auto RenderBoxModelObject::computeVisibleRectsUsingPaintOffset(const RepaintRect
 
 LayoutUnit RenderBoxModelObject::marginTop() const
 {
-    return usedStyle().marginTop(ReferenceSize::ContainingBlockLogicalWidth).value_or(0_lu);
+    return usedStyle().marginTop(ReferenceSize::ContainingBlockLogicalWidth).valueOrZero();
 }
 
 LayoutUnit RenderBoxModelObject::marginBottom() const
 {
-    return usedStyle().marginBottom(ReferenceSize::ContainingBlockLogicalWidth).value_or(0_lu);
+    return usedStyle().marginBottom(ReferenceSize::ContainingBlockLogicalWidth).valueOrZero();
 }
 
 LayoutUnit RenderBoxModelObject::marginLeft() const
 {
-    return usedStyle().marginLeft(ReferenceSize::ContainingBlockLogicalWidth).value_or(0_lu);
+    return usedStyle().marginLeft(ReferenceSize::ContainingBlockLogicalWidth).valueOrZero();
 }
 
 LayoutUnit RenderBoxModelObject::marginRight() const
 {
-    return usedStyle().marginRight(ReferenceSize::ContainingBlockLogicalWidth).value_or(0_lu);
+    return usedStyle().marginRight(ReferenceSize::ContainingBlockLogicalWidth).valueOrZero();
 }
 
 LayoutUnit RenderBoxModelObject::marginBefore(const WritingMode writingMode) const
 {
-    return usedStyle().marginBefore(writingMode, ReferenceSize::ContainingBlockLogicalWidth).value_or(0_lu);
+    return usedStyle().marginBefore(writingMode, ReferenceSize::ContainingBlockLogicalWidth).valueOrZero();
 }
 
 LayoutUnit RenderBoxModelObject::marginAfter(const WritingMode writingMode) const
 {
-    return usedStyle().marginAfter(writingMode, ReferenceSize::ContainingBlockLogicalWidth).value_or(0_lu);
+    return usedStyle().marginAfter(writingMode, ReferenceSize::ContainingBlockLogicalWidth).valueOrZero();
 }
 
 LayoutUnit RenderBoxModelObject::marginStart(const WritingMode writingMode) const
 {
-    return usedStyle().marginStart(writingMode, ReferenceSize::ContainingBlockLogicalWidth).value_or(0_lu);
+    return usedStyle().marginStart(writingMode, ReferenceSize::ContainingBlockLogicalWidth).valueOrZero();
 }
 
 LayoutUnit RenderBoxModelObject::marginEnd(const WritingMode writingMode) const
 {
-    return usedStyle().marginEnd(writingMode, ReferenceSize::ContainingBlockLogicalWidth).value_or(0_lu);
+    return usedStyle().marginEnd(writingMode, ReferenceSize::ContainingBlockLogicalWidth).valueOrZero();
 }
 
 LayoutRect RenderBoxModelObject::firstFragmentBorderBoxRect() const
@@ -1544,6 +1523,40 @@ void RenderBoxModelObject::boundingRects(Vector<LayoutRect>& rects, const Layout
     }
 }
 
+#if ENABLE(SPATIAL_PORTAL)
+static bool applySpatialPortalProjectionToVisibleRects(const RenderBoxModelObject& renderer, const RenderElement& localContainer, const LayoutSize& locationOffset, RenderObject::RepaintRects& adjustedRects, VisibleRectState& state)
+{
+    if (!renderer.hasLayer())
+        return false;
+
+    CheckedPtr ownLayer = renderer.layer();
+    CheckedPtr containerLayer = localContainer.enclosingLayer();
+    if (!ownLayer || !containerLayer)
+        return false;
+
+    auto portalProjection = ownLayer->hostedPortalContentProjection(*containerLayer);
+    if (!portalProjection)
+        return false;
+
+    if (renderer.style().position() == PositionType::Fixed)
+        state.hasPositionFixedDescendant = true;
+    LayoutSize scrollOffset;
+    if (CheckedPtr containerBox = dynamicDowncast<RenderBox>(localContainer))
+        scrollOffset = toLayoutSize(containerBox->scrollPosition());
+    auto offsetInContainer = locationOffset - scrollOffset;
+    TransformationMatrix transform;
+    if (renderer.shouldUseTransformFromContainer(&localContainer))
+        renderer.getTransformFromContainer(offsetInContainer, transform, ownLayer->ignoresParentPerspectiveInSpatialPortalScene() ? RenderObject::IncludePerspective::No : RenderObject::IncludePerspective::Yes);
+    else
+        transform.translate(offsetInContainer.width(), offsetInContainer.height());
+    transform = *portalProjection * transform;
+    if (!scrollOffset.isZero())
+        transform.translateRight(scrollOffset.width(), scrollOffset.height());
+    adjustedRects.transform(transform, renderer.document().deviceScaleFactor());
+    return true;
+}
+#endif
+
 auto RenderBoxModelObject::computeVisibleRectsInContainer(const RepaintRects& rects, const RenderLayerModelObject* container, const VisibleRectContext& context, VisibleRectState state) const -> std::optional<RepaintRects>
 {
     // The rect we compute at each step is shifted by our x/y offset in the parent container's coordinate space.
@@ -1610,26 +1623,35 @@ auto RenderBoxModelObject::computeVisibleRectsInContainer(const RepaintRects& re
                 return fragment->computeVisibleRectsInContainer(adjustedRects, container, context, state);
             }
         }
-
-        // We are now in our parent container's coordinate space. Apply our transform to obtain a bounding box
-        // in the parent's coordinate space that encloses us.
-        if (hasLayer() && layer()->isTransformed()) {
-            state.hasPositionFixedDescendant = styleToUse.position() == PositionType::Fixed;
-            adjustedRects.transform(protect(layer())->currentTransform(), document().deviceScaleFactor());
-        } else if (styleToUse.position() == PositionType::Fixed)
-            state.hasPositionFixedDescendant = true;
     }
 
-    adjustedRects.move(locationOffset);
-
     if (styleToUse.hasOutOfFlowPosition() && localContainer->isInlineBox())
-        adjustedRects.move(toLayoutSize(downcast<RenderBoxModelObject>(*localContainer).blockStartRelativeFirstFragmentBorderBoxRect().location()));
+        locationOffset += toLayoutSize(downcast<RenderBoxModelObject>(*localContainer).blockStartRelativeFirstFragmentBorderBoxRect().location());
     else if (styleToUse.hasInFlowPosition() && layer()) {
         // Apply the in-flow position offset when invalidating a rectangle. The layer
         // is translated, but the renderer isn't, so we need to do this to get the
         // right dirty rect. Since this is called from RenderObject::setStyle, the in-flow position
         // flag on the RenderObject has been cleared, so use the one on the style().
-        adjustedRects.move(layer()->offsetForInFlowPosition());
+        locationOffset += layer()->offsetForInFlowPosition();
+    }
+
+    bool appliedPortalProjection = false;
+#if ENABLE(SPATIAL_PORTAL)
+    if (box)
+        appliedPortalProjection = applySpatialPortalProjectionToVisibleRects(*this, *localContainer, locationOffset, adjustedRects, state);
+#endif
+    if (!appliedPortalProjection) {
+        if (box) {
+            // We are now in our parent container's coordinate space. Apply our transform to obtain a bounding box
+            // in the parent's coordinate space that encloses us.
+            if (hasLayer() && layer()->isTransformed()) {
+                state.hasPositionFixedDescendant = styleToUse.position() == PositionType::Fixed;
+                adjustedRects.transform(protect(layer())->currentTransform(), document().deviceScaleFactor());
+            } else if (styleToUse.position() == PositionType::Fixed)
+                state.hasPositionFixedDescendant = true;
+        }
+
+        adjustedRects.move(locationOffset);
     }
 
     if (localContainer->hasNonVisibleOverflow()) {

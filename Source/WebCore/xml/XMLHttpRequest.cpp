@@ -42,9 +42,9 @@
 #include "InspectorInstrumentation.h"
 #include "JSDOMBinding.h"
 #include "LocalDOMWindow.h"
+#include "MIMEType.h"
 #include "MIMETypeRegistry.h"
 #include "MemoryCache.h"
-#include "ParsedContentType.h"
 #include "ResourceError.h"
 #include "ResourceRequest.h"
 #include "ScriptExecutionContext.h"
@@ -86,12 +86,12 @@ enum XMLHttpRequestSendArrayBufferOrView {
 
 static void replaceCharsetInMediaTypeIfNeeded(String& mediaType)
 {
-    auto parsedContentType = ParsedContentType::create(mediaType);
-    if (!parsedContentType || parsedContentType->charset().isEmpty() || equalIgnoringASCIICase(parsedContentType->charset(), "UTF-8"_s))
+    auto mimeType = MIMEType::parse(mediaType);
+    if (!mimeType || mimeType->charset().isEmpty() || equalIgnoringASCIICase(mimeType->charset(), "UTF-8"_s))
         return;
 
-    parsedContentType->setCharset("UTF-8"_s);
-    mediaType = parsedContentType->serialize();
+    mimeType->setCharset("UTF-8"_s);
+    mediaType = mimeType->serialize();
 }
 
 static void logConsoleError(ScriptExecutionContext* context, const String& message, MessageSource source = MessageSource::JS)
@@ -162,7 +162,7 @@ ExceptionOr<Document*> XMLHttpRequest::responseXML()
         Ref document = downcast<Document>(*scriptExecutionContext());
 
         auto mimeType = responseMIMEType();
-        bool isHTML = equalLettersIgnoringASCIICase(mimeType, "text/html"_s);
+        bool isHTML = mimeType == "text/html"_s;
         bool isXML = MIMETypeRegistry::isXMLMIMEType(mimeType);
 
         // The W3C spec requires the final MIME type to be some valid XML type, or text/html.
@@ -507,7 +507,7 @@ ExceptionOr<void> XMLHttpRequest::send(Ref<Blob>&& body)
 
         if (!m_requestHeaders.contains(HTTPHeaderName::ContentType)) {
             const String& blobType = body->type();
-            if (!blobType.isEmpty() && isValidContentType(blobType))
+            if (!blobType.isEmpty() && MIMEType::parse(blobType))
                 m_requestHeaders.set(HTTPHeaderName::ContentType, blobType);
         }
 
@@ -813,7 +813,7 @@ ExceptionOr<void> XMLHttpRequest::overrideMimeType(const String& mimeType)
         return Exception { ExceptionCode::InvalidStateError };
 
     m_mimeTypeOverride = "application/octet-stream"_s;
-    if (isValidContentType(mimeType))
+    if (MIMEType::parse(mimeType))
         m_mimeTypeOverride = mimeType;
 
     return { };
@@ -888,8 +888,8 @@ String XMLHttpRequest::responseMIMEType(FinalMIMEType finalMIMEType) const
         else
             contentType = m_response.mimeType();
     }
-    if (auto parsedContentType = ParsedContentType::create(contentType))
-        return finalMIMEType == FinalMIMEType::Yes ? parsedContentType->serialize() : parsedContentType->mimeType();
+    if (auto mimeType = MIMEType::parse(contentType))
+        return finalMIMEType == FinalMIMEType::Yes ? mimeType->serialize() : mimeType->essence();
     return "text/xml"_s;
 }
 
@@ -1063,7 +1063,7 @@ Ref<TextResourceDecoder> XMLHttpRequest::createDecoder() const
     case ResponseType::Text:
         return TextResourceDecoder::create(TextResourceDecoder::ContentType::PlainText, PAL::UTF8Encoding());
     case ResponseType::Document: {
-        if (equalLettersIgnoringASCIICase(responseMIMEType(), "text/html"_s))
+        if (responseMIMEType() == "text/html"_s)
             return TextResourceDecoder::create(TextResourceDecoder::ContentType::HTML, PAL::UTF8Encoding());
         Ref decoder = TextResourceDecoder::create(TextResourceDecoder::ContentType::XML);
         // Don't stop on encoding errors, unlike it is done for other kinds of XML resources. This matches the behavior of previous WebKit versions, Firefox and Opera.

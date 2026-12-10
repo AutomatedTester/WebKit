@@ -28,10 +28,12 @@
 #include "RenderMultiColumnFlow.h"
 
 #include "HitTestResult.h"
+#include "LineClampUpdater.h"
 #include "LocalFrameViewInlines.h"
 #include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
 #include "RenderIterator.h"
+#include "RenderLayer.h"
 #include "RenderLayoutState.h"
 #include "RenderMultiColumnSet.h"
 #include "RenderMultiColumnSpannerPlaceholder.h"
@@ -127,8 +129,75 @@ void RenderMultiColumnFlow::layout()
             lastSet->endFlow(this, logicalHeight());
         lastSet->expandToEncompassFragmentedFlowContentsIfNeeded();
     }
+    discardOverflowColumnsIfNeeded();
     m_inLayout = false;
     m_lastSetWorkedOn = nullptr;
+}
+
+void RenderMultiColumnFlow::discardOverflowColumnsIfNeeded()
+{
+    // "Additionally, if the box is a multi-column container, any overflow columns are also not rendered, nor is any subsequent content"
+    // https://drafts.csswg.org/css-overflow-4/#discarding-content
+    // FIXME: The content of the flow in and after the overflow columns is only clipped out, so it is still exposed (e.g. to innerText and
+    // accessibility).
+    if (multiColumnBlockFlow()->style().overflowContinue() != OverflowContinue::Discard)
+        return;
+    for (CheckedPtr columnSet = firstMultiColumnSet(); columnSet; columnSet = columnSet->nextSiblingMultiColumnSet()) {
+        if (columnSet->discardOverflowColumns())
+            return;
+    }
+}
+
+bool RenderMultiColumnFlow::isAfterDiscardedOverflowColumns(const RenderBox& columnSetOrSpanner) const
+{
+    if (multiColumnBlockFlow()->style().overflowContinue() != OverflowContinue::Discard)
+        return false;
+    for (CheckedPtr previous = previousColumnSetOrSpannerSiblingOf(&columnSetOrSpanner); previous; previous = previousColumnSetOrSpannerSiblingOf(previous.get())) {
+        if (CheckedPtr columnSet = dynamicDowncast<RenderMultiColumnSet>(*previous); columnSet && columnSet->hasDiscardedOverflowColumns())
+            return true;
+    }
+    return false;
+}
+
+bool RenderMultiColumnFlow::updateDiscardedContent()
+{
+    auto discardedOverflowColumnsLogicalTop = [&] -> std::optional<LayoutUnit> {
+        for (CheckedPtr columnSet = firstMultiColumnSet(); columnSet; columnSet = columnSet->nextSiblingMultiColumnSet()) {
+            if (columnSet->hasDiscardedOverflowColumns())
+                return columnSet->logicalBottomInFragmentedFlow();
+        }
+        return { };
+    }();
+    // "Ignoring any intervening absolutely positioned elements or element closing boundaries, this property affects a line box
+    // that immediately precedes a region break or a clamp point when both participate in the same independent formatting context."
+    // https://drafts.csswg.org/css-overflow-4/#block-ellipsis
+    auto blockEllipsisLineCount = discardedOverflowColumnsLogicalTop ? LineClampUpdater::lineCountBeforeRegionBreak(*this, *discardedOverflowColumnsLogicalTop) : std::nullopt;
+    if (discardedOverflowColumnsLogicalTop == m_discardedOverflowColumnsLogicalTop && blockEllipsisLineCount == m_blockEllipsisLineCount)
+        return false;
+    m_discardedOverflowColumnsLogicalTop = discardedOverflowColumnsLogicalTop;
+    m_blockEllipsisLineCount = blockEllipsisLineCount;
+    return true;
+}
+
+bool RenderMultiColumnFlow::isStaticPositionInDiscardedOverflowColumns(const RenderBox& outOfFlowBox)
+{
+    // "nor is any subsequent content—including any out of flow content whose static position is in or after overflow columns"
+    // https://drafts.csswg.org/css-overflow-4/#discarding-content
+    // The static position is relative to the nearest box ancestor (see staticDistance in PositionedLayoutConstraints).
+    auto staticPositionContainer = [&] -> CheckedPtr<const RenderBox> {
+        for (CheckedPtr<const RenderElement> ancestor = outOfFlowBox.parent(); ancestor; ancestor = ancestor->container()) {
+            if (CheckedPtr box = dynamicDowncast<RenderBox>(*ancestor))
+                return box;
+        }
+        return nullptr;
+    }();
+    if (!staticPositionContainer)
+        return false;
+    CheckedPtr multiColumnFlow = dynamicDowncast<RenderMultiColumnFlow>(staticPositionContainer->enclosingFragmentedFlow());
+    if (!multiColumnFlow || !multiColumnFlow->m_discardedOverflowColumnsLogicalTop)
+        return false;
+    auto staticLogicalTop = multiColumnFlow->offsetFromLogicalTopOfFirstFragment(staticPositionContainer.get()) + outOfFlowBox.layer()->staticBlockPosition();
+    return staticLogicalTop >= *multiColumnFlow->m_discardedOverflowColumnsLogicalTop;
 }
 
 void RenderMultiColumnFlow::addFragmentToThread(RenderFragmentContainer* fragmentContainer)

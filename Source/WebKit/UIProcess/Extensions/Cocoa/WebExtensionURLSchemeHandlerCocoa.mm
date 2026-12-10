@@ -63,7 +63,7 @@ WebExtensionURLSchemeHandler::WebExtensionURLSchemeHandler(WebExtensionControlle
 void WebExtensionURLSchemeHandler::platformStartTask(WebPageProxy& page, WebURLSchemeTask& task)
 {
     auto *operation = [NSBlockOperation blockOperationWithBlock:makeBlockPtr([this, protectedThis = Ref { *this }, task = Ref { task }, page = Ref { page }]() {
-        URL frameDocumentURL = task->frameInfo().request().url();
+        URL frameDocumentURL = task->frameInfo().url();
         URL requestURL = task->request().url();
 
         // A subframe navigation's committed URL is the document being replaced, not the initiator, so we shouldn't use it to authorize the load. Instead, use the parent frame's URL.
@@ -121,7 +121,7 @@ void WebExtensionURLSchemeHandler::platformStartTask(WebPageProxy& page, WebURLS
             loadingExtensionMainFrame = true;
         }
 
-        auto resourceDataResult = extension->resourceDataForPath(requestURL.path().toString());
+        auto resourceDataResult = extension->resourceDataForPath(requestURL.path().toString(), WebExtension::CacheResult::No, WebExtension::SuppressNotFoundErrors::No, WebExtension::AllowInlineResourceURLs::No);
         if (!resourceDataResult) {
             extensionContext->recordErrorIfNeeded(resourceDataResult.error());
             task->didComplete([NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorFileDoesNotExist userInfo:nil]);

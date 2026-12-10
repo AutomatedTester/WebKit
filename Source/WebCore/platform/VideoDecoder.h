@@ -31,10 +31,12 @@
 #include <WebCore/VideoFrame.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/NativePromise.h>
+#include <wtf/WorkQueue.h>
 
 namespace WebCore {
 
 class VideoFrame;
+struct AV1CodecConfigurationRecord;
 
 class VideoDecoder : public ThreadSafeRefCounted<VideoDecoder> {
 public:
@@ -52,6 +54,7 @@ public:
         ProcessIdentity resourceOwner { };
         VideoFrameRotation rotation { VideoFrameRotation::None };
         bool isMirrored { false };
+        RefPtr<WorkQueue> preferredQueue { };
     };
 
     struct DecodedFrame {
@@ -61,17 +64,25 @@ public:
     };
 
     NODELETE static bool isVPXSupported();
+    static bool isAV1Supported(const AV1CodecConfigurationRecord&);
+#if ENABLE(AV1)
+    // Lets the software AV1 decoder output layouts and bit depths other than 8-bit 4:2:0.
+    WEBCORE_EXPORT static void setExtendedAV1SoftwareDecoderEnabled(bool);
+    static bool isExtendedAV1SoftwareDecoderEnabled();
+#endif
 
     using OutputCallback = Function<void(std::expected<DecodedFrame, String>&&)>;
     using CreateResult = std::expected<Ref<VideoDecoder>, String>;
     using CreatePromise = NativePromise<Ref<VideoDecoder>, String>;
     using CreateCallback = Function<void(CreateResult&&)>;
 
-    using CreatorFunction = void(*)(const String&, const Config&, CreateCallback&&, OutputCallback&&);
+    using CreatorFunction = Ref<CreatePromise>(*)(const String&, const Config&, OutputCallback&&);
     NODELETE WEBCORE_EXPORT static void setCreatorCallback(CreatorFunction&&);
 
     static Ref<CreatePromise> create(const String&, const Config&, OutputCallback&&);
-    WEBCORE_EXPORT static void createLocalDecoder(const String&, const Config&, CreateCallback&&, OutputCallback&&);
+#if PLATFORM(COCOA)
+    WEBCORE_EXPORT static Ref<CreatePromise> createSoftwareDecoder(const String&, const Config&, OutputCallback&&);
+#endif
 
     using DecodePromise = NativePromise<void, String>;
     virtual Ref<DecodePromise> decode(VideoEncodedData&&) = 0;

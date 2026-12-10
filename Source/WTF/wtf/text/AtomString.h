@@ -136,9 +136,6 @@ public:
 private:
     explicit AtomString(const char*);
 
-    enum class CaseConvertType { Upper, Lower };
-    template<CaseConvertType> AtomString convertASCIICase() const;
-
     String m_string;
 };
 
@@ -267,6 +264,12 @@ struct StaticAtomString {
 static_assert(sizeof(AtomString) == sizeof(StaticAtomString), "AtomString and StaticAtomString must be the same size!");
 extern WTF_EXPORT_PRIVATE const StaticAtomString nullAtomData;
 extern WTF_EXPORT_PRIVATE const StaticAtomString emptyAtomData;
+
+namespace AtomStrings {
+// Storage is defined in the generated AtomStrings.h. data is declared here because TAPI does not read generated headers.
+struct Storage;
+extern WTF_EXPORT_PRIVATE const Storage data;
+}
 
 inline const AtomString& nullAtom() { SUPPRESS_MEMORY_UNSAFE_CAST return *reinterpret_cast<const AtomString*>(&nullAtomData); }
 inline const AtomString& emptyAtom() { SUPPRESS_MEMORY_UNSAFE_CAST return *reinterpret_cast<const AtomString*>(&emptyAtomData); }

@@ -43,8 +43,8 @@
 #include <WebCore/SecurityOriginData.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/Forward.h>
-#include <wtf/ListHashSet.h>
 #include <wtf/MonotonicTime.h>
+#include <wtf/OrderedHashSet.h>
 #include <wtf/ProcessID.h>
 #include <wtf/SwiftBridging.h>
 #include <wtf/WeakPtr.h>
@@ -52,6 +52,12 @@
 
 #if ENABLE(CONTENT_FILTERING)
 #include <WebCore/ContentFilterUnblockHandler.h>
+#endif
+
+#if PLATFORM(MAC)
+#include <WebCore/FloatRect.h>
+#include <WebCore/PlatformLayerIdentifier.h>
+#include <wtf/MonotonicObjectIdentifier.h>
 #endif
 
 namespace API {
@@ -139,6 +145,11 @@ struct JSHandleInfo;
 struct SharedPreferencesForWebProcess;
 struct WebsitePoliciesData;
 
+#if PLATFORM(MAC)
+struct FindOverlayDataGenerationType;
+using FindOverlayDataGeneration = MonotonicObjectIdentifier<FindOverlayDataGenerationType>;
+#endif
+
 class WebFrameProxy : public API::ObjectImpl<API::Object::Type::Frame>, public IPC::MessageReceiver {
 public:
     static constexpr Seconds unloadEventsExpirationDelay { 1_s };
@@ -189,7 +200,7 @@ public:
 
     void setSpecifiedName(const String& name) { m_frameName = name; }
     const String& frameName() const LIFETIME_BOUND { return m_frameName; }
-    const ListHashSet<Ref<WebFrameProxy>>& childFrames() const LIFETIME_BOUND { return m_childFrames; }
+    const OrderedHashSet<Ref<WebFrameProxy>>& childFrames() const LIFETIME_BOUND { return m_childFrames; }
     WebCore::SecurityOriginData documentSecurityOriginData() const;
 
     const WebCore::CertificateInfo& certificateInfo() const LIFETIME_BOUND { return m_certificateInfo; }
@@ -344,6 +355,20 @@ public:
     const WebCore::FrameViewportInfo& frameViewportInfo() const LIFETIME_BOUND { return m_frameViewportInfo; }
     void setFrameViewportInfo(const WebCore::FrameViewportInfo& viewportInfo) { m_frameViewportInfo = viewportInfo; }
 
+#if PLATFORM(MAC)
+    struct FindOverlayData {
+        WebCore::PlatformLayerIdentifier rootContentsLayerID;
+        Vector<WebCore::FloatRect> matchRects;
+
+        bool operator==(const FindOverlayData&) const = default;
+    };
+    FindOverlayDataGeneration findOverlayDataGeneration() const { return m_findOverlayDataGeneration; }
+    const std::optional<FindOverlayData>& findOverlayData() const LIFETIME_BOUND { return m_findOverlayData; }
+    void setFindOverlayData(WebCore::PlatformLayerIdentifier rootContentsLayerID, Vector<WebCore::FloatRect>&& matchRects);
+    void clearFindOverlayData();
+    unsigned receivedFindOverlayDataCountForTesting() const { return m_receivedFindOverlayDataCount; }
+#endif
+
     void takeSnapshotOfNode(WebCore::JSHandleIdentifier, CompletionHandler<void(std::optional<WebCore::ShareableBitmapHandle>&&)>&&);
 
     void didReceiveMessage(IPC::Connection&, IPC::Decoder&);
@@ -405,7 +430,7 @@ private:
     HashMap<uint64_t, Ref<WebFramePolicyListenerProxy>> m_activeNonNavigationListeners;
     uint64_t m_nextNonNavigationListenerID { 0 };
     WebCore::FrameIdentifier m_frameID;
-    ListHashSet<Ref<WebFrameProxy>> m_childFrames;
+    OrderedHashSet<Ref<WebFrameProxy>> m_childFrames;
     WeakPtr<WebFrameProxy> m_parentFrame;
     RefPtr<ProvisionalFrameProxy> m_provisionalFrame;
 #if ENABLE(CONTENT_FILTERING)
@@ -418,6 +443,11 @@ private:
     std::optional<WebCore::IntRect> m_remoteFrameRect;
     WebCore::FrameGeometrySyncData m_frameGeometry;
     WebCore::FrameViewportInfo m_frameViewportInfo;
+#if PLATFORM(MAC)
+    std::optional<FindOverlayData> m_findOverlayData;
+    FindOverlayDataGeneration m_findOverlayDataGeneration;
+    unsigned m_receivedFindOverlayDataCount { 0 };
+#endif
     WebCore::SandboxFlags m_effectiveSandboxFlags;
     MonotonicTime m_lastActivationTimestamp { -MonotonicTime::infinity() };
     WebCore::ReferrerPolicy m_effectiveReferrerPolicy { WebCore::ReferrerPolicy::EmptyString };

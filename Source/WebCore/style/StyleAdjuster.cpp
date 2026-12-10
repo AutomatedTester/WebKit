@@ -103,6 +103,10 @@
 #include "DocumentFullscreen.h"
 #endif
 
+#if ENABLE(SPATIAL_PORTAL)
+#include "StylePortalTransform.h"
+#endif
+
 #if USE(APPLE_INTERNAL_SDK)
 #include <WebKitAdditions/StyleAdjusterAdditions.cpp>
 #endif
@@ -313,17 +317,6 @@ static std::optional<EventListenerRegionTypePair> simulatedMouseEventListenerReg
 }
 #endif
 
-#if ENABLE(WHEEL_EVENT_REGIONS) || ENABLE(TOUCH_EVENT_REGIONS)
-static bool hasOnlyPassiveListeners(const EventListenerVector& listeners)
-{
-    for (auto& listener : listeners) {
-        if (!listener->isPassive())
-            return false;
-    }
-    return true;
-}
-#endif
-
 OptionSet<EventListenerRegionType> Adjuster::computeEventListenerRegionTypes(const Document& document, const Style::ComputedStyle& style, const EventTarget& eventTarget, OptionSet<EventListenerRegionType> parentTypes)
 {
     auto types = parentTypes;
@@ -363,8 +356,20 @@ OptionSet<EventListenerRegionType> Adjuster::computeEventListenerRegionTypes(con
             if (!regionTypes)
                 continue;
 
+            bool hasListener = false;
+            bool hasActiveListener = false;
+            for (auto& listener : listeners) {
+                if (listener->callback().type() == EventListener::SpatialPortalEventListenerType)
+                    continue;
+                hasListener = true;
+                if (!listener->isPassive())
+                    hasActiveListener = true;
+            }
+            if (!hasListener)
+                continue;
+
             types.add(regionTypes->type);
-            if (!hasOnlyPassiveListeners(listeners))
+            if (hasActiveListener)
                 types.add(regionTypes->nonPassiveType);
         }
     }
@@ -381,6 +386,29 @@ OptionSet<EventListenerRegionType> Adjuster::computeEventListenerRegionTypes(con
         types.add(EventListenerRegionType::NonPassiveTouchMove);
         types.add(EventListenerRegionType::NonPassiveTouchStart);
     }
+#if ENABLE(SPATIAL_PORTAL)
+    if (document.shouldUseTouchEventRegions() && is<Element>(eventTarget) && style.spatial() == SpatialType::Portal && style.portalAction() != PortalActionType::None && style.portalTransform().hasAuto()) {
+        types.add({
+            EventListenerRegionType::TouchCancel,
+            EventListenerRegionType::TouchEnd,
+            EventListenerRegionType::TouchMove,
+            EventListenerRegionType::TouchStart,
+            EventListenerRegionType::NonPassiveTouchEnd,
+            EventListenerRegionType::NonPassiveTouchMove,
+            EventListenerRegionType::NonPassiveTouchStart,
+        });
+        if (document.quirks().shouldDispatchSimulatedMouseEvents(&eventTarget)) {
+            types.add({
+                EventListenerRegionType::MouseDown,
+                EventListenerRegionType::MouseMove,
+                EventListenerRegionType::MouseUp,
+                EventListenerRegionType::NonPassiveMouseDown,
+                EventListenerRegionType::NonPassiveMouseMove,
+                EventListenerRegionType::NonPassiveMouseUp,
+            });
+        }
+    }
+#endif
 #endif
 
 #if ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
@@ -537,6 +565,9 @@ void Adjuster::setOverrideBackgroundColorForTesting(Element& element, std::optio
 
 void Adjuster::adjust(Style::ComputedStyle& style) const
 {
+    if (style.displayVisibility() == DisplayVisibility::None)
+        style.setDisplay(DisplayType::None);
+
     if (style.display() == DisplayType::Contents)
         adjustDisplayContentsStyle(style);
     else if (style.display() != DisplayType::None) {
@@ -570,6 +601,10 @@ void Adjuster::adjust(Style::ComputedStyle& style) const
         // Top layer elements are always position: absolute; unless the position is set to fixed.
         // https://fullscreen.spec.whatwg.org/#new-stacking-layer
         if (m_element != m_document->documentElement() && style.position() != PositionType::Absolute && style.position() != PositionType::Fixed && isInTopLayerOrBackdrop(style, m_element.get()))
+            style.setPosition(PositionType::Absolute);
+
+        // A canvas drawable elements are always position: absolute; unless the position is set to fixed.
+        if (m_element && m_element->isCanvasDrawable() && style.position() != PositionType::Fixed)
             style.setPosition(PositionType::Absolute);
 
         // Absolute/fixed positioned elements, floating elements and the document element need block-like outside display.
@@ -923,7 +958,7 @@ void Adjuster::adjust(Style::ComputedStyle& style) const
         style.setContainIntrinsicHeight(style.containIntrinsicHeight().addingAuto());
     }
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     adjustForAXCustomColorMode(style);
 #endif
 
@@ -1186,17 +1221,6 @@ void Adjuster::adjustForSiteSpecificQuirks(Style::ComputedStyle& style) const
 
     CheckedRef parentStyle = m_parentStyle;
 
-    if (documentQuirks.needsBodyScrollbarWidthNoneDisabledQuirk() && is<HTMLBodyElement>(*m_element)) {
-        if (style.scrollbarWidth() == ScrollbarWidth::None)
-            style.setScrollbarWidth(ScrollbarWidth::Auto);
-    }
-
-    if (documentQuirks.needsYouTubeOverflowScrollQuirk()) {
-        // This turns sidebar scrollable without hover.
-        static MainThreadNeverDestroyed<const AtomString> idValue("guide-inner-content"_s);
-        if (style.overflowY() == Overflow::Hidden && m_element->idForStyleResolution() == idValue)
-            style.setOverflowY(Overflow::Auto);
-    }
     if (documentQuirks.needsGMailOverflowScrollQuirk()) {
         // This turns sidebar scrollable without mouse move event.
         static MainThreadNeverDestroyed<const AtomString> roleValue("navigation"_s);
@@ -1250,14 +1274,6 @@ void Adjuster::adjustForSiteSpecificQuirks(Style::ComputedStyle& style) const
             }
         }
     }
-#if ENABLE(FULLSCREEN_API)
-    if (RefPtr documentFullscreen = m_document->fullscreenIfExists(); documentFullscreen && documentQuirks.needsFullscreenObjectFitQuirk()) {
-        static MainThreadNeverDestroyed<const AtomString> playerClassName("top-player-video-element"_s);
-        bool isFullscreen = documentFullscreen->isFullscreen();
-        if (is<HTMLVideoElement>(*m_element) && isFullscreen && m_element->hasClassName(playerClassName) && style.objectFit() == ObjectFit::Fill)
-            style.setObjectFit(ObjectFit::Contain);
-    }
-#endif
 #endif
 
 #if PLATFORM(IOS_FAMILY)

@@ -52,7 +52,7 @@ enum class PaintPhase : uint16_t {
     ClippingMask                    = 1 << 11,
     EventRegion                     = 1 << 12,
     Accessibility                   = 1 << 13,
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     AXCustomColorCollectBackgrounds = 1 << 14,
     AXCustomColorComputeBackdrops   = 1 << 15,
 #endif
@@ -86,6 +86,7 @@ enum class PaintBehavior : uint32_t {
     DraggableSnapshot                           = 1 << 23,
     IncludeDocumentMarkers                      = 1 << 24,
     FastAndLowQualityFilters                    = 1 << 25,
+    RecordCanvasDrawable                        = 1 << 26,
 };
 
 } // namespace WebCore

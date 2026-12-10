@@ -120,6 +120,7 @@ public:
     void setIndexBuffer(WebGPU::Buffer&, WebGPU::IndexFormat, uint64_t offset, std::optional<uint64_t> size) final;
     void setVertexBuffer(uint32_t slot, WebGPU::Buffer*, uint64_t offset, std::optional<uint64_t> size) final;
     void setBindGroup(uint32_t groupIndex, const WebGPU::BindGroup*, std::optional<std::span<const uint32_t>> dynamicOffsets) final;
+    void setImmediates(uint32_t rangeOffset, std::span<const uint8_t> data) final;
     void makeInvalid(NSString* = nil);
     void makeInvalid(String&& error) final;
     void setLabel(String&&) final;
@@ -165,8 +166,10 @@ private:
     bool storeVertexBufferCountsForValidation(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t baseVertex, uint32_t firstInstance, MTLIndexType, NSUInteger indexBufferOffsetInBytes);
     std::pair<uint32_t, uint32_t> computeMininumVertexInstanceCount(bool& needsValidationLayerWorkaround) const;
     void resetIndexBuffer();
+    void setPipeline(const RenderPipeline&, std::optional<size_t> icbSplitIndex);
     void splitICB(bool needsPipelineReset = true);
     id<MTLIndirectCommandBuffer> makeICB(uint64_t);
+    uint64_t nextICBCommandCount() const;
     void cleanup(bool resetPipeline);
 
     const Ref<Device> m_device;
@@ -186,6 +189,13 @@ private:
     uint64_t m_debugGroupStackSize { 0 };
     uint64_t m_currentCommandIndex { 0 };
     uint64_t m_previousCommandCount { 0 };
+    // The number of commands between the ICB splits that pipeline changes cause, counted while recording so
+    // that finish() can allocate every ICB at its final size. Trimming an oversized ICB instead copies its
+    // commands with copyIndirectCommandBuffer, and the copies render incorrectly on Intel and AMD GPUs.
+    Vector<uint64_t> m_icbCommandCounts;
+    uint64_t m_commandIndexAtLastICBSplit { 0 };
+    size_t m_icbCommandCountsIndex { 0 };
+    uint64_t m_commandsLeftForCurrentICBs { 0 };
     id<MTLRenderPipelineState> m_currentPipelineState { nil };
     id<MTLDepthStencilState> m_depthStencilState { nil };
     MTLCullMode m_cullMode { MTLCullModeNone };
@@ -216,8 +226,12 @@ private:
     NSMutableArray<RenderBundleICBWithResources*> *m_icbArray;
     id<MTLBuffer> m_dynamicOffsetsVertexBuffer { nil };
     id<MTLBuffer> m_dynamicOffsetsFragmentBuffer { nil };
+    id<MTLBuffer> m_immediatesBuffer { nil };
     uint64_t m_vertexDynamicOffset { 0 };
     uint64_t m_fragmentDynamicOffset { 0 };
+    uint64_t m_immediateBufferOffset { 0 };
+    std::array<uint8_t, maxSupportedImmediateSize> m_immediateData { };
+    uint64_t m_setImmediateSlots { 0 };
     Vector<uint64_t> m_fragmentDynamicOffsetsHeaderOffsets;
 
     ThreadSafeWeakPtr<RenderPassEncoder> m_renderPassEncoder;
@@ -229,6 +243,7 @@ private:
     const bool m_stencilReadOnly { false };
     NSString* m_lastErrorString { nil };
     bool m_requiresCommandReplay { false };
+    bool m_replayingCommands { false };
     bool m_finished { false };
     uint32_t m_sampleMask { defaultSampleMask };
     float m_minDepth { 0.f };

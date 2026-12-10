@@ -29,6 +29,7 @@
 
 #include "DeprecatedGlobalSettings.h"
 #include "HTTPParsers.h"
+#include "MIMEType.h"
 #include "MediaPlayer.h"
 #include "ThreadGlobalData.h"
 #include <ranges>
@@ -40,6 +41,7 @@
 #include <wtf/SortedArrayMap.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/URL.h>
 #include <wtf/Vector.h>
 #include <wtf/text/MakeString.h>
 
@@ -56,7 +58,6 @@
 #endif
 
 #if HAVE(AVASSETREADER)
-#include "ContentType.h"
 #include "ImageDecoderAVFObjC.h"
 #endif
 
@@ -417,6 +418,17 @@ String MIMETypeRegistry::mediaMIMETypeForExtension(StringView extension)
     return mimeTypeForExtension(extension);
 }
 
+std::optional<MIMEType> MIMETypeRegistry::mediaMIMETypeForURL(const URL& url)
+{
+    RELEASE_ASSERT(isMainThread());
+
+    auto lastPathComponent = url.lastPathComponent();
+    size_t position = lastPathComponent.reverseFind('.');
+    if (position == notFound)
+        return std::nullopt;
+    return MIMEType::parse(mediaMIMETypeForExtension(lastPathComponent.substring(position + 1)));
+}
+
 String MIMETypeRegistry::mimeTypeForPath(StringView path)
 {
     if (auto extension = FileSystem::pathExtension(path); !extension.isEmpty()) {
@@ -479,7 +491,7 @@ std::unique_ptr<MIMETypeRegistryThreadGlobalData> MIMETypeRegistry::createMIMETy
         String mimeType = MIMETypeForImageType(supportedType.get());
         if (mimeType.isEmpty())
             continue;
-        supportedImageMIMETypesForEncoding.add(mimeType);
+        supportedImageMIMETypesForEncoding.add(WTF::move(mimeType));
     }
 #else
     HashSet<String, ASCIICaseInsensitiveHash> supportedImageMIMETypesForEncoding = std::initializer_list<String> {
@@ -506,6 +518,13 @@ bool MIMETypeRegistry::isSupportedImageMIMETypeForEncoding(const String& mimeTyp
     if (mimeType.isEmpty())
         return false;
     return threadGlobalDataSingleton().mimeTypeRegistryThreadGlobalData().supportedImageMIMETypesForEncoding().contains(mimeType);
+}
+
+String MIMETypeRegistry::imageMIMETypeForEncoding(const String& requestedMIMEType)
+{
+    if (!isSupportedImageMIMETypeForEncoding(requestedMIMEType))
+        return "image/png"_s;
+    return requestedMIMEType.convertToASCIILowercase();
 }
 
 bool MIMETypeRegistry::isSupportedJavaScriptMIMEType(StringView mimeType)

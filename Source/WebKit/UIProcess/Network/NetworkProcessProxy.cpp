@@ -800,7 +800,7 @@ void NetworkProcessProxy::didAllowPrivateTokenUsageByThirdPartyForTesting(PAL::S
         store->didAllowPrivateTokenUsageByThirdPartyForTesting(wasAllowed, WTF::move(resourceURL));
 }
 
-void NetworkProcessProxy::dumpResourceLoadStatistics(PAL::SessionID sessionID, CompletionHandler<void(String)>&& completionHandler)
+void NetworkProcessProxy::dumpResourceLoadStatistics(PAL::SessionID sessionID, CompletionHandler<void(String&&)>&& completionHandler)
 {
     if (!canSendMessage()) {
         completionHandler({ });
@@ -1155,7 +1155,7 @@ void NetworkProcessProxy::requestStorageAccessConfirm(WebPageProxyIdentifier pag
     page->requestStorageAccessConfirm(subFrameDomain, topFrameDomain, frameID, WTF::move(organizationStorageAccessPromptQuirk), WTF::move(completionHandler));
 }
 
-void NetworkProcessProxy::getAllStorageAccessEntries(PAL::SessionID sessionID, CompletionHandler<void(Vector<String> domains)>&& completionHandler)
+void NetworkProcessProxy::getAllStorageAccessEntries(PAL::SessionID sessionID, CompletionHandler<void(Vector<String>&& domains)>&& completionHandler)
 {
     if (!canSendMessage()) {
         completionHandler({ });
@@ -1991,6 +1991,11 @@ void NetworkProcessProxy::getPendingPushMessages(PAL::SessionID sessionID, Compl
     sendWithAsyncReply(Messages::NetworkProcess::GetPendingPushMessages { sessionID }, WTF::move(completionHandler));
 }
 
+void NetworkProcessProxy::getPendingNotificationClicks(PAL::SessionID sessionID, CompletionHandler<void(Vector<WebCore::NotificationData>&&)>&& completionHandler)
+{
+    sendWithAsyncReply(Messages::NetworkProcess::GetPendingNotificationClicks { sessionID }, WTF::move(completionHandler));
+}
+
 void NetworkProcessProxy::processPushMessage(PAL::SessionID sessionID, const WebPushMessage& pushMessage, CompletionHandler<void(bool wasProcessed, std::optional<WebCore::NotificationPayload>&&)>&& callback)
 {
     bool builtInNotificationsEnabled = false;
@@ -2029,6 +2034,11 @@ void NetworkProcessProxy::processPushMessage(PAL::SessionID sessionID, const Web
         callback(wasProcessed, WTF::move(resultPayload));
     };
     sendWithAsyncReply(Messages::NetworkProcess::ProcessPushMessage { sessionID, pushMessage, permission, builtInNotificationsEnabled }, WTF::move(innerCallback));
+}
+
+void NetworkProcessProxy::showDeclarativePushNotification(PAL::SessionID sessionID, const NotificationData& notificationData, CompletionHandler<void()>&& completionHandler)
+{
+    sendWithAsyncReply(Messages::NetworkProcess::ShowDeclarativePushNotification { sessionID, notificationData }, WTF::move(completionHandler));
 }
 
 void NetworkProcessProxy::processNotificationEvent(const NotificationData& data, NotificationEventType eventType, CompletionHandler<void(bool wasProcessed)>&& callback)
@@ -2211,13 +2221,21 @@ void NetworkProcessProxy::addAllowedFirstPartyForCookies(WebProcessProxy& webPro
     });
 }
 
-void NetworkProcessProxy::addAllowedWebPageProxyIdentifier(WebProcessProxy& webProcessProxy, WebPageProxyIdentifier pageID)
+void NetworkProcessProxy::addAllowedWebPageProxyIdentifier(WebProcessProxy& webProcessProxy, WebPageProxyIdentifier pageID, CompletionHandler<void()>&& completionHandler)
 {
     auto& pages = m_allowedWebPageProxyIdentifiers.ensure(webProcessProxy, [] {
         return HashSet<WebPageProxyIdentifier> { };
     }).iterator->value;
-    if (pages.add(pageID).isNewEntry)
-        send(Messages::NetworkProcess::AddAllowedWebPageProxyIdentifier(webProcessProxy.coreProcessIdentifier(), pageID), 0);
+    bool madeChange = pages.add(pageID).isNewEntry;
+    if (!madeChange && !m_pendingAddAllowedWebPageProxyIdentifierReplies)
+        return completionHandler();
+
+    ++m_pendingAddAllowedWebPageProxyIdentifierReplies;
+    sendWithAsyncReply(Messages::NetworkProcess::AddAllowedWebPageProxyIdentifier(webProcessProxy.coreProcessIdentifier(), pageID), [weakThis = WeakPtr { *this }, completionHandler = WTF::move(completionHandler)] mutable {
+        if (RefPtr protectedThis = weakThis)
+            --protectedThis->m_pendingAddAllowedWebPageProxyIdentifierReplies;
+        completionHandler();
+    });
 }
 
 void NetworkProcessProxy::authorizeDownloadForWebProcess(WebProcessProxy& webProcessProxy, DownloadID downloadID, CompletionHandler<void()>&& completionHandler)

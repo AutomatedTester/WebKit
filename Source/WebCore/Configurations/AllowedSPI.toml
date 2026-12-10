@@ -1,6 +1,177 @@
 # SPI used by WebCore on iOS.
 # More info: https://github.com/WebKit/WebKit/wiki/Using-SPI-on-Apple-platforms
 
+# CoreText SPI used for text shaping and glyph lookup, because WebKit uses
+# CoreText for shaping. Other engines shape text with HarfBuzz and read font
+# tables with CTFontCopyTable.
+[[not-web-essential]]
+request = "rdar://194459911"
+symbols = [
+    "CTFontCopyColorGlyphCoverage",
+    "CTFontCopyGlyphCoverageForFeature",
+    "CTFontGetGlyphsForCharacterRange",
+    "CTFontGetSbixImageSizeForGlyphAndContentsScale",
+    "CTFontGetVerticalGlyphsForCharacters",
+    "CTFontShapeGlyphs",
+    "CTLineCreateWithUniCharProvider",
+    "CTParagraphStyleSetCompositionLanguage",
+    "CTRunGetInitialAdvance",
+    "CTTypesetterCreateWithUniCharProviderAndOptions",
+]
+
+# CoreText SPI used for system UI fonts, Dynamic Type text styles and font
+# identification. Public API can replace it: CTFontCreateUIFontForLanguage,
+# UIFontDescriptor / UIFont text style API, font names (system UI fonts begin
+# with "."), CTFontDescriptorCreateWithNameAndSize and CTFontCopyTable.
+[[temporary-usage]]
+request = "rdar://194460435"
+cleanup = "rdar://194460440"
+symbols = [
+    "CTFontDescriptorCreateForUIType",
+    "CTFontDescriptorCreateLastResort",
+    "CTFontDescriptorCreateWithTextStyle",
+    "CTFontDescriptorCreateWithTextStyleAndAttributes",
+    "CTFontDescriptorGetTextStyleSize",
+    "CTFontDescriptorIsSystemUIFont",
+    "CTFontGetPhysicalSymbolicTraits",
+    "CTFontIsAppleColorEmoji",
+    "CTFontIsSystemUIFont",
+]
+
+# Used to load web fonts with CoreText's memory-safe font parsing. Other engines
+# can use the public CTFontManagerCreateFontDescriptorFromData after sanitizing
+# web fonts themselves.
+[[not-web-essential]]
+request = "rdar://194460785"
+symbols = [
+    "CTFontManagerCreateMemorySafeFontDescriptorFromData",
+]
+
+# DataDetectors is used to implement Apple-specific data detection features
+# (detected links in page content, their context menus and previews, telephone
+# number auto-linking and data detectors in Live Text results). These are not
+# needed for web compatibility; other browsers can implement similar features
+# with public API such as NSDataDetector.
+[[not-web-essential]]
+request = "rdar://194452876"
+classes = [
+    "DDContextMenuAction",
+    "DDContextMenuConfiguration",
+    "DDDetectionController",
+    "DDScannerResult",
+]
+selectors = [
+    { name = "coreResult", class = "DDScannerResult" },
+    { name = "resultsFromCoreResults:", class = "DDScannerResult" },
+]
+symbols = [
+    "DDDFACacheCreateFromFramework",
+    "DDDFAScannerCreateFromCache",
+    "DDDFAScannerFirstResultInUnicharArray",
+    "DDResultDisableURLSchemeChecking",
+    "DDResultGetCategory",
+    "DDResultGetQueryRangeForURLification",
+    "DDResultGetSubResults",
+    "DDResultGetType",
+    "DDResultHasProperties",
+    "DDResultIsPastDate",
+    "DDScanQueryAddLineBreak",
+    "DDScanQueryAddSeparator",
+    "DDScanQueryAddTextFragment",
+    "DDScanQueryCreate",
+    "DDScanQueryCreateFromString",
+    "DDScanQueryGetFragmentMetaData",
+    "DDScannerCopyResultsWithOptions",
+    "DDScannerCreate",
+    "DDScannerEnableOptionalSource",
+    "DDScannerScanQuery",
+    "DDScannerSetQOS",
+    "DDShouldImmediatelyShowActionSheetForResult",
+    "DDShouldImmediatelyShowActionSheetForURL",
+    "DDShouldUseLightLinksForResult",
+    "DDURLStringForResult",
+    "DDURLTapAndHoldSchemes",
+]
+
+# Used to prevent display or system sleep (Screen Wake Lock, media capture).
+# Other browsers can do this with public API such as
+# UIApplication.idleTimerDisabled.
+[[not-web-essential]]
+request = "rdar://194457783"
+symbols = [
+    "IOPMAssertionCreateWithDescription",
+    "IOPMAssertionRelease",
+]
+
+# Used on iOS to convert back/forward navigation snapshots to a more compact
+# format. Other browsers can use public API such as VTPixelTransferSession.
+[[not-web-essential]]
+request = "rdar://194457788"
+symbols = [
+    "IOSurfaceAcceleratorCreate",
+    "IOSurfaceAcceleratorGetRunLoopSource",
+    "IOSurfaceAcceleratorTransformSurface",
+]
+
+# On iOS, only +isAvailable is used, to decide whether to offer the Translate
+# edit menu action. The Translation framework is the public API equivalent.
+[[temporary-usage]]
+request = "rdar://194456490"
+cleanup = "rdar://194456500"
+classes = ["LTUITranslationViewController"]
+
+# PassKit SPI used to implement Apple Pay. Other browsers do not seem to want
+# this level of payments integration (on macOS, Chrome and Firefox require
+# scanning a QR code with an iPhone to use Apple Pay).
+[[not-web-essential]]
+request = "rdar://194547465"
+classes = [
+    "PKDisbursementPaymentRequest",
+    "PKPaymentInstallmentConfiguration",
+    "PKPaymentInstallmentItem",
+    "PKPaymentSetupConfiguration",
+    "PKPaymentSetupController",
+    "PKPaymentSetupFeature",
+    "PKPaymentSetupRequest",
+    "PKPaymentSetupViewController",
+    "PKShippingMethods",
+]
+selectors = [
+    { name = "applicationMetadata", class = "PKPaymentInstallmentConfiguration" },
+    { name = "apr", class = "PKPaymentInstallmentItem" },
+    { name = "bindToken", class = "PKPaymentMethod" },
+    { name = "bindingTotalAmount", class = "PKPaymentInstallmentConfiguration" },
+    { name = "feature", class = "PKPaymentInstallmentConfiguration" },
+    { name = "installmentAuthorizationToken", class = "PKPayment" },
+    { name = "installmentItemType", class = "PKPaymentInstallmentItem" },
+    { name = "installmentItems", class = "PKPaymentInstallmentConfiguration" },
+    { name = "installmentMerchantIdentifier", class = "PKPaymentInstallmentConfiguration" },
+    { name = "isInStorePurchase", class = "PKPaymentInstallmentConfiguration" },
+    { name = "openToBuyThresholdAmount", class = "PKPaymentInstallmentConfiguration" },
+    { name = "programIdentifier", class = "PKPaymentInstallmentItem" },
+    { name = "programTerms", class = "PKPaymentInstallmentItem" },
+    { name = "referrerIdentifier", class = "PKPaymentInstallmentConfiguration" },
+    { name = "retailChannel", class = "PKPaymentInstallmentConfiguration" },
+    { name = "setApplicationMetadata:", class = "PKPaymentInstallmentConfiguration" },
+    { name = "setApr:", class = "PKPaymentInstallmentItem" },
+    { name = "setBindingTotalAmount:", class = "PKPaymentInstallmentConfiguration" },
+    { name = "setFeature:", class = "PKPaymentInstallmentConfiguration" },
+    { name = "setInStorePurchase:", class = "PKPaymentInstallmentConfiguration" },
+    { name = "setInstallmentItemType:", class = "PKPaymentInstallmentItem" },
+    { name = "setInstallmentItems:", class = "PKPaymentInstallmentConfiguration" },
+    { name = "setInstallmentMerchantIdentifier:", class = "PKPaymentInstallmentConfiguration" },
+    { name = "setOpenToBuyThresholdAmount:", class = "PKPaymentInstallmentConfiguration" },
+    { name = "setProgramIdentifier:", class = "PKPaymentInstallmentItem" },
+    { name = "setProgramTerms:", class = "PKPaymentInstallmentItem" },
+    { name = "setReferrerIdentifier:", class = "PKPaymentInstallmentConfiguration" },
+    { name = "setRetailChannel:", class = "PKPaymentInstallmentConfiguration" },
+    { name = "supportedOptions", class = "PKPaymentSetupFeature" },
+]
+symbols = [
+    "PKCanMakePaymentsWithMerchantIdentifierDomainAndSourceApplication",
+    "PKDrawApplePayButtonWithCornerRadius",
+]
+
 [[temporary-usage]]
 request = "rdar://141698311"
 cleanup = "rdar://157890302"
@@ -69,7 +240,6 @@ symbols = [
     "MTCoreMaterialRecipePlatformContentUltraThinLight",
     "MTCoreMaterialVisualStyleCategoryFill",
     "MTCoreMaterialVisualStyleCategoryStroke",
-    "MTCoreMaterialVisualStyleNone",
     "MTCoreMaterialVisualStylePrimary",
     "MTCoreMaterialVisualStyleQuaternary",
     "MTCoreMaterialVisualStyleSecondary",
@@ -168,6 +338,19 @@ symbols = [
     "DDResultGetRange",
 ]
 
+# VTPixelRotationSession can crash before the 26 releases, so older OSes keep using VTImageRotationSession.
+[[temporary-usage]]
+request = "rdar://146808624"
+cleanup = "rdar://194181161"
+symbols = [
+    "VTImageRotationSessionCreate",
+    "VTImageRotationSessionSetProperty",
+    "VTImageRotationSessionTransferImage",
+    "kVTImageRotationPropertyKey_FlipHorizontalOrientation",
+    "kVTImageRotationPropertyKey_FlipVerticalOrientation",
+]
+requires = ["!HAVE_VT_PIXEL_ROTATION_SESSION"]
+
 [[temporary-usage]]
 requires = [ "HAVE_CGCONTEXT_STROKE_ARC" ]
 request = "rdar://169211312"
@@ -251,6 +434,20 @@ symbols = [
 ]
 requires = ["ENABLE_ADVANCED_PRIVACY_PROTECTIONS"]
 
+# WebPrivacy is a WebKit component that downloads privacy-related resources
+# (tracker, link filtering and quirks data) from an Apple server; it does not
+# interact with the system. This is not really a permanent exception request;
+# it's a bug to change audit-spi to stop tracking WebPrivacy as SPI.
+[[not-web-essential]]
+request = "rdar://157886589"
+classes = [
+    "WPLinkFilteringData",
+    "WPResourceRequestOptions",
+    "WPResources",
+    "WPStorageAccessPromptQuirk",
+    "WPStorageAccessPromptQuirksData",
+]
+
 # CFNetwork SPI used by WebKit's network stack implementation. Other browser engines
 # can, and often do, provide their own network stack implementation, and would
 # not need this SPI.
@@ -288,6 +485,7 @@ selectors = [
     { name = "preferredExtensionForMIMEType:", class = "?" },
     { name = "setContentDispositionEncodingFallbackArray:", class = "?" },
     { name = "setDefersCallbacks:", class = "?" },
+    { name = "setURLSession:", class = "?" },
     { name = "sharedMappings", class = "?" },
 ]
 symbols = [
@@ -352,7 +550,6 @@ classes = [
     "AVContentKeyReportGroup",
     "AVOutputContext",
     "AVStreamDataParser",
-    "AVTimeRange",
     "AVValueTiming",
 ]
 selectors = [
@@ -415,10 +612,144 @@ symbols = [
     "AVURLAssetInheritURIQueryComponentFromReferencingURIKey",
     "AVURLAssetOutOfBandAlternateTracksKey",
     "AVURLAssetOutOfBandMIMETypeKey",
-    "AVURLAssetShouldEnableLegacyWebKitCompatibilityModeForContentKeyRequests",
     "AVURLAssetUseClientURLLoadingExclusively",
     "AVURLAssetUsesNoPersistentCacheKey",
     "AVVideoRangeDolbyVisionPQ",
     "AVVideoRangeHDR10",
     "MTEnableCaption2015Behavior",
 ]
+
+# SPI soft-linked by WebCore only so that WebKit's API tests can use it.
+[[not-web-essential]]
+request = "rdar://194038593"
+classes = [
+    "SOAuthorizationHintsCore",
+    "VKCRemoveBackgroundRequestHandler",
+    "VKImageAnalyzer",
+    "VKImageAnalyzerRequest",
+]
+
+# Only needed in debug builds: the selector is in cross-platform Cocoa code that
+# is dead-stripped in release builds unless ENABLE_WEBXR is active.
+[[not-web-essential]]
+request = "rdar://194260191"
+selectors = [
+    { name = "newSharedEventWithMachPort:", class = "?" },
+]
+requires = ["!NDEBUG"]
+
+# Only used in debug builds, inside ASSERT()s.
+[[not-web-essential]]
+request = "rdar://194260191"
+symbols = [
+    "CGIOSurfaceContextGetSurface",
+]
+requires = ["ASSERT_ENABLED"]
+
+# CommonCrypto functions that have public equivalents in CryptoKit.
+[[equivalent-api]]
+request = "rdar://194446104"
+symbols = [
+    "CCCryptorGCM",
+    "CCCryptorGCMOneshotDecrypt",
+    "CCECCryptorComputeSharedSecret",
+    "CCECCryptorExportKey",
+    "CCECCryptorGeneratePair",
+    "CCECCryptorImportKey",
+    "CCECCryptorRelease",
+    "CCRSACryptorCreateFromData",
+    "CCRSACryptorDecrypt",
+    "CCRSACryptorEncrypt",
+    "CCRSACryptorExport",
+    "CCRSACryptorGeneratePair",
+    "CCRSACryptorGetPublicKeyFromPrivateKey",
+    "CCRSACryptorImport",
+    "CCRSACryptorRelease",
+    "CCRSACryptorSign",
+    "CCRSACryptorVerify",
+    "CCRSAGetCRTComponents",
+    "CCRSAGetCRTComponentsSizes",
+    "CCRSAGetKeyComponents",
+    "CCRSAGetKeyType",
+]
+
+# CryptoKitPrivate RSA blind signature (RSABSSA, RFC 9474) SPI, used to generate
+# Private Click Measurement's unlinkable fraud-prevention tokens. There is no
+# public API equivalent, and other browser engines do not need RSA blind
+# signatures from the OS to implement the web platform.
+[[not-web-essential]]
+request = "rdar://194446953"
+classes = [
+    "RSABSSATokenBlinder",
+]
+selectors = [
+    { name = "activateTokenWithServerResponse:error:", class = "?" },
+    { name = "blindedMessage", class = "?" },
+    { name = "initWithPublicKey:error:", class = "?" },
+    { name = "keyId", class = "?" },
+    { name = "signature", class = "RSABSSATokenReady" },
+    { name = "tokenContent", class = "?" },
+    { name = "tokenWaitingActivationWithContent:error:", class = "?" },
+]
+
+# Selectors and classes defined by WebKit's own frameworks (WebKitLegacy
+# delegate callbacks and informal protocols, WebKitLegacy classes, and
+# internal WebCore / WebKit categories). No OS framework provides them, so they
+# are not system SPI. This is not really a permanent exception request; it's a
+# bug to change audit-spi to treat interfaces defined by WebKit's own frameworks
+# as part of the WebKit stack.
+[[not-web-essential]]
+request = "rdar://194279772"
+selectors = [
+    { name = "_didFinishScrollingOrZooming", class = "?" },
+    { name = "_dispatchTileDidDraw:", class = "?" },
+    { name = "_initializeScriptDOMNodeImp", class = "?" },
+    { name = "_scheduleRenderingUpdateForPendingTileCacheRepaint", class = "?" },
+    { name = "_webcore_releaseOnWebThread", class = "?" },
+    { name = "_webcore_releaseWithWebThreadLock", class = "?" },
+    { name = "_willStartScrollingOrZooming", class = "?" },
+    { name = "createPluginBindingsInstance:", class = "?" },
+    { name = "finalizeForWebScript", class = "?" },
+    { name = "invokeDefaultMethodWithArguments:", class = "?" },
+    { name = "invokeUndefinedMethodFromWebScript:withArguments:", class = "?" },
+    { name = "isKeyExcludedFromWebScript:", class = "?" },
+    { name = "isSelectorExcludedFromWebScript:", class = "?" },
+    { name = "objectForWebScript", class = "?" },
+    { name = "scrollView:shouldScrollToPoint:", class = "?" },
+    { name = "webScriptNameForKey:", class = "?" },
+    { name = "webScriptNameForSelector:", class = "?" },
+]
+
+# WebContentAnalysis is essentially a WebKit framework, used to implement
+# WebKit's parental controls content filtering; it is not a system framework
+# beneath WebKit.
+[[not-web-essential]]
+request = "rdar://194280608"
+classes = [
+    "WebFilterEvaluator",
+]
+
+[[not-web-essential]]
+request = "rdar://194280608"
+selectors = [
+    { name = "addData:", class = "?" },
+    { name = "dataComplete", class = "?" },
+    { name = "filterState", class = "?" },
+    { name = "initWithResponse:", class = "?" },
+    { name = "isManagedSession", class = "?" },
+    { name = "setBrowserAuditToken:", class = "?" },
+    { name = "unblockWithCompletion:", class = "?" },
+]
+requires = ["!HAVE_WEBCONTENTRESTRICTIONS", "HAVE_WEBCONTENTANALYSIS_FRAMEWORK"]
+
+# Public as -setWidth:type:forLayer:rectEdge:, -widthForLayer:rectEdge:,
+# -setBorderColor:rectEdge: and -borderColorForRectEdge: starting with the 27 SDKs.
+[[staging]]
+cleanup = "rdar://194264272"
+selectors = [
+    { name = "borderColorForEdge:", class = "?" },
+    { name = "setBorderColor:forEdge:", class = "?" },
+    { name = "setWidth:type:forLayer:edge:", class = "?" },
+    { name = "widthForLayer:edge:", class = "?" },
+]
+requires-sdk = ["iOS < 27.0"]

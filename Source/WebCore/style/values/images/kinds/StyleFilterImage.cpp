@@ -187,6 +187,7 @@ RefPtr<ImageBuffer> FilterImage::resolvedImage(const RenderElement& renderElemen
     auto cssFilter = CSSFilterRenderer::create(const_cast<RenderElement&>(renderer.get()), m_filter, {
             .referenceBox = sourceImageRect,
             .filterRegion = sourceImageRect,
+            .userSpaceOffset = { },
             .scale = { 1, 1 },
         }, preferredFilterRenderingModes, renderingOptions, NullGraphicsContext());
     if (!cssFilter)
@@ -199,7 +200,7 @@ RefPtr<ImageBuffer> FilterImage::resolvedImage(const RenderElement& renderElemen
         return nullptr;
 
     auto drawSourceImage = [&](GraphicsContext& context) {
-        styleImage->draw(context, renderer, ImageDrawDescriptor { ConcreteObjectSize::fixed(size) }, sourceImageRect, sourceImageRect, isForFirstLine);
+        styleImage->draw(context, renderer, ImageDrawDescriptor { ConcreteObjectSize::fixed(size), styleImage->renditionOptionsForRenderer(renderer) }, sourceImageRect, sourceImageRect, isForFirstLine);
     };
 
     if (cssFilter->filterRenderingModes().contains(FilterRenderingMode::GraphicsContext)) {

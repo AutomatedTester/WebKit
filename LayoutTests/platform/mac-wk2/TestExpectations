@@ -258,7 +258,6 @@ fast/events/drag-and-drop-fire-drag-dragover.html [ Skip ]
 fast/events/drag-and-drop-link-containing-block.html [ Skip ]
 fast/events/drag-and-drop-link-fast-multiple-times-does-not-crash.html [ Skip ]
 fast/events/drag-and-drop-link.html [ Skip ]
-fast/events/drag-and-drop.html [ Skip ]
 fast/events/drag-image-with-border-image.html [ Skip ]
 fast/events/drag-in-frames.html [ Skip ]
 fast/events/drag-parent-node.html [ Skip ]
@@ -344,10 +343,7 @@ fast/events/drag-selects-image.html [ Skip ]
 fast/events/remove-target-with-shadow-in-drag.html [ Skip ]
 
 fast/events/before-input-events-prevent-drag-and-drop.html [ Failure ]
-fast/events/input-events-drag-and-drop.html [ Failure ]
 fast/events/input-events-insert-by-drop.html [ Failure ]
-
-webkit.org/b/81833 fast/events/drag-and-drop-link-into-focused-contenteditable.html [ Failure ]
 
 fast/forms/file/file-input-reset-validation.html [ Failure ]
 fast/forms/file/file-input-empty-validation.html [ Failure ]
@@ -1170,6 +1166,7 @@ webkit.org/b/245010 imported/w3c/web-platform-tests/html/browsers/browsing-the-w
 [ Debug ] http/tests/security/showModalDialog-sync-cross-origin-page-load.html [ Skip ]
 [ Debug ] http/tests/security/showModalDialog-sync-cross-origin-page-load2.html [ Skip ]
 [ Debug ] imported/w3c/web-platform-tests/html/browsers/windows/browsing-context-names/choose-default-001.html [ Skip ]
+[ Debug ] imported/w3c/web-platform-tests/html/browsers/browsing-the-web/navigating-across-documents/window-stop-cross-origin-pipe-near-stack-limit.sub.html [ Skip ]
 
 #webkit.org/b/248537 Batch mark expectations for Ventura test failures
 webrtc/canvas-to-peer-connection-2d.html [ Pass Failure ]
@@ -1233,15 +1230,12 @@ webkit.org/b/325612 [ x86_64 ] http/wpt/webcodecs/webgl-texImage2D-videoFrame-I4
 # Corner-shape box-shadow exceeds its fuzzy pixel count on Intel Mac Pro.
 webkit.org/b/332403 [ x86_64 ] compositing/corner-shape-box-shadow-composited.html [ ImageOnlyFailure ]
 
-# WebGPU render bundle replay with dynamic offsets and frag_depth produces wrong results on Intel GPUs.
-webkit.org/b/332407 [ x86_64 ] fast/webgpu/render-bundle-dynamic-offsets-persist-across-draws.html [ Failure ]
-webkit.org/b/332407 [ x86_64 ] fast/webgpu/render-bundle-fragment-depth-after-dynamic-offsets.html [ Failure ]
-
 # Takes about 30 seconds on Intel Macs.
 webkit.org/b/332404 [ x86_64 ] http/wpt/webcodecs/configure-encoder-big-frame-size.html [ Slow ]
 
-# The HEVC Main 10 cases get an encoder error on Intel Macs.
-webkit.org/b/332774 [ x86_64 ] http/wpt/webcodecs/videoEncoder-high-bit-depth.html [ Failure ]
+# VideoEncoder.isConfigSupported() accepts HEVC configurations that then fail to encode on Intel Macs.
+webkit.org/b/334622 [ x86_64 ] http/wpt/webcodecs/videoEncoder-high-bit-depth.html [ Failure ]
+webkit.org/b/334622 [ x86_64 ] media/video-with-alpha-10bit-encode-decode.html [ Failure ]
 
 webkit.org/b/259464 fast/events/wheel/redispatched-wheel-event.html [ Pass Failure ]
 
@@ -1416,9 +1410,8 @@ http/tests/webgpu/webgpu-in-service-worker-separate-process.html [ Pass ]
 http/tests/webgpu/webgpu/web_platform/canvas/readbackFromWebGPUCanvas.html [ Pass DumpJSConsoleLogInStdErr ]
 http/tests/webgpu/webgpu/web_platform/copyToTexture/canvas.html [ Pass DumpJSConsoleLogInStdErr Timeout ]
 
-# 6 failures: cameraCapture color edges, where 4:2:0 chroma reconstruction is wider than canvas 2D's; Debug's edge texels differ by 2/255.
-[ Debug arm64 ] http/tests/webgpu/webgpu/web_platform/external_texture/video.html [ Pass Failure Slow ]
-[ Release arm64 ] http/tests/webgpu/webgpu/web_platform/external_texture/video.html [ Pass Failure Slow ]
+[ Debug arm64 ] http/tests/webgpu/webgpu/web_platform/external_texture/video.html [ Pass Slow ]
+[ Release arm64 ] http/tests/webgpu/webgpu/web_platform/external_texture/video.html [ Pass Slow ]
 # Fails on Intel, which was not investigated.
 [ x86_64 ] http/tests/webgpu/webgpu/web_platform/external_texture/video.html [ Skip ]
 
@@ -1492,6 +1485,10 @@ http/tests/webgpu/webgpu/api/validation/capability_checks/limits/maxSamplersPerS
 [ Release ] http/tests/webgpu/webgpu/shader/execution/expression/binary/bitwise.html [ Pass Slow ]
 webkit.org/b/332766 [ Debug ] http/tests/webgpu/webgpu/shader/execution/expression/binary/bitwise.html [ Skip ]
 [ arm64 ] http/tests/webgpu/webgpu/shader/execution/expression/binary/f32_matrix_matrix_multiplication.html [ Pass Timeout ]
+
+# Each file runs 1200+ buffer_view shader test cases (now executed rather than skipped), exceeding the 150s Slow timeout.
+webkit.org/b/334176 http/tests/webgpu/webgpu/shader/execution/expression/call/builtin/bufferArrayView.html [ Skip Slow ]
+webkit.org/b/334176 http/tests/webgpu/webgpu/shader/execution/expression/call/builtin/bufferView.html [ Skip Slow ]
 
 # One CTS file per test, so the longest in the suite; they clear 150s only outside a parallel run.
 http/tests/webgpu/webgpu/shader/execution/expression/call/builtin/textureLoad.html [ Pass Timeout ]
@@ -1750,9 +1747,6 @@ webkit.org/b/284511 [ Release ] imported/w3c/web-platform-tests/fs/FileSystemBas
 webkit.org/b/284190 [ Sequoia+ ] http/tests/privateClickMeasurement/send-attribution-conversion-request.https.html [ Failure ]
 webkit.org/b/284190 [ Sequoia+ ] imported/w3c/web-platform-tests/html/anonymous-iframe/cookie.tentative.https.window.html [ Failure ]
 
-webkit.org/b/284492 [ Sequoia+ ] imported/w3c/web-platform-tests/fetch/api/cors/cors-cookies-redirect.any.html [ Failure ]
-webkit.org/b/284492 [ Sequoia+ ] imported/w3c/web-platform-tests/fetch/api/cors/cors-cookies-redirect.any.worker.html [ Failure ]
-
 webkit.org/b/232282 fast/scrolling/mac/scrollbars/overlay-scrollbar-hovered.html [ Pass Failure ]
 
 # webkit.org/b/280415 [ Sequoia wk2 release arm64 ] 2x fast/selectors/* are flaky image only failures.
@@ -1927,7 +1921,7 @@ webkit.org/b/292883 http/wpt/service-workers/basic-fetch-with-contentfilter.http
 
 webkit.org/b/283410 media/media-vp8-webm-with-poster.html [ Pass ImageOnlyFailure ]
 
-webkit.org/b/293761 http/tests/navigation/keyboard-events-during-provisional-navigation.html [ Failure ]
+webkit.org/b/293761 http/tests/navigation/keyboard-events-during-provisional-navigation.html [ Pass Failure ]
 
 # webkit.org/b/294272 REGRESSION(295925@main?) [macOS Debug]: 2x tests in fast/scrolling/Mac/scrollbars are flaky crash
 [ Debug ] fast/scrolling/mac/scrollbars/overflow-overlay-scrollbar-reveal.html [ Pass Crash ]
@@ -2630,7 +2624,6 @@ webkit.org/b/323902 [ x86_64 ] http/tests/webgpu/webgpu/shader/execution/express
 [ GoldenGate ] inspector/dom/shadow-and-non-shadow-children.html [ Pass Failure ]
 [ GoldenGate ] css3/filters/backdrop/backdrop-inset-opacity.html [ ImageOnlyFailure ]
 [ GoldenGate ] fast/attachment/mac/attachment-element-gpu-process.html [ ImageOnlyFailure ]
-[ GoldenGate ] fast/canvas/draw-element-image/2d-drawElementImage-rotated-text.html [ ImageOnlyFailure ]
 [ GoldenGate ] fast/layers/no-clipping-overflow-hidden-added-after-transform.html [ ImageOnlyFailure ]
 [ GoldenGate ] imported/w3c/web-platform-tests/css/compositing/root-element-background-image-transparency-003.html [ ImageOnlyFailure ]
 [ GoldenGate ] imported/w3c/web-platform-tests/css/css-overflow/line-clamp/block-ellipsis-bidi-003.html [ ImageOnlyFailure ]
@@ -2639,8 +2632,6 @@ webkit.org/b/323902 [ x86_64 ] http/tests/webgpu/webgpu/shader/execution/express
 [ GoldenGate ] imported/w3c/web-platform-tests/html/semantics/forms/the-select-element/customizable-select/border-rendering.html [ ImageOnlyFailure ]
 [ GoldenGate ] imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-model/bidi/u05D0_first.html [ ImageOnlyFailure ]
 [ GoldenGate ] imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-model/bidi/u0628_first.html [ ImageOnlyFailure ]
-[ GoldenGate ] editing/inserting/typing-space-to-trigger-smart-link.html [ Failure ]
-[ GoldenGate ] fast/events/input-event-insert-link.html [ Failure ]
 [ GoldenGate ] http/tests/resourceLoadStatistics/website-data-removal-for-site-navigated-to-with-filtered-link-decoration-after-long-deletion.html [ Failure ]
 [ GoldenGate ] http/tests/site-isolation/accessibility/client/iframe-bounds.html [ Failure ]
 [ GoldenGate ] http/tests/site-isolation/inspector/network/resource-timing-cross-origin-page-navigation.html [ Failure ]
@@ -2708,8 +2699,3 @@ webkit.org/b/331276 [ Debug arm64 ] http/tests/security/contentSecurityPolicy/bl
 webkit.org/b/331277 [ Sequoia+ arm64 ] fast/forms/datetimelocal/datetimelocal-editable-components/datetimelocal-editable-components-focus-and-blur-events.html [ Pass Failure ]
 
 webkit.org/b/298476 [ GoldenGate Debug arm64 ] http/tests/canvas/color-fonts/ctm-sbix-2.html [ Pass Crash ]
-
-# webkit.org/b/334021 [macOS] imported/w3c/web-platform-tests/ are flaky in merge-queue
-imported/w3c/web-platform-tests/css/css-cascade/all-prop-initial-xml.html [ Pass Failure ]
-imported/w3c/web-platform-tests/css/css-viewport/zoom/explicit-inherit/all-length-properties.html [ Pass Failure ]
-imported/w3c/web-platform-tests/html/rendering/widgets/shadow-dom.html [ Pass Failure ]

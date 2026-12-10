@@ -187,6 +187,7 @@ WI.TimelineManager = class TimelineManager extends WI.Object
         message = WI.UIString("Timeline Recording Import Error: %s").format(message);
 
         if (window.InspectorTest) {
+            // eslint-disable-next-line no-console
             console.error(message);
             return;
         }
@@ -493,7 +494,6 @@ WI.TimelineManager = class TimelineManager extends WI.Object
         if (!this._enabled)
             return;
 
-        // FIXME: <https://webkit.org/b/331687> Drop the Heap tracking snapshots of a capture that the user stopped waiting for.
         this._addRecord(new WI.HeapAllocationsTimelineRecord(timestamp, snapshot));
     }
 
@@ -920,14 +920,21 @@ WI.TimelineManager = class TimelineManager extends WI.Object
 
     // HeapObserver
 
+    // These return whether the report belongs to a capture that the user stopped waiting for, so that the
+    // snapshot, which is parsed asynchronously, can be skipped instead of recorded.
     heapTrackingStarted(target, timestamp)
     {
+        let abandoned = this._isTrackingDomainAbandoned(target, "Heap");
         this.capturingStarted(target, "Heap", timestamp);
+        return abandoned;
     }
 
     heapTrackingCompleted(target, timestamp)
     {
+        // Reporting the stop takes back the abandoned capture's expectation, so decide before it.
+        let abandoned = this._isTrackingDomainAbandoned(target, "Heap");
         this.capturingStopped(target, "Heap");
+        return abandoned;
     }
 
     // AnimationObserver
@@ -937,12 +944,13 @@ WI.TimelineManager = class TimelineManager extends WI.Object
         this.capturingStarted(target, "Animation", timestamp);
     }
 
-    animationTrackingUpdated(timestamp, event)
+    animationTrackingUpdated(target, timestamp, event)
     {
         if (!this._enabled)
             return;
 
-        // FIXME: <https://webkit.org/b/331687> Drop the updates of a capture that the user stopped waiting for.
+        if (this._isTrackingDomainAbandoned(target, "Animation"))
+            return;
 
         console.assert(this.isCapturing());
         if (!this.isCapturing())
@@ -1085,9 +1093,24 @@ WI.TimelineManager = class TimelineManager extends WI.Object
     }
 
     // A target reports in order, so what it reports now belongs to the oldest capture whose stop is still expected.
+    // If a later capture in the queue was abandoned, everything ahead of it belongs to an earlier capture too.
     _isTrackingDomainAbandoned(target, domain)
     {
-        return !!this._previousCaptureTrackingDomainsForTarget.get(target)?.get(domain)?.[0].abandoned;
+        let previousCaptures = this._previousCaptureTrackingDomainsForTarget.get(target)?.get(domain);
+        return !!previousCaptures?.some((previousCapture) => previousCapture.abandoned);
+    }
+
+    _hasAbandonedTrackingDomainForTarget(target)
+    {
+        let previousTrackingDomains = this._previousCaptureTrackingDomainsForTarget.get(target);
+        if (!previousTrackingDomains)
+            return false;
+
+        for (let previousCaptures of previousTrackingDomains.values()) {
+            if (previousCaptures.some((previousCapture) => previousCapture.abandoned))
+                return true;
+        }
+        return false;
     }
 
     // Called whenever a domain stops being waited for, because it reported that it stopped or its target was destroyed.
@@ -1350,7 +1373,7 @@ WI.TimelineManager = class TimelineManager extends WI.Object
             // FunctionCall always happens as a child of another record, and since the FunctionCall record
             // has useful info we just make the timeline record here (combining the data from both records).
             if (!parentRecordPayload) {
-                console.warn("Unexpectedly received a FunctionCall timeline record without a parent record");
+                console.assert(false, recordPayload);
                 break;
             }
 
@@ -1419,7 +1442,7 @@ WI.TimelineManager = class TimelineManager extends WI.Object
                 break;
 
             default:
-                console.assert(false, "Missed FunctionCall embedded inside of: " + parentRecordPayload.type);
+                console.assert(false, parentRecordPayload);
                 break;
             }
 
@@ -1489,7 +1512,8 @@ WI.TimelineManager = class TimelineManager extends WI.Object
             return new WI.ScreenshotsTimelineRecord(startTime, recordPayload.data.imageData);
 
         default:
-            console.error("Missing handling of Timeline Event Type: " + recordPayload.type);
+            console.assert(false, recordPayload);
+            break;
         }
 
         return null;
@@ -1736,8 +1760,9 @@ WI.TimelineManager = class TimelineManager extends WI.Object
             return;
 
         let {target, collection} = event.data;
+        if (this._hasAbandonedTrackingDomainForTarget(target))
+            return;
 
-        // FIXME: <https://webkit.org/b/331687> Drop the garbage collections of a capture that the user stopped waiting for.
         this._addRecord(new WI.ScriptTimelineRecord(target, WI.ScriptTimelineRecord.EventType.GarbageCollected, collection.startTime, collection.endTime, {
             details: collection,
         }));
@@ -1748,8 +1773,11 @@ WI.TimelineManager = class TimelineManager extends WI.Object
         if (!this._enabled)
             return;
 
-        // FIXME: <https://webkit.org/b/331687> Drop the memory pressure events of a capture that the user stopped waiting for.
-        this._activeRecording.addMemoryPressureEvent(event.data.memoryPressureEvent);
+        let {target, memoryPressureEvent} = event.data;
+        if (this._hasAbandonedTrackingDomainForTarget(target))
+            return;
+
+        this._activeRecording.addMemoryPressureEvent(memoryPressureEvent);
     }
 
     _handleTimelinesAutoStopSettingChanged(event)
@@ -1816,13 +1844,13 @@ WI.TimelineManager = class TimelineManager extends WI.Object
 
             // Profiler Record is entirely after the Web Record. This would mean an empty web record.
             if (profilerRecord.startTime > webRecord.endTime) {
-                console.warn("Unexpected case of a Timeline record not containing a ScriptProfiler event and profile data");
+                console.assert(false, profilerRecord, webRecord);
                 webRecord = nextWebTimelineRecord();
                 continue;
             }
 
             // Non-wrapped profiler record.
-            console.warn("Unexpected case of a ScriptProfiler event not being contained by a Timeline record");
+            console.assert(false, profilerRecord, webRecord);
             this._addRecord(profilerRecord);
             profilerRecord = nextScriptProfilerRecord();
         }

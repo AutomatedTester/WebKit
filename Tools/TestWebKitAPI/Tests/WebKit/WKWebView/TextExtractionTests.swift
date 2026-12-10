@@ -894,6 +894,77 @@ struct TextExtractionTests {
     }
 
     @Test
+    func selectMenuItemChoosesOptionByText() async throws {
+        try await webView.load(
+            html: """
+                <select id='country'>\
+                <option value=''>Choose a country</option>\
+                <option value='us'>United States</option>\
+                <option value='ca'>Canada</option>\
+                <option value='mx'>Mexico</option>\
+                <option value='ch' disabled>Switzerland</option>\
+                <optgroup label='Europe' disabled><option value='fr'>France</option></optgroup>\
+                </select>\
+                <script>window.events = [];\
+                for (const type of ['input', 'change'])\
+                    country.addEventListener(type, event => events.push(`${type}:${country.value}:${event.isTrusted}`));</script>
+                """
+        )
+
+        let debugText = try await webView.debugText(extractionConfigurationWithFilteringDisabled())
+        let selectID = try #require(extractNodeIdentifier(debugText, "select"))
+
+        func perform(_ action: _WKTextExtractionAction, _ text: String) async throws -> _WKTextExtractionInteractionResult {
+            let interaction = _WKTextExtractionInteraction(action: action)
+            interaction.nodeIdentifier = selectID
+            interaction.text = text
+            return try #require(await webView._performInteraction(interaction))
+        }
+
+        func errorDescription(_ result: _WKTextExtractionInteractionResult) -> String? {
+            (result.error as NSError?)?.userInfo[NSDebugDescriptionErrorKey] as? String
+        }
+
+        func selectedValue() async throws -> String {
+            try await webView.callJavaScript(returning: String.self) { "return country.value" }
+        }
+
+        func events() async throws -> String {
+            try await webView.callJavaScript(returning: String.self) { "return events.join(' ')" }
+        }
+
+        var result = try await perform(.selectMenuItem, "Canada")
+        #expect(result.error == nil)
+        #expect(try await selectedValue() == "ca")
+        #expect(try await events() == "input:ca:true change:ca:true")
+
+        result = try await perform(.selectMenuItem, "  united   STATES ")
+        #expect(result.error == nil)
+        #expect(try await selectedValue() == "us")
+
+        result = try await perform(.selectMenuItem, "mx")
+        #expect(result.error == nil)
+        #expect(try await selectedValue() == "mx")
+
+        let eventsAfterChoosingMexico = try await events()
+        result = try await perform(.selectMenuItem, "Mexico")
+        #expect(result.error == nil)
+        #expect(try await events() == eventsAfterChoosingMexico)
+
+        for unavailableOption in ["Switzerland", "France", "Durian"] {
+            result = try await perform(.selectMenuItem, unavailableOption)
+            #expect(result.error != nil)
+            #expect(try await selectedValue() == "mx")
+            #expect(try await events() == eventsAfterChoosingMexico)
+        }
+        #expect(errorDescription(result)?.contains("No option matching “Durian”") == true)
+
+        result = try await perform(.textInput, "Canada")
+        #expect(errorDescription(result)?.contains("select element") == true)
+        #expect(try await selectedValue() == "mx")
+    }
+
+    @Test
     func interactionWithSearchTextSpanningBlockBoundary() async throws {
         try await webView.load(
             html: """
@@ -2892,6 +2963,83 @@ struct TextExtractionTests {
         }
     }
 
+    #if ENABLE_UNIFIED_PDF && WTF_PLATFORM_MAC
+    @Test
+    func pdfLinkRectsIncludeSubframePositionWithSiteIsolation() async throws {
+        func mainFrameMarkupWithPDFSubframe(from subframeHost: String) -> String {
+            """
+            <meta name='viewport' content='width=device-width, initial-scale=1'>
+            <body style='margin: 0'>
+            <iframe style='position: absolute; left: 100px; top: 150px; width: 400px; height: 300px; border: none;'></iframe>
+            <script>
+                subframeLoaded = false;
+                const iframe = document.querySelector('iframe');
+                iframe.addEventListener('load', () => subframeLoaded = true, { once: true });
+                iframe.src = `http://\(subframeHost):${location.port}/test.pdf`;
+            </script>
+            </body>
+            """
+        }
+
+        let pdfData = TestPDFBuilder.pdfDataWithLink()
+        var server = try HTTPServer(protocol: .http) {
+            Route("/same-site.html") {
+                mainFrameMarkupWithPDFSubframe(from: "127.0.0.1")
+            }
+            Route("/cross-site.html") {
+                mainFrameMarkupWithPDFSubframe(from: "localhost")
+            }
+            Route("/test.pdf", headerFields: ["Content-Type": "application/pdf"]) {
+                pdfData
+            }
+        }
+
+        try await server.run { serverConfiguration in
+            @MainActor
+            func linkRect(crossSite: Bool) async throws -> [String: Any] {
+                let webView = makeWebViewForTextExtractionTesting(webFeatures: ["SiteIsolationEnabled", "UnifiedPDFEnabled"])
+                let subframes = SubframeCollector()
+                let navigationDelegate = TestNavigationDelegate()
+                subframes.install(on: navigationDelegate)
+                webView.navigationDelegate = navigationDelegate
+
+                let urlString = "http://127.0.0.1:\(serverConfiguration.port)/\(crossSite ? "cross-site" : "same-site").html"
+                let url = try #require(URL(string: urlString))
+                webView.load(URLRequest(url: url))
+                try await navigationDelegate.waitForDidFinishNavigation()
+                try await waitForCondition("subframe to finish loading", timeout: .seconds(2)) {
+                    try await webView.callJavaScript(returning: Bool.self) { "return subframeLoaded" }
+                }
+
+                let configuration = _WKTextExtractionConfiguration()
+                configuration.outputFormat = .JSON
+                configuration.includeRects = true
+                configuration.includeSameOriginSubframes = false
+                configuration.additionalFrames = subframes.frames
+
+                var link: [String: Any]?
+                try await waitForCondition("the PDF's link to be extracted") {
+                    let json = try decodeJSONObject(await webView.debugText(configuration))
+                    link = firstJSONNode(in: json) { $0["nodeName"] as? String == "a" }
+                    return link != nil
+                }
+                return try #require(link?["rect"] as? [String: Any])
+            }
+
+            let sameSiteRect = try await linkRect(crossSite: false)
+            let crossSiteRect = try await linkRect(crossSite: true)
+
+            let sameSiteX = sameSiteRect["x"] as? Int ?? 0
+            let sameSiteY = sameSiteRect["y"] as? Int ?? 0
+            #expect(sameSiteX >= 100 && sameSiteX < 100 + 400)
+            #expect(sameSiteY >= 150 && sameSiteY < 150 + 300)
+            for key in ["x", "y", "width", "height"] {
+                #expect(crossSiteRect[key] as? Int == sameSiteRect[key] as? Int)
+            }
+        }
+    }
+    #endif // ENABLE_UNIFIED_PDF && WTF_PLATFORM_MAC
+
     @Test(arguments: [false, true])
     func subframeRectsIncludeSubframePositionWithSiteIsolation(crossSite: Bool) async throws {
         // The button is at (20, 30) in the iframe, which is at (100, 150) in the main frame, so its bounds in
@@ -2935,7 +3083,9 @@ struct TextExtractionTests {
             subframes.install(on: navigationDelegate)
             webView.navigationDelegate = navigationDelegate
 
-            let url = try #require(URL(string: "http://127.0.0.1:\(serverConfiguration.port)/\(crossSite ? "cross-site" : "same-site").html"))
+            let url = try #require(
+                URL(string: "http://127.0.0.1:\(serverConfiguration.port)/\(crossSite ? "cross-site" : "same-site").html")
+            )
             webView.load(URLRequest(url: url))
             try await navigationDelegate.waitForDidFinishNavigation()
             try await waitForCondition("subframe to finish loading", timeout: .seconds(2)) {

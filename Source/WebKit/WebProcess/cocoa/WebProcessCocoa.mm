@@ -73,6 +73,7 @@
 #import <WebCore/AXObjectCache.h>
 #import <WebCore/CPUMonitor.h>
 #import <WebCore/DisplayRefreshMonitorManager.h>
+#import <WebCore/Document.h>
 #import <WebCore/DocumentView.h>
 #import <WebCore/FocusController.h>
 #import <WebCore/FontCache.h>
@@ -122,6 +123,7 @@
 #import <pal/spi/mac/NSApplicationSPI.h>
 #import <stdio.h>
 #import <wtf/AvailableMemory.h>
+#import <wtf/BlockObjCExceptions.h>
 #import <wtf/BlockPtr.h>
 #import <wtf/Borrow.h>
 #import <wtf/FileHandle.h>
@@ -148,7 +150,6 @@
 #endif
 
 #if PLATFORM(IOS_FAMILY)
-#import "AccessibilityUtilitiesSPI.h"
 #import "UIKitSPI.h"
 #import <WebCore/RenderThemeIOS.h>
 #import <wtf/spi/darwin/MemoryStatusSPI.h>
@@ -884,9 +885,11 @@ static void registerWithAccessibility()
     RetainPtr webProcessAXBundlePath = webProcessAccessibilityBundlePath();
     RetainPtr bundle = [NSBundle bundleWithPath:webProcessAXBundlePath.get()];
     error = nil;
-    if ([bundle loadAndReturnError:&error])
-        [[bundle principalClass] safeValueForKey:@"accessibilityInitializeBundle"];
-    else
+    if ([bundle loadAndReturnError:&error]) {
+        BEGIN_BLOCK_OBJC_EXCEPTIONS
+        [[bundle principalClass] valueForKey:@"accessibilityInitializeBundle"];
+        END_BLOCK_OBJC_EXCEPTIONS
+    } else
         LOG_ERROR("Failed to load accessibility bundle at %@: %@", webProcessAXBundlePath.get(), error);
 #endif
 }
@@ -1278,7 +1281,10 @@ void WebProcess::setTextScaleFactor(std::optional<float> textScaleFactor)
     if (textScaleFactor == WebCore::textScaleFactor())
         return;
     WebCore::setTextScaleFactor(textScaleFactor);
-    Page::updateStyleForAllPagesAfterGlobalChangeInEnvironment();
+    for (Ref document : copyToVectorOf<Ref<Document>>(Document::allDocuments())) {
+        if (document->textScaleMeta() == TextScaleMeta::Scale)
+            document->updateStyleAfterChangeInEnvironment();
+    }
 }
 #endif
 
@@ -1452,7 +1458,7 @@ void WebProcess::dispatchSimulatedNotificationsForPreferenceChange(const String&
     }
 #endif
     if (key == captionProfilePreferenceKey())
-        CFNotificationCenterPostNotification(CFNotificationCenterGetLocalCenterSingleton(), kMAXCaptionAppearanceSettingsChangedNotification, nullptr, nullptr, true);
+        CFNotificationCenterPostNotification(CFNotificationCenterGetLocalCenterSingleton(), kMACaptionAppearanceSettingsChangedNotification, nullptr, nullptr, true);
 }
 
 void WebProcess::handlePreferenceChange(const String& domain, const String& key, id value)
@@ -1492,7 +1498,7 @@ void WebProcess::grantAccessToAssetServices(Vector<WebKit::SandboxExtensionHandl
 
 void WebProcess::revokeAccessToAssetServices()
 {
-    for (auto extension : m_assetServicesExtensions)
+    for (auto extension : borrow(m_assetServicesExtensions))
         extension->revoke();
     m_assetServicesExtensions.clear();
 }
@@ -1581,6 +1587,18 @@ void WebProcess::powerSourceDidChange(bool hasAC)
     setSystemHasAC(hasAC);
 }
 
+void WebProcess::simulateMemoryPressureForTesting(bool isCritical)
+{
+    // End each simulation right away so that the next event is not ignored.
+    if (isCritical) {
+        MemoryPressureHandler::singleton().beginSimulatedMemoryPressure();
+        MemoryPressureHandler::singleton().endSimulatedMemoryPressure();
+    } else {
+        MemoryPressureHandler::singleton().beginSimulatedMemoryWarning();
+        MemoryPressureHandler::singleton().endSimulatedMemoryWarning();
+    }
+}
+
 void WebProcess::willWriteToPasteboardAsynchronously(const String& pasteboardName)
 {
     m_pendingPasteboardWriteCounts.add(pasteboardName);
@@ -1654,7 +1672,7 @@ void WebProcess::postNotification(const String& message, std::optional<uint64_t>
 {
     if (state)
         setNotifyState(message, state.value());
-    notify_post(message.ascii().data());
+    notify_post(makeUTF8CString(message).legacyCStringPointer());
 }
 
 void WebProcess::postObserverNotification(const String& message)
@@ -1677,7 +1695,7 @@ void WebProcess::setNotifyState(const String& name, uint64_t state)
     int status = NOTIFY_STATUS_OK;
     if (auto maybeToken = m_notifyTokens.getOptional(name))
         token = maybeToken.value();
-    else if ((status = notify_register_check(name.ascii().data(), &token)) == NOTIFY_STATUS_OK)
+    else if ((status = notify_register_check(makeUTF8CString(name).legacyCStringPointer(), &token)) == NOTIFY_STATUS_OK)
         m_notifyTokens.set(name, token);
 
     if (token == NOTIFY_TOKEN_INVALID) {
@@ -1693,7 +1711,7 @@ void WebProcess::getNotifyStateForTesting(const String& name, CompletionHandler<
     int token = NOTIFY_TOKEN_INVALID;
     uint64_t state = 0;
 
-    if (notify_register_check(name.ascii().data(), &token) != NOTIFY_STATUS_OK)
+    if (notify_register_check(makeUTF8CString(name).legacyCStringPointer(), &token) != NOTIFY_STATUS_OK)
         completionHandler(std::nullopt);
     else if (notify_get_state(token, &state) != NOTIFY_STATUS_OK)
         completionHandler(std::nullopt);

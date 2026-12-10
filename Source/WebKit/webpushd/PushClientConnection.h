@@ -86,6 +86,8 @@ public:
     bool hostAppHasPushInjectEntitlement() const { return m_hostAppHasPushInjectEntitlement; };
     std::optional<WTF::UUID> dataStoreIdentifier() const { return m_dataStoreIdentifier; }
     bool declarativeWebPushEnabled() const { return m_declarativeWebPushEnabled; }
+    bool builtInNotificationsEnabled() const { return m_builtInNotificationsEnabled; }
+    bool usesBuiltInWebCenters() const;
 
     // You almost certainly do not want to use this and should probably use subscriptionSetIdentifierForOrigin instead.
     const String& pushPartitionIfExists() const LIFETIME_BOUND { return m_pushPartitionString; }
@@ -97,7 +99,7 @@ public:
     void didReceiveMessageWithReplyHandler(IPC::Decoder&, Function<void(UniqueRef<IPC::Encoder>&&)>&&) override;
 
 private:
-    PushClientConnection(xpc_connection_t, String&& hostAppCodeSigningIdentifier, bool hostAppHasPushInjectEntitlement, String&& pushPartitionString, std::optional<WTF::UUID>&& dataStoreIdentifier, bool declarativeWebPushEnabled);
+    PushClientConnection(xpc_connection_t, String&& hostAppCodeSigningIdentifier, bool hostAppHasPushInjectEntitlement, String&& pushPartitionString, std::optional<WTF::UUID>&& dataStoreIdentifier, bool declarativeWebPushEnabled, bool builtInNotificationsEnabled);
 
     // PushClientConnectionMessages
     void setPushAndNotificationsEnabledForOrigin(const String& originString, bool, CompletionHandler<void()>&& replySender);
@@ -117,7 +119,7 @@ private:
     void getPushPermissionState(WebCore::SecurityOriginData&&, CompletionHandler<void(WebCore::PushPermissionState)>&&);
     void requestPushPermission(WebCore::SecurityOriginData&&, CompletionHandler<void(bool)>&&);
     void setHostAppAuditTokenData(const Vector<uint8_t>&);
-    void getPushTopicsForTesting(CompletionHandler<void(Vector<String>, Vector<String>)>&&);
+    void getPushTopicsForTesting(CompletionHandler<void(Vector<String>&&, Vector<String>&&)>&&);
     void setServiceWorkerIsBeingInspected(URL&& scopeURL, bool isInspected, CompletionHandler<void()>&&);
 
     void showNotification(const WebCore::NotificationData&, RefPtr<WebCore::NotificationResources>, CompletionHandler<void()>&&);
@@ -125,7 +127,15 @@ private:
     void cancelNotification(WebCore::SecurityOriginData&&, const WTF::UUID& notificationID);
     void setAppBadge(WebCore::SecurityOriginData&&, std::optional<uint64_t>);
     void getAppBadgeForTesting(CompletionHandler<void(std::optional<uint64_t>)>&&);
+    void getWebCenterNotificationsForTesting(CompletionHandler<void(Vector<String>&&)>&&);
+    void setWebCenterNotificationsDisabledForTesting(const String& centerIdentifier, bool disabled, CompletionHandler<void()>&&);
+    void getWebCenterBundlesDirectoryForTesting(CompletionHandler<void(String&&)>&&);
+    void setBuiltInNotificationsEnabledForTesting(bool enabled, CompletionHandler<void()>&&);
+    void getBuiltInNotificationsEnabledForTesting(CompletionHandler<void(bool)>&&);
     void setProtocolVersionForTesting(unsigned, CompletionHandler<void()>&&);
+
+    void getPendingNotificationClicks(CompletionHandler<void(Vector<WebCore::NotificationData>&&)>&&);
+    void injectNotificationClickForTesting(WebCore::NotificationData&&, CompletionHandler<void(bool)>&&);
 
     OSObjectPtr<xpc_connection_t> m_xpcConnection;
     String m_hostAppCodeSigningIdentifier;
@@ -133,6 +143,7 @@ private:
     String m_pushPartitionString;
     Markable<WTF::UUID> m_dataStoreIdentifier;
     bool m_declarativeWebPushEnabled { false };
+    bool m_builtInNotificationsEnabled { false };
     HashSet<WebCore::SecurityOriginData> m_inspectedServiceWorkerOrigins;
 };
 

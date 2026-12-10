@@ -27,7 +27,7 @@
 #include "RenderReplaced.h"
 #include "SVGBoundingBoxComputation.h"
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 #include <WebKitAdditions/AXCustomColorSVGClassifier.h>
 #endif
 
@@ -89,12 +89,13 @@ public:
 
     NODELETE RenderSVGViewportContainer* viewportContainer() const;
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     AXCustomColorSVGClassifier::Characteristics axCustomColorModeCharacteristics() const { return m_axCustomColorModeCharacteristics; }
     void setAXCustomColorModeCharacteristics(const AXCustomColorSVGClassifier::Characteristics& characteristics) { m_axCustomColorModeCharacteristics = characteristics; }
 #endif
 
 private:
+    void paintContentsAndDecorations(PaintInfo&, const LayoutPoint&);
     void element() const = delete;
 
     ASCIILiteral renderName() const final { return "RenderSVGRoot"_s; }
@@ -113,7 +114,6 @@ private:
     LayoutUnit computeReplacedLogicalHeight(std::optional<LayoutUnit> estimatedUsedWidth = std::nullopt) const final;
     void layout() final;
     void layoutChildren();
-    void paintObject(PaintInfo&, const LayoutPoint&) final;
     void paintContents(PaintInfo&, const LayoutPoint&);
 
     void willBeDestroyed() final;
@@ -144,7 +144,7 @@ private:
     FloatRect m_objectBoundingBoxWithoutTransforms;
     mutable Markable<FloatRect> m_strokeBoundingBox;
     mutable std::optional<LayoutRect> m_cachedVisualOverflowRect;
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     AXCustomColorSVGClassifier::Characteristics m_axCustomColorModeCharacteristics;
 #endif
 };

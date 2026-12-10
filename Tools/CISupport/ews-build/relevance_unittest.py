@@ -250,6 +250,40 @@ class TestBuildRelevance(RelevanceTestCase):
     def test_sdk_changes_need_a_build(self):
         self.assertRelevant('+++ .wkdev-sdk-version')
 
+    def test_safer_cpp_expectations_are_skipped(self):
+        for file_name in [
+            'Source/WebCore/SaferCPPExpectations/NoDeleteCheckerExpectations',
+            'Source/WebCore/PAL/SaferCPPExpectations/UncountedCallArgsCheckerExpectations',
+            'Source/WebKit/SaferCPPExpectations/NoDeleteCheckerExpectations',
+            'Source/WebKitLegacy/SaferCPPExpectations/NoUncountedMemberCheckerExpectations',
+            'Source/WebGPU/SaferCPPExpectations/ForwardDeclCheckerExpectations',
+            'Source/JavaScriptCore/SaferCPPExpectations/MemoryUnsafeCastCheckerExpectations',
+            'Source/WTF/SaferCPPExpectations/NoDeleteCheckerExpectations',
+        ]:
+            self.assertIrrelevant(f'+++ {file_name}')
+        self.assertIrrelevant(
+            '+++ Source/WebCore/SaferCPPExpectations/NoDeleteCheckerExpectations',
+            '+++ Source/WebKit/SaferCPPExpectations/UncountedCallArgsCheckerExpectations',
+            '+++ docs/porting-webkit.md')
+
+    def test_safer_cpp_expectations_next_to_code_need_a_build(self):
+        # A header change updates its expectations too.
+        self.assertRelevant(
+            '+++ Source/WebCore/Modules/webauthn/cbor/CBORValue.h',
+            '+++ Source/WebCore/SaferCPPExpectations/NoDeleteCheckerExpectations')
+
+    def test_lookalikes_of_safer_cpp_expectations_need_a_build(self):
+        for file_name in [
+            'Source/WebCore/SaferCPPExpectationsHelper.cpp',
+            'Source/SaferCPPExpectations/NoDeleteCheckerExpectations',
+            'Tools/Scripts/SaferCPPExpectations/foo',
+            'LayoutTests/SaferCPPExpectations/foo.html',
+            'SaferCPPExpectations/NoDeleteCheckerExpectations',
+            # New directories build until they are added.
+            'Source/WebCore/Modules/SaferCPPExpectations/NoDeleteCheckerExpectations',
+        ]:
+            self.assertRelevant(f'+++ {file_name}')
+
     def test_api_test_expectations_are_not_build_inputs(self):
         for files in [
             ('+++ TestExpectations/apitests',),
@@ -869,6 +903,13 @@ class TestWebDriverTestsRelevance(RelevanceTestCase):
             'Source/WebKit/UIProcess/Automation/WebAutomationSession.cpp',
             'Source/WebKit/WebProcess/Automation/WebAutomationSessionProxy.cpp',
             'Source/WebKit/Shared/Automation/AutomationProtocolObjects.h',
+            'Source/WebKit/UIProcess/API/Cocoa/_WKAutomationSession.mm',
+            'Source/WebKit/UIProcess/Cocoa/AutomationSessionClient.mm',
+            'Source/WebKit/UIProcess/API/APIAutomationSessionClient.h',
+            'Source/WebKit/Shared/Cocoa/AutomationKeyIdentity.h',
+            'Source/WebKit/Scripts/generate-automation-atom.py',
+            'Source/JavaScriptCore/inspector/scripts/codegen/cpp_generator.py',
+            'Source/JavaScriptCore/inspector/scripts/generate-inspector-protocol-bindings.py',
             'Source/WebCore/automation/AutomationInstrumentation.cpp',
             'Source/WebCore/Modules/webdriver/NavigatorWebDriver.cpp',
             'Tools/MiniBrowser/mac/AutomationConnection.m',
@@ -883,6 +924,9 @@ class TestWebDriverTestsRelevance(RelevanceTestCase):
         for file_name in [
             'Source/WebKit/UIProcess/WebPageProxy.cpp',
             'Source/WebCore/dom/Document.cpp',
+            'Source/WebCore/Modules/webaudio/AutomationRate.h',
+            'Source/JavaScriptCore/inspector/agents/InspectorDebuggerAgent.cpp',
+            'Source/JavaScriptCore/inspector/scripts/tests/expected/events-with-nullable-parameters.json-result',
             'Tools/MiniBrowser/gtk/main.c',
             'Tools/Scripts/run-webkit-tests',
             'LayoutTests/imported/w3c/web-platform-tests/webdriver/tests/support/helpers.py',
@@ -910,6 +954,17 @@ class TestPortRelevance(unittest.TestCase):
             'Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm',
             'Source/WebKitLegacy/mac/WebView/WebView.mm',
             'Tools/TestWebKitAPI/Tests/WebKitCocoa/cocoa/Foo.mm',
+            'Source/WebKit/Platform/spi/watchos/ClockKitSPI.h',
+            'Source/WebKit/Platform/spi/visionos/CoreRESPI.h',
+            'Source/WTF/wtf/darwin/DarwinExtras.h',
+            'Source/WTF/wtf/cf/CFTypeTraits.h',
+            'Source/WebCore/platform/graphics/cg/CGContextStateSaver.h',
+            'Source/WebCore/platform/graphics/ca/FrameProcessIndicators.cpp',
+            'Source/WebCore/platform/graphics/cv/CVUtilities.h',
+            'Source/WebCore/platform/graphics/coretext/ComplexTextControllerCoreText.mm',
+            'Source/WebCore/platform/graphics/coreimage/FEBlendCoreImageApplier.h',
+            'Source/WebCore/platform/graphics/avfoundation/AVTrackPrivateAVFObjCImpl.h',
+            'Source/WebCore/PAL/pal/crypto/commoncrypto/CryptoDigestCommonCrypto.cpp',
         )
 
     def test_non_apple_directories(self):

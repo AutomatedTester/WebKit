@@ -74,7 +74,6 @@
 #include "WebPageProxyMessages.h"
 #include "WebPopupMenu.h"
 #include "WebProcess.h"
-#include "WebProcessPoolMessages.h"
 #include "WebProcessProxyMessages.h"
 #include "WebSearchPopupMenu.h"
 #include "WebWorkerClient.h"
@@ -521,11 +520,6 @@ void WebChromeClient::runModal()
 {
     if (RefPtr page = m_page.get())
         page->runModal();
-}
-
-void WebChromeClient::reportProcessCPUTime(Seconds cpuTime, ActivityStateForCPUSampling activityState)
-{
-    WebProcess::singleton().send(Messages::WebProcessPool::ReportWebContentCPUTime(cpuTime, activityState), 0);
 }
 
 bool WebChromeClient::isPopup() const
@@ -1748,6 +1742,12 @@ void WebChromeClient::enterVideoFullscreenForVideoElement(HTMLVideoElement& vide
         protect(page->videoPresentationManager())->enterVideoFullscreenForVideoElement(videoElement, mode, standby);
 }
 
+void WebChromeClient::videoProjectionLayerChanged(HTMLVideoElement& videoElement, std::optional<WebCore::PlatformLayerIdentifier> layerID, bool rendererStopped)
+{
+    if (RefPtr page = m_page)
+        protect(page->videoPresentationManager())->videoProjectionLayerChanged(videoElement, layerID, rendererStopped);
+}
+
 void WebChromeClient::setPlayerIdentifierForVideoElement(HTMLVideoElement& videoElement)
 {
     if (RefPtr page = m_page.get())
@@ -2083,7 +2083,7 @@ void WebChromeClient::isAnyAnimationAllowedToPlayDidChange(bool anyAnimationCanP
 }
 #endif
 
-void WebChromeClient::resolveAccessibilityHitTestForTesting(FrameIdentifier frameID, const IntPoint& point, CompletionHandler<void(String)>&& callback)
+void WebChromeClient::resolveAccessibilityHitTestForTesting(FrameIdentifier frameID, const IntPoint& point, CompletionHandler<void(String&&)>&& callback)
 {
     if (RefPtr page = m_page.get())
         page->sendWithAsyncReply(Messages::WebPageProxy::ResolveAccessibilityHitTestForTesting(frameID, point), WTF::move(callback));
@@ -2513,10 +2513,10 @@ std::pair<URL, DidFilterLinkDecoration> WebChromeClient::applyLinkDecorationFilt
     return page->applyLinkDecorationFilteringWithResult(url, trigger);
 }
 
-URL WebChromeClient::allowedQueryParametersForAdvancedPrivacyProtections(const URL& url) const
+URL WebChromeClient::adjustedLinkComponentsParametersForAdvancedPrivacyProtections(const URL& url) const
 {
     RefPtr page = m_page.get();
-    return page ? page->allowedQueryParametersForAdvancedPrivacyProtections(url) : URL();
+    return page ? page->adjustedLinkComponentsParametersForAdvancedPrivacyProtections(url) : URL();
 }
 
 void WebChromeClient::didAddOrRemoveViewportConstrainedObjects()

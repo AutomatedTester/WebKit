@@ -42,6 +42,7 @@
 #import "Helpers/cocoa/TestWKWebView.h"
 #import "Helpers/cocoa/WKWebViewConfigurationExtras.h"
 #import "InstanceMethodSwizzler.h"
+#import "WKWebViewFindStringFindDelegate.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <WebCore/Color.h>
 #import <WebKit/WKContentWorldPrivate.h>
@@ -52,6 +53,7 @@
 #import <WebKit/WKJSHandle.h>
 #import <WebKit/WKMenuItemIdentifiersPrivate.h>
 #import <WebKit/WKPage.h>
+#import <WebKit/WKPageFindMatchesClient.h>
 #import <WebKit/WKStringCF.h>
 #import <WebKit/WKUIDelegatePrivate.h>
 #import <WebKit/WKURL.h>
@@ -70,6 +72,7 @@
 #import <WebKit/_WKTargetedElementInfo.h>
 #import <WebKit/_WKTargetedElementRequest.h>
 #import <WebKit/_WKWebsiteDataStoreConfiguration.h>
+#import <pal/cocoa/AVFoundationSoftLink.h>
 #import <pal/spi/cocoa/WritingToolsSPI.h>
 #import <wtf/BlockPtr.h>
 #import <wtf/RetainPtr.h>
@@ -84,10 +87,19 @@
 #import <WebCore/LocalizedStrings.h>
 #import <WebKit/_WKTextInputContext.h>
 
+@interface WKContentView (SiteIsolationTapRedispatch)
+- (void)_singleTapIdentified:(UITapGestureRecognizer *)gestureRecognizer;
+- (void)_singleTapRecognized:(UITapGestureRecognizer *)gestureRecognizer;
+@end
+
 @interface UIView (SiteIsolationAccessibilitySelectionRects)
 - (void)_accessibilityRetrieveRectsEnclosingSelectionOffset:(NSInteger)offset withGranularity:(UITextGranularity)granularity;
 - (void)_accessibilityDidGetSelectionRects:(NSArray *)selectionRects withGranularity:(UITextGranularity)granularity atOffset:(NSInteger)offset;
 @end
+
+#if ENABLE(DRAG_SUPPORT) && !PLATFORM(MACCATALYST)
+#import "Helpers/cocoa/DragAndDropSimulator.h"
+#endif
 #endif
 
 #if ENABLE(MULTI_REPRESENTATION_HEIC)
@@ -2235,6 +2247,72 @@ TEST(SiteIsolation, ContextMenuQuickNoteInCrossOriginIframe)
 
 #endif // ENABLE(APP_HIGHLIGHTS)
 
+#if ENABLE(SPEECH_SYNTHESIS)
+
+TEST(SiteIsolation, SpeechSynthesisBoundaryEventInCrossOriginIframe)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { mainFrameTextWithCrossOriginIframe } },
+        { "/iframe"_s, { "<body>subframe text</body>"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    RetainPtr configuration = server.httpsProxyConfiguration();
+#if PLATFORM(IOS_FAMILY)
+    configuration.get().mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
+#endif
+
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration, CGRectMake(0, 0, 800, 600));
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    RetainPtr childFrame = [webView firstChildFrame];
+    [webView objectByEvaluatingJavaScript:@"window.sawBoundaryEvent = false; window.sawEndEvent = false;"
+        "var utterance = new SpeechSynthesisUtterance('hello world');"
+        "utterance.onboundary = () => { window.sawBoundaryEvent = true; };"
+        "utterance.onend = () => { window.sawEndEvent = true; };"
+        "speechSynthesis.speak(utterance); true" inFrame:childFrame.get()];
+
+    auto sawEvent = [&](const char *flag) {
+        return [[webView objectByEvaluatingJavaScript:[NSString stringWithUTF8String:flag] inFrame:childFrame.get()] boolValue];
+    };
+
+    EXPECT_TRUE(Util::waitFor([&] {
+        return sawEvent("window.sawEndEvent");
+    }));
+
+    EXPECT_TRUE(Util::waitFor([&] {
+        return sawEvent("window.sawBoundaryEvent");
+    }));
+
+    [webView objectByEvaluatingJavaScript:@"speechSynthesis.cancel(); true" inFrame:childFrame.get()];
+}
+
+TEST(SiteIsolation, SpeechSynthesisVoicesChangedInCrossOriginIframe)
+{
+    if (![PAL::getAVSpeechSynthesisVoiceClassSingleton() respondsToSelector:NSSelectorFromString(@"speechVoicesIncludingSuperCompactWithCompletionHandler:")])
+        return;
+
+    HTTPServer server({
+        { "/mainframe"_s, { mainFrameTextWithCrossOriginIframe } },
+        { "/iframe"_s, { "<body>subframe text</body>"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server, CGRectMake(0, 0, 800, 600));
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    RetainPtr childFrame = [webView firstChildFrame];
+    [webView objectByEvaluatingJavaScript:@"window.sawVoicesChanged = false;"
+        "speechSynthesis.onvoiceschanged = () => { window.sawVoicesChanged = true; };"
+        "speechSynthesis.getVoices(); true" inFrame:childFrame.get()];
+
+    EXPECT_TRUE(Util::waitFor([&] {
+        return [[webView objectByEvaluatingJavaScript:@"window.sawVoicesChanged" inFrame:childFrame.get()] boolValue];
+    }));
+}
+
+#endif // ENABLE(SPEECH_SYNTHESIS)
+
 #if PLATFORM(MAC) && HAVE(SUPPORT_HDR_DISPLAY_APIS)
 
 TEST(SiteIsolation, HDRSuppressionReachesCrossOriginIframe)
@@ -2424,6 +2502,40 @@ TEST(SiteIsolation, AutocorrectionRectsInCrossOriginIframe)
     auto [firstRect, lastRect] = [webView autocorrectionRectsForString:@"world"];
     expectRectInPositionedCrossOriginIframe(firstRect);
     expectRectInPositionedCrossOriginIframe(lastRect);
+}
+
+TEST(SiteIsolation, MarkedTextRectsInSameSiteFrameInCrossOriginIframe)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { mainFrameWithPositionedCrossOriginIframe } },
+        { "/iframe"_s, { "<body style='margin: 0'><iframe style='position: absolute; left: 50px; top: 80px; width: 300px; height: 200px; border: none;' src='https://example.com/editable'></iframe></body>"_s } },
+        { "/editable"_s, { editableIframeWithText } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server, CGRectMake(0, 0, 800, 600));
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+    [webView waitForNextPresentationUpdate];
+    [webView focusInWindow];
+
+    RetainPtr<WKFrameInfo> editableFrame;
+    EXPECT_TRUE(Util::waitFor([&] {
+        editableFrame = [webView mainFrame].childFrames.firstObject.childFrames.firstObject.info;
+        return editableFrame && [[webView objectByEvaluatingJavaScript:@"document.readyState" inFrame:editableFrame.get()] isEqualToString:@"complete"];
+    }));
+    RetainPtr inputDelegate = startInputSessionInCrossOriginIframe(webView.get(), editableFrame.get());
+
+    id<UIWKInteractionViewProtocol> contentView = (id<UIWKInteractionViewProtocol>)[webView textInputContentView];
+    [[webView textInputContentView] setMarkedText:@"abc" selectedRange:NSMakeRange(3, 0)];
+    EXPECT_TRUE(Util::waitFor([&] {
+        return !CGRectIsEmpty([contentView textFirstRect]);
+    }));
+
+    CGRect markedTextRect = [contentView textFirstRect];
+    EXPECT_GE(CGRectGetMinX(markedTextRect), 150);
+    EXPECT_GE(CGRectGetMinY(markedTextRect), 180);
+    EXPECT_LE(CGRectGetMaxX(markedTextRect), 450);
+    EXPECT_LE(CGRectGetMaxY(markedTextRect), 380);
 }
 
 #if HAVE(UI_EDIT_MENU_INTERACTION)
@@ -5099,11 +5211,11 @@ TEST(SiteIsolation, PositionInformationRedispatchToFrameInAnotherPageIsRejected)
     EXPECT_TRUE([takeInvalidMessageStringForTesting(webView.get()) containsString:@"Message check failed"]);
 }
 
-using SendSelectionGestureRequest = void (^)(TestWKWebView *);
+using SendRedispatchRequest = void (^)(TestWKWebView *);
 
-// Each selection gesture request below is answered with the frame it was sent to. Following that reply would send the
+// Each request below is answered with the frame it was sent to. Following that reply would send the
 // same request back to the same process, forever.
-static void expectRedispatchToTheSourceFrameIsRejected(NSString *messageName, NSString *replyArguments, SendSelectionGestureRequest sendRequest)
+static void expectRedispatchToTheSourceFrameIsRejected(NSString *messageName, NSString *replyArguments, SendRedispatchRequest sendRequest)
 {
     HTTPServer server({
         { "/mainframe"_s, { mainFrameTextWithCrossOriginIframe } },
@@ -5128,6 +5240,7 @@ static void expectRedispatchToTheSourceFrameIsRejected(NSString *messageName, NS
 // IntPoint, GestureType, GestureRecognizerState and OptionSet<SelectionFlags>, then std::optional<RemoteUserInputEventData>.
 static NSString * const gestureSelectionRedispatchReply = @"[{ type: 'int32_t', value: 0 }, { type: 'int32_t', value: 0 }, { type: 'uint8_t', value: 0 }, { type: 'uint8_t', value: 0 }, { type: 'uint8_t', value: 0 }, { type: 'bool', value: 1 }, ...remote]";
 static NSString * const optionalRedispatchReply = @"[{ type: 'bool', value: 1 }, ...remote]";
+static NSString * const optionalFrameIDRedispatchReply = @"[{ type: 'bool', value: 1 }, remote[0]]";
 
 TEST(SiteIsolation, SelectWithGestureRedispatchToTheSourceFrameIsRejected)
 {
@@ -5170,6 +5283,105 @@ TEST(SiteIsolation, SelectWithTwoTouchesRedispatchToTheSourceFrameIsRejected)
         [[webView textInputContentView] changeSelectionWithTouchesFrom:CGPointMake(10, 10) to:CGPointMake(20, 10) withGesture:UIWKGestureLoupe withState:UIGestureRecognizerStateEnded];
     });
 }
+
+// The tap tests that WebKitTestRunner can drive are layout tests in http/tests/site-isolation/ios. It can't make a highlight
+// long press click an element, and a window it opens takes the taps meant for its opener, so these stay here.
+
+TEST(SiteIsolation, SyntheticClickRedispatchToTheSourceFrameIsRejected)
+{
+    expectRedispatchToTheSourceFrameIsRejected(@"WebPage_AttemptSyntheticClick", optionalRedispatchReply, ^(TestWKWebView *webView) {
+        [webView _simulateElementAction:_WKElementActionTypeOpen atLocation:CGPointMake(10, 10)];
+    });
+}
+
+// Each request below is answered with another web view's main frame. Following that reply would send the request on with
+// the other page's frame, and a tap commit would also mark that frame as user activated.
+static void expectRedispatchToFrameInAnotherPageIsRejected(NSString *messageName, NSString *replyArguments, SendRedispatchRequest sendRequest)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { mainFrameTextWithCrossOriginIframe } },
+        { "/iframe"_s, { "<body>subframe text</body>"_s } },
+        { "/other"_s, { "<body>another page</body>"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    RetainPtr configuration = ipcTestingConfiguration(server);
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration, CGRectMake(0, 0, 800, 600));
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    auto [otherWebView, otherNavigationDelegate] = siteIsolatedViewAndDelegate(configuration, CGRectMake(0, 0, 800, 600));
+    [otherWebView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://apple.com/other"]]];
+    [otherNavigationDelegate waitForDidFinishNavigation];
+    EXPECT_NE([webView _webProcessIdentifier], [otherWebView _webProcessIdentifier]);
+
+    countRequestsAndForgeRedispatch(otherWebView.get(), messageName);
+    countRequestsAndForgeRedispatch(webView.get(), messageName, ipcFrameIdentifier(otherWebView.get()).get(), replyArguments);
+    sendRequest(webView.get());
+
+    EXPECT_TRUE(Util::waitFor([&] {
+        return redispatchRequestCount(webView.get(), messageName) >= 1;
+    }));
+    Util::runFor(0.5_s);
+    EXPECT_EQ(1, redispatchRequestCount(webView.get(), messageName));
+    EXPECT_EQ(0, redispatchRequestCount(otherWebView.get(), messageName));
+    EXPECT_TRUE([takeInvalidMessageStringForTesting(webView.get()) containsString:@"Message check failed"]);
+}
+
+static void sendPotentialTap(TestWKWebView *webView)
+{
+    [[webView wkContentView] _singleTapIdentified:[webView _singleTapGestureRecognizer]];
+}
+
+TEST(SiteIsolation, PotentialTapRedispatchToFrameInAnotherPageIsRejected)
+{
+    expectRedispatchToFrameInAnotherPageIsRejected(@"WebPage_PotentialTapAtPosition", optionalRedispatchReply, ^(TestWKWebView *webView) {
+        sendPotentialTap(webView);
+    });
+}
+
+TEST(SiteIsolation, CommitPotentialTapRedispatchToFrameInAnotherPageIsRejected)
+{
+    expectRedispatchToFrameInAnotherPageIsRejected(@"WebPage_CommitPotentialTap", optionalFrameIDRedispatchReply, ^(TestWKWebView *webView) {
+        RetainPtr gestureRecognizer = [webView _singleTapGestureRecognizer];
+        // A tap commit needs the layer tree transaction from the start of the interaction, which a touch would have recorded.
+        [webView _simulateDoubleClickAtLocation:CGPointMake(10, 10)];
+        sendPotentialTap(webView);
+        [[webView wkContentView] _singleTapRecognized:gestureRecognizer.get()];
+    });
+}
+
+#if ENABLE(DRAG_SUPPORT) && !PLATFORM(MACCATALYST)
+
+// The drag starting from a layout test is covered by http/tests/site-isolation/ios/drag-start-redispatch-to-the-source-frame-is-rejected.html.
+// A layout test can't add items to a drag in progress, so this one stays here.
+TEST(SiteIsolation, RequestAdditionalItemsForDragSessionRedispatchToTheSourceFrameIsRejected)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { "<body style='margin: 0'><div draggable='true' style='width: 100px; height: 100px;' ondragstart='event.dataTransfer.setData(\"text/plain\", \"dragged\")'>drag me</div></body>"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(ipcTestingConfiguration(server), CGRectMake(0, 0, 800, 600));
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    // DragInitiationResult's RemoteFrameData (variant index 1): the target frame, then the client and global positions.
+    static NSString * const additionalItemsRequest = @"WebPage_RequestAdditionalItemsForDragSession";
+    static NSString * const dragRedispatchReply = @"[{ type: 'uint8_t', value: 1 }, remote[0], { type: 'int32_t', value: 10 }, { type: 'int32_t', value: 10 }, { type: 'int32_t', value: 10 }, { type: 'int32_t', value: 10 }]";
+
+    // Additional items can only be requested once a drag has started, so only that request gets a forged reply.
+    countRequestsAndForgeRedispatch(webView.get(), additionalItemsRequest, ipcFrameIdentifier(webView.get()).get(), dragRedispatchReply);
+    RetainPtr simulator = adoptNS([[DragAndDropSimulator alloc] initWithWebView:webView.get()]);
+    [simulator runFrom:CGPointMake(50, 50) to:CGPointMake(50, 300) additionalItemRequestLocations:@{ @0.5: [NSValue valueWithCGPoint:CGPointMake(50, 50)] }];
+
+    EXPECT_TRUE(Util::waitFor([&] {
+        return redispatchRequestCount(webView.get(), additionalItemsRequest) >= 1;
+    }));
+    Util::runFor(0.5_s);
+    EXPECT_EQ(1, redispatchRequestCount(webView.get(), additionalItemsRequest));
+    EXPECT_TRUE([takeInvalidMessageStringForTesting(webView.get()) containsString:@"Message check failed"]);
+}
+
+#endif // ENABLE(DRAG_SUPPORT) && !PLATFORM(MACCATALYST)
 
 #endif // PLATFORM(IOS_FAMILY) && ENABLE(IPC_TESTING_API)
 
@@ -5480,5 +5692,169 @@ TEST(SiteIsolation, ModelElementLoadsInCrossOriginIframe)
 }
 
 #endif // ENABLE(GPU_PROCESS_MODEL)
+
+#if PLATFORM(IOS_FAMILY) && ENABLE(IPC_TESTING_API) && ENABLE(DRAG_SUPPORT) && !PLATFORM(MACCATALYST)
+
+// DidConcludeDrop clears the drop snapshot state of the process that took the drop, so that an image finishing its load
+// after the drop doesn't send a stray edit drag snapshot. A drop into a cross-site iframe leaves that state in the
+// iframe's process.
+TEST(SiteIsolation, DidConcludeDropReachesCrossOriginIframeProcess)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { "<meta name='viewport' content='width=device-width, initial-scale=1'><body style='margin: 0'><iframe style='position: absolute; left: 100px; top: 100px; width: 300px; height: 200px; border: none;' src='https://webkit.org/iframe'></iframe></body>"_s } },
+        { "/iframe"_s, { "<body style='margin: 0'><div id='editor' contenteditable style='width: 300px; height: 100px;'></div></body>"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(ipcTestingConfiguration(server), CGRectMake(0, 0, 400, 400));
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+    [webView waitForNextPresentationUpdate];
+    RetainPtr childFrame = [webView firstChildFrame];
+    EXPECT_NE(childFrame.get()._processIdentifier, [webView _webProcessIdentifier]);
+
+    // Look up the message name once: the lookup is slow in debug builds, and the listener sees every message.
+    NSString *countConcludeDrops = @"window.concludeDropCount = 0;"
+        "const didConcludeDrop = IPC.messages.WebPage_DidConcludeDrop.name;"
+        "IPC.addIncomingMessageListener('UI', message => {"
+        "    if (message.name === didConcludeDrop)"
+        "        ++window.concludeDropCount;"
+        "}); true";
+    [webView objectByEvaluatingJavaScript:countConcludeDrops];
+    [webView objectByEvaluatingJavaScript:countConcludeDrops inFrame:childFrame.get()];
+    auto concludeDropCount = [&](WKFrameInfo *frame) {
+        return [[webView objectByEvaluatingJavaScript:@"window.concludeDropCount" inFrame:frame] intValue];
+    };
+
+    RetainPtr itemProvider = adoptNS([[NSItemProvider alloc] init]);
+    [itemProvider registerObject:@"Hello" visibility:NSItemProviderRepresentationVisibilityAll];
+    RetainPtr simulator = adoptNS([[DragAndDropSimulator alloc] initWithWebView:webView.get()]);
+    [simulator setExternalItemProviders:@[ itemProvider.get() ]];
+    [simulator runFrom:CGPointMake(250, 150) to:CGPointMake(250, 150)];
+    EXPECT_WK_STREQ("Hello", [webView stringByEvaluatingJavaScript:@"editor.textContent" inFrame:childFrame.get()]);
+    // Like a drop into the main frame, the drop leaves the caret after the dropped text instead of selecting it.
+    EXPECT_TRUE([[webView objectByEvaluatingJavaScript:@"getSelection().isCollapsed" inFrame:childFrame.get()] boolValue]);
+
+    EXPECT_TRUE(Util::waitFor([&] {
+        return concludeDropCount(childFrame.get()) == 1;
+    }));
+    EXPECT_EQ(0, concludeDropCount(nil));
+}
+
+// On a device, UIKit can conclude a drop after the drag ended, which resets the current drag information. An image that
+// finishes loading after that mustn't send a drop snapshot from the iframe's process.
+TEST(SiteIsolation, DidConcludeDropAfterDragEndReachesCrossOriginIframeProcess)
+{
+    std::optional<Connection> heldImageConnection;
+    Function<void(Connection)> respond;
+    respond = [&](Connection connection) {
+        connection.receiveHTTPRequest([&, connection](Vector<char>&& request) {
+            if (request.isEmpty())
+                return;
+            auto path = HTTPServer::parsePath(request);
+            if (path == "/image.png"_s) {
+                heldImageConnection = connection;
+                return;
+            }
+            auto body = path == "/mainframe"_s
+                ? "<meta name='viewport' content='width=device-width, initial-scale=1'><body style='margin: 0'><iframe style='position: absolute; left: 100px; top: 100px; width: 300px; height: 200px; border: none;' src='https://webkit.org/iframe'></iframe></body>"_s
+                : "<body style='margin: 0'><div id='editor' contenteditable style='width: 300px; height: 100px;'></div></body>"_s;
+            connection.send(HTTPResponse(body).serialize(), [&, connection] {
+                respond(connection);
+            });
+        });
+    };
+    HTTPServer server([&](Connection connection) {
+        respond(connection);
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(ipcTestingConfiguration(server), CGRectMake(0, 0, 400, 400));
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+    [webView waitForNextPresentationUpdate];
+    RetainPtr childFrame = [webView firstChildFrame];
+    EXPECT_NE(childFrame.get()._processIdentifier, [webView _webProcessIdentifier]);
+
+    // Look up the message names once: the lookup is slow in debug builds, and the listeners see every message.
+    NSString *countMessages = @"window.concludeDropCount = 0;"
+        "window.editDragSnapshotCount = 0;"
+        "const didConcludeDrop = IPC.messages.WebPage_DidConcludeDrop.name;"
+        "const didReceiveEditDragSnapshot = IPC.messages.WebPageProxy_DidReceiveEditDragSnapshot.name;"
+        "IPC.addIncomingMessageListener('UI', message => {"
+        "    if (message.name === didConcludeDrop)"
+        "        ++window.concludeDropCount;"
+        "});"
+        "IPC.addOutgoingMessageListener('UI', message => {"
+        "    if (message.name === didReceiveEditDragSnapshot)"
+        "        ++window.editDragSnapshotCount;"
+        "}); true";
+    [webView objectByEvaluatingJavaScript:countMessages];
+    [webView objectByEvaluatingJavaScript:countMessages inFrame:childFrame.get()];
+    auto count = [&](NSString *name, WKFrameInfo *frame) {
+        return [[webView objectByEvaluatingJavaScript:[NSString stringWithFormat:@"window.%@", name] inFrame:frame] intValue];
+    };
+
+    // The dropped image keeps loading, so the iframe's process waits for it before sending the drop snapshot.
+    RetainPtr itemProvider = adoptNS([[NSItemProvider alloc] init]);
+    RetainPtr markup = [@"<img src='https://webkit.org/image.png' width='50' height='50'>" dataUsingEncoding:NSUTF8StringEncoding];
+    [itemProvider registerDataRepresentationForTypeIdentifier:UTTypeHTML.identifier visibility:NSItemProviderRepresentationVisibilityAll loadHandler:[markup](void (^completionHandler)(NSData *, NSError *)) -> NSProgress * {
+        completionHandler(markup.get(), nil);
+        return nil;
+    }];
+    RetainPtr simulator = adoptNS([[DragAndDropSimulator alloc] initWithWebView:webView.get()]);
+    [simulator setDropAnimationTiming:DropAnimationShouldFinishWhenConcludeDropIsCalled];
+    [simulator setExternalItemProviders:@[ itemProvider.get() ]];
+    [simulator runFrom:CGPointMake(250, 150) to:CGPointMake(250, 150)];
+    EXPECT_EQ(1, [[webView objectByEvaluatingJavaScript:@"editor.querySelectorAll('img').length" inFrame:childFrame.get()] intValue]);
+    EXPECT_TRUE(Util::waitFor([&] {
+        return heldImageConnection.has_value();
+    }));
+
+    // The drag ends once the main frame's process, then the iframe's process, replies to DragEnded. Replies arrive in
+    // order, so a round trip to each process after that means the drag information has been reset.
+    [webView objectByEvaluatingJavaScript:@"true"];
+    [webView objectByEvaluatingJavaScript:@"true" inFrame:childFrame.get()];
+    [simulator concludeDrop];
+    EXPECT_TRUE(Util::waitFor([&] {
+        return count(@"concludeDropCount", childFrame.get()) == 1;
+    }));
+    EXPECT_EQ(0, count(@"concludeDropCount", nil));
+
+    RetainPtr imageData = [NSData dataWithContentsOfURL:[NSBundle.test_resourcesBundle URLForResource:@"400x400-green" withExtension:@"png"]];
+    heldImageConnection->send(HTTPResponse({ { "Content-Type"_s, "image/png"_s } }, imageData.get()).serialize());
+    EXPECT_TRUE(Util::waitFor([&] {
+        return [[webView objectByEvaluatingJavaScript:@"editor.querySelector('img').complete" inFrame:childFrame.get()] boolValue];
+    }));
+    [webView waitForNextPresentationUpdate];
+    EXPECT_EQ(0, count(@"editDragSnapshotCount", childFrame.get()));
+}
+
+#endif // PLATFORM(IOS_FAMILY) && ENABLE(IPC_TESTING_API) && ENABLE(DRAG_SUPPORT) && !PLATFORM(MACCATALYST)
+
+TEST(SiteIsolation, FindStringMatchCountOverMaximumSaturates)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { "<p>word</p><iframe src='https://webkit.org/iframe'></iframe>"_s } },
+        { "/iframe"_s, { "<p>word word word</p>"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(server);
+    RetainPtr findDelegate = adoptNS([[WKWebViewFindStringFindDelegate alloc] init]);
+    [webView _setFindDelegate:findDelegate.get()];
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+    EXPECT_NE([webView firstChildFrame]._processIdentifier, [webView _webProcessIdentifier]);
+
+    auto matchCountForFind = [&](NSUInteger maxCount) {
+        [webView _findString:@"word" options:_WKFindOptionsCaseInsensitive | _WKFindOptionsWrapAround | _WKFindOptionsDetermineMatchIndex maxCount:maxCount];
+        [findDelegate waitForFindResult];
+        return [findDelegate matchesCount];
+    };
+    EXPECT_EQ(4u, matchCountForFind(100));
+
+    // Only the iframe's process has more matches than the maximum.
+    EXPECT_EQ(static_cast<uint32_t>(kWKMoreThanMaximumMatchCount), matchCountForFind(2));
+
+    // Neither process has more than the maximum, but together they do.
+    EXPECT_EQ(static_cast<uint32_t>(kWKMoreThanMaximumMatchCount), matchCountForFind(3));
+}
 
 } // namespace TestWebKitAPI

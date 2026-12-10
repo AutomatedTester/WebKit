@@ -27,23 +27,32 @@
 
 #if HAVE(WINDOW_CAPTURE)
 
+#include "DrawingAreaInfo.h"
+#include "TabCaptureWindowConsumerIdentifier.h"
 #include "TabCaptureWindowIdentifier.h"
+#include <WebCore/FloatRect.h>
+#include <wtf/HashSet.h>
+#include <wtf/Markable.h>
 #include <wtf/NativePromise.h>
 #include <wtf/RefCountedAndCanMakeWeakPtr.h>
+#include <wtf/RefCounter.h>
 #include <wtf/RetainPtr.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/WeakPtr.h>
 
+OBJC_CLASS NSCursor;
 OBJC_CLASS NSWindow;
 
 namespace WebKit {
 
+class DrawingAreaProxy;
 class WebPageProxy;
 
 class TabCaptureWindow : public RefCountedAndCanMakeWeakPtr<TabCaptureWindow> {
     WTF_MAKE_TZONE_ALLOCATED(TabCaptureWindow);
 public:
     static RefPtr<TabCaptureWindow> create(WebPageProxy&);
+    static TabCaptureWindow* fromIdentifier(TabCaptureWindowIdentifier);
     ~TabCaptureWindow();
 
     TabCaptureWindowIdentifier identifier() const { return m_identifier; }
@@ -52,22 +61,43 @@ public:
 
     void invalidate();
     bool isInvalidated() const { return m_isInvalidated; }
-    bool shouldKeepPageVisible() const { return !m_isInvalidated; }
+    bool shouldKeepPageVisible() const { return !m_isInvalidated && !m_isMuted; }
+
+    enum PendingCaptureCounterType { };
+    using PendingCaptureToken = RefCounter<PendingCaptureCounterType>::Token;
+    PendingCaptureToken pendingCaptureToken() { return m_pendingCaptureCounter.count(); }
+
+    bool hasConsumers() const { return !m_consumers.isEmpty(); }
+    void addConsumer(TabCaptureWindowConsumerIdentifier);
+    void setConsumerMuted(TabCaptureWindowConsumerIdentifier, bool isMuted);
+    void removeConsumer(TabCaptureWindowConsumerIdentifier);
 
     void updateSize();
+    void updateCursor();
+    std::optional<WebCore::FloatPoint> cursorLocationForTesting() const;
 
 private:
     TabCaptureWindow(WebPageProxy&, RetainPtr<NSWindow>&&);
 
     void attachLayer(WebPageProxy&);
+    void updateMuted();
+    bool isCurrentlyMirrored(const DrawingAreaProxy&) const;
+    void updateCursorLayer(const WebCore::FloatPoint&);
 
     const TabCaptureWindowIdentifier m_identifier { TabCaptureWindowIdentifier::generate() };
     WeakPtr<WebPageProxy> m_page;
     RetainPtr<NSWindow> m_window;
     RetainPtr<CALayer> m_layer;
+    Markable<DrawingAreaIdentifier> m_mirroredDrawingAreaIdentifier;
+    RetainPtr<CALayer> m_cursorLayer;
+    RetainPtr<NSCursor> m_cursor;
     const Ref<NativePromiseRequest> m_mirrorRequest;
     GenericNonExclusivePromise::AutoRejectProducer m_readyPromiseProducer;
+    RefCounter<PendingCaptureCounterType> m_pendingCaptureCounter;
+    HashSet<TabCaptureWindowConsumerIdentifier> m_consumers;
+    HashSet<TabCaptureWindowConsumerIdentifier> m_mutedConsumers;
     bool m_isInvalidated { false };
+    bool m_isMuted { false };
 };
 
 } // namespace WebKit

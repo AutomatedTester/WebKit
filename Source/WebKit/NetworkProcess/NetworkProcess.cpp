@@ -88,6 +88,7 @@
 #include <WebCore/MIMETypeRegistry.h>
 #include <WebCore/NetworkStateNotifier.h>
 #include <WebCore/NotificationData.h>
+#include <WebCore/NotificationResources.h>
 #include <WebCore/RegistrableDomain.h>
 #include <WebCore/ResourceRequest.h>
 #include <WebCore/SQLiteDatabase.h>
@@ -576,8 +577,8 @@ void NetworkProcess::createNetworkConnectionToWebProcess(ProcessIdentifier ident
 
     m_pagesWithRelaxedThirdPartyCookieBlocking.addAll(parameters.pagesWithRelaxedThirdPartyCookieBlocking);
 
-    for (auto pageID : parameters.allowedWebPageProxyIdentifiers)
-        addAllowedWebPageProxyIdentifier(identifier, pageID);
+    for (auto pageID : borrow(parameters.allowedWebPageProxyIdentifiers))
+        addAllowedWebPageProxyIdentifier(identifier, pageID, [] { });
 
     // Apply CORS-disabling patterns supplied by the UIProcess at connection-creation time. This covers the case
     // where _corsDisablingPatterns was set on a WebPageProxy before the NetworkProcess was launched, so no
@@ -716,11 +717,12 @@ bool NetworkProcess::allowsFirstPartySite(WebCore::ProcessIdentifier processIden
     return site.protocol() == "https"_s && sites.contains(WebCore::Site { String { "http"_s }, WebCore::RegistrableDomain { site.domain() } });
 }
 
-void NetworkProcess::addAllowedWebPageProxyIdentifier(WebCore::ProcessIdentifier processIdentifier, WebPageProxyIdentifier pageID)
+void NetworkProcess::addAllowedWebPageProxyIdentifier(WebCore::ProcessIdentifier processIdentifier, WebPageProxyIdentifier pageID, CompletionHandler<void()>&& completionHandler)
 {
     m_allowedWebPageProxyIdentifiers.ensure(processIdentifier, [] {
         return HashSet<WebPageProxyIdentifier> { };
     }).iterator->value.add(pageID);
+    completionHandler();
 }
 
 bool NetworkProcess::allowsWebPageProxyIdentifier(WebCore::ProcessIdentifier processIdentifier, std::optional<WebPageProxyIdentifier> pageID) const
@@ -876,6 +878,9 @@ void NetworkProcess::addWebsiteDataStore(WebsiteDataStoreParameters&& parameters
 #if ENABLE(DECLARATIVE_WEB_PUSH)
     parameters.networkSessionParameters.webPushDaemonConnectionConfiguration.declarativeWebPushEnabled = parameters.networkSessionParameters.isDeclarativeWebPushEnabled;
 #endif
+#if ENABLE(WEB_PUSH_NOTIFICATIONS)
+    parameters.networkSessionParameters.webPushDaemonConnectionConfiguration.builtInNotificationsEnabled = parameters.networkSessionParameters.isBuiltInNotificationsEnabled;
+#endif
 
     auto& session = m_networkSessions.ensure(sessionID, [&]() {
         return NetworkSession::create(parameters.networkSessionParameters);
@@ -1021,7 +1026,7 @@ void NetworkProcess::registrableDomainsExemptFromWebsiteDataDeletion(PAL::Sessio
     completionHandler({ });
 }
 
-void NetworkProcess::dumpResourceLoadStatistics(PAL::SessionID sessionID, CompletionHandler<void(String)>&& completionHandler)
+void NetworkProcess::dumpResourceLoadStatistics(PAL::SessionID sessionID, CompletionHandler<void(String&&)>&& completionHandler)
 {
     if (CheckedPtr session = networkSession(sessionID)) {
         if (RefPtr resourceLoadStatistics = session->resourceLoadStatistics())
@@ -1420,7 +1425,7 @@ void NetworkProcess::insertExpiredStatisticForTesting(PAL::SessionID sessionID, 
     }
 }
 
-void NetworkProcess::getAllStorageAccessEntries(PAL::SessionID sessionID, CompletionHandler<void(Vector<String> domains)>&& completionHandler)
+void NetworkProcess::getAllStorageAccessEntries(PAL::SessionID sessionID, CompletionHandler<void(Vector<String>&& domains)>&& completionHandler)
 {
     if (CheckedPtr networkStorageSession = storageSession(sessionID))
         completionHandler(networkStorageSession->getAllStorageAccessEntries());
@@ -3223,6 +3228,18 @@ void NetworkProcess::getPendingPushMessages(PAL::SessionID sessionID, Completion
     callback({ });
 }
 
+void NetworkProcess::getPendingNotificationClicks(PAL::SessionID sessionID, CompletionHandler<void(Vector<WebCore::NotificationData>&&)>&& callback)
+{
+    if (CheckedPtr session = networkSession(sessionID)) {
+        RELEASE_LOG(Push, "NetworkProcess getting pending notification clicks for session ID %" PRIu64, sessionID.toUInt64());
+        session->notificationManager().getPendingNotificationClicks(WTF::move(callback));
+        return;
+    }
+
+    RELEASE_LOG(Push, "NetworkProcess could not find session for ID %" PRIu64 " to get pending notification clicks", sessionID.toUInt64());
+    callback({ });
+}
+
 void NetworkProcess::processPushMessage(PAL::SessionID sessionID, WebPushMessage&& pushMessage, PushPermissionState permissionState, bool builtInNotficationsEnabled, CompletionHandler<void(bool, std::optional<WebCore::NotificationPayload>&&)>&& callback)
 {
     if (CheckedPtr session = networkSession(sessionID)) {
@@ -3279,12 +3296,31 @@ void NetworkProcess::getPendingPushMessages(PAL::SessionID, CompletionHandler<vo
     callback({ });
 }
 
+void NetworkProcess::getPendingNotificationClicks(PAL::SessionID, CompletionHandler<void(Vector<WebCore::NotificationData>&&)>&& callback)
+{
+    callback({ });
+}
+
 void NetworkProcess::processPushMessage(PAL::SessionID, WebPushMessage&&, PushPermissionState, bool, CompletionHandler<void(bool, std::optional<WebCore::NotificationPayload>&&)>&& callback)
 {
     callback(false, std::nullopt);
 }
 
 #endif // ENABLE(WEB_PUSH_NOTIFICATIONS)
+
+void NetworkProcess::showDeclarativePushNotification(PAL::SessionID sessionID, NotificationData&& notificationData, CompletionHandler<void()>&& callback)
+{
+#if ENABLE(WEB_PUSH_NOTIFICATIONS)
+    if (CheckedPtr session = networkSession(sessionID)) {
+        session->notificationManager().showNotification(notificationData, nullptr, WTF::move(callback));
+        return;
+    }
+#else
+    UNUSED_PARAM(sessionID);
+    UNUSED_PARAM(notificationData);
+#endif
+    callback();
+}
 
 void NetworkProcess::setPushAndNotificationsEnabledForOrigin(PAL::SessionID sessionID, const SecurityOriginData& origin, bool enabled, CompletionHandler<void()>&& callback)
 {
@@ -3381,7 +3417,7 @@ void NetworkProcess::simulatePrivateClickMeasurementConversion(PAL::SessionID se
         session->simulatePrivateClickMeasurementConversion(priority, triggerData, sourceURL, destinationURL);
 }
 
-void NetworkProcess::dumpPrivateClickMeasurement(PAL::SessionID sessionID, CompletionHandler<void(String)>&& completionHandler)
+void NetworkProcess::dumpPrivateClickMeasurement(PAL::SessionID sessionID, CompletionHandler<void(String&&)>&& completionHandler)
 {
     if (CheckedPtr session = networkSession(sessionID))
         return session->dumpPrivateClickMeasurement(WTF::move(completionHandler));
@@ -3699,9 +3735,10 @@ void NetworkProcess::setCORSDisablingPatternsForPage(WebCore::ProcessIdentifier 
     m_extensionCORSDisablingPatterns.set(pageIdentifier, WTF::move(parsedPatterns));
 }
 
-void NetworkProcess::recordMessagePortTransferDestinationsForSiteIsolation(Vector<WebCore::MessagePortIdentifier>&& ports, WebCore::ProcessIdentifier destination, CompletionHandler<void()>&& completionHandler)
+void NetworkProcess::recordMessagePortTransferDestinationsForSiteIsolation(Vector<WebCore::MessagePortIdentifier>&& portsMoveIn, WebCore::ProcessIdentifier destination, CompletionHandler<void()>&& completionHandler)
 {
-    for (auto& port : borrow(ports))
+    const auto ports = WTF::move(portsMoveIn);
+    for (auto& port : ports)
         m_messagePortChannelRegistry.recordPendingTransferDestination(port, destination);
     completionHandler();
 }

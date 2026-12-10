@@ -131,6 +131,7 @@
 #import <wtf/BlockObjCExceptions.h>
 #import <wtf/Borrow.h>
 #import <wtf/EnumTraits.h>
+#import <wtf/FileSystem.h>
 #import <wtf/MainThread.h>
 #import <wtf/NakedPtr.h>
 #import <wtf/Ref.h>
@@ -152,7 +153,6 @@
 #if USE(QUICK_LOOK)
 #import <WebCore/LegacyPreviewLoaderClient.h>
 #import <WebCore/QuickLook.h>
-#import <pal/spi/cocoa/NSFileManagerSPI.h>
 #endif
 
 #if HAVE(APP_LINKS)
@@ -567,7 +567,7 @@ void WebFrameLoaderClient::dispatchDidFailLoading(WebCore::DocumentLoader* loade
     downcast<WebDocumentLoaderMac>(*loader).decreaseLoadCount(identifier);
 }
 
-void WebFrameLoaderClient::dispatchDidDispatchOnloadEvents()
+void WebFrameLoaderClient::dispatchDidDispatchOnloadEvents(WebCore::DocumentWasOpenedByScript)
 {
     RetainPtr webView = getWebView(m_webFrame.get());
     WebFrameLoadDelegateImplementationCache* implementations = WebViewGetFrameLoadDelegateImplementations(webView.get());
@@ -1941,7 +1941,7 @@ RefPtr<WebCore::LegacyPreviewLoaderClient> WebFrameLoaderClient::createPreviewLo
 
         ~QuickLookDocumentWriter()
         {
-            [[NSFileManager defaultManager] _web_removeFileOnlyAtPath:m_filePath.get()];
+            FileSystem::deleteFile(m_filePath.get());
         }
 
     private:
@@ -2063,7 +2063,7 @@ void WebFrameLoaderClient::finishedLoadingIcon(WebCore::FragmentedSharedBuffer* 
         return;
 
     WebCore::FloatSize size { 16, 16 };
-    RetainPtr icon = image->adapter().nsImage(WebCore::ImageDrawDescriptor { WebCore::ConcreteObjectSize::fixed(size) });
+    RetainPtr icon = image->adapter().nsImage(WebCore::ImageDrawDescriptor { WebCore::ConcreteObjectSize::fixed(size), WebCore::ImageRenditionOptions::withoutURL("The icon is decoded as a BitmapImage, which never uses a URL"_s) });
     if (!icon)
         return;
     if (!NSEqualSizes([icon size], size))

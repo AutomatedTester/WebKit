@@ -47,18 +47,22 @@
 #import <WebCore/SecurityOrigin.h>
 #import <WebCore/SecurityOriginData.h>
 #import <notify.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cocoa/LaunchServicesSPI.h>
 #import <span>
 #import <wtf/BlockPtr.h>
 #import <wtf/Borrow.h>
 #import <wtf/CompletionHandler.h>
+#import <wtf/FileSystem.h>
 #import <wtf/HexNumber.h>
 #import <wtf/NeverDestroyed.h>
 #import <wtf/RunLoop.h>
 #import <wtf/URL.h>
 #import <wtf/WorkQueue.h>
+#import <wtf/cocoa/NSURLExtras.h>
 #import <wtf/cocoa/SpanCocoa.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
+#import <wtf/cocoa/VectorCocoa.h>
 #import <wtf/darwin/DispatchExtras.h>
 #import <wtf/darwin/XPCExtras.h>
 #import <wtf/text/MakeString.h>
@@ -143,10 +147,94 @@ static RetainPtr<NSString> platformDefaultActionBundleIdentifier(const WebCore::
 #endif
 }
 
-static RetainPtr<NSString> platformNotificationCenterBundleIdentifier(String pushPartition)
+static RetainPtr<NSString> platformNotificationCenterBundleIdentifier(const String& pushPartition)
 {
     return adoptNS([[NSString alloc] initWithFormat:@"com.apple.WebKit.PushBundle.%@", pushPartition.createNSString().get()]);
 }
+
+#if PLATFORM(MAC)
+
+static String webCenterDisplayHost(const SecurityOriginData& origin)
+{
+    if (origin.protocol() != "https"_s && origin.protocol() != "http"_s)
+        return { };
+
+    return WTF::decodeHostName(origin.host().createNSString().get());
+}
+
+// Bundler identifiers are in the format web.<bundle identifier>@<host>
+// Hosts can't contain '@', so rejecting it in bundle identifiers keeps identifiers unique.
+// Identifiers are also used as file names, so we also reject '/' and '\'.
+// Safari is special cased for backwards compatibility.
+
+static String webCenterIdentifier(const String& hostAppBundleIdentifier, const SecurityOriginData& origin)
+{
+    auto host = webCenterDisplayHost(origin);
+    if (host.isEmpty())
+        return { };
+
+    if (hostAppBundleIdentifier == "com.apple.Safari"_s)
+        return makeString("web."_s, host);
+
+    if (hostAppBundleIdentifier.isEmpty() || hostAppBundleIdentifier.contains([](char16_t character) { return character == '@' || character == '/' || character == '\\'; }))
+        return { };
+
+    return makeString("web."_s, hostAppBundleIdentifier, '@', host);
+}
+
+static RetainPtr<NSDictionary> webCenterNotificationUserInfo(const WebCore::NotificationData& notificationData)
+{
+    // All browsers cap web provided notification data at 1MB
+    static constexpr NSUInteger maximumSerializedSize = 1024 * 1024;
+
+    RetainPtr<NSMutableDictionary> userInfo = adoptNS([retainPtr(notificationData.dictionaryRepresentation()) mutableCopy]);
+    RetainPtr serializedUserInfo = [NSPropertyListSerialization dataWithPropertyList:userInfo.get() format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    if (!serializedUserInfo || serializedUserInfo.get().length >= maximumSerializedSize) {
+        RELEASE_LOG_ERROR(Push, "Not attaching notification data to web center notification because it is too large to serialize");
+        userInfo = adoptNS([[NSMutableDictionary alloc] init]);
+    }
+
+    userInfo.get()[@"headTruncateSubtitle"] = @YES;
+    return userInfo;
+}
+
+static String webCenterBundlesDirectoryForTesting()
+{
+    RetainPtr<NSString> temporaryDirectory = NSTemporaryDirectory();
+    return FileSystem::pathByAppendingComponent(String(temporaryDirectory.get()), "WebCenterBundlesForTesting"_s);
+}
+
+static String webCenterBundleInfoPlistPath(const String& bundlesDirectory, const String& centerIdentifier)
+{
+    return FileSystem::pathByAppendingComponents(bundlesDirectory, std::initializer_list<StringView>({ centerIdentifier, "Contents"_s, "Info.plist"_s }));
+}
+
+// usernoted reads a site's name for Notification Center and System Settings from a bundle named after its web center.
+static void ensureWebCenterBundle(const String& bundlesDirectory, const String& centerIdentifier, const String& displayName)
+{
+    auto infoPlistPath = webCenterBundleInfoPlistPath(bundlesDirectory, centerIdentifier);
+    if (FileSystem::fileExists(infoPlistPath))
+        return;
+
+    if (!FileSystem::makeAllDirectories(FileSystem::parentPath(infoPlistPath))) {
+        RELEASE_LOG_ERROR(Push, "Failed to create web center bundle directory for %{sensitive}s", makeUTF8CString(centerIdentifier));
+        return;
+    }
+
+    RetainPtr<NSString> nsDisplayName = displayName.createNSString();
+    RetainPtr<NSDictionary> infoDictionary = @{
+        bridge_cast(kCFBundleIdentifierKey): nsDisplayName.get(),
+        bridge_cast(kCFBundleNameKey): nsDisplayName.get(),
+        @"CFBundleDisplayName": nsDisplayName.get(),
+        bridge_cast(kCFBundleInfoDictionaryVersionKey): @"6.0",
+        @"CFBundlePackageType": @"BNDL",
+    };
+    RetainPtr data = [NSPropertyListSerialization dataWithPropertyList:infoDictionary.get() format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    if (![data writeToFile:infoPlistPath.createNSString().get() atomically:YES])
+        RELEASE_LOG_ERROR(Push, "Failed to write web center bundle for %{sensitive}s", makeUTF8CString(centerIdentifier));
+}
+
+#endif // PLATFORM(MAC)
 
 #endif // HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
 
@@ -288,9 +376,28 @@ void WebPushDaemon::releaseIncomingPushTransaction()
     m_incomingPushTransaction = nullptr;
 }
 
+void WebPushDaemon::releaseIncomingPushTransactionIfIdle()
+{
+    if (m_pendingPushMessages.isEmpty() && m_pendingNotificationClicks.isEmpty())
+        releaseIncomingPushTransaction();
+}
+
+#if PLATFORM(MAC)
+void WebPushDaemon::logBuiltInNotificationsMismatchIfNecessary(const PushClientConnection& connection) const
+{
+    if (connection.hostAppHasPushInjectEntitlement() || connection.builtInNotificationsEnabled() == m_builtInNotificationsEnabled)
+        return;
+
+    if (connection.builtInNotificationsEnabled())
+        RELEASE_LOG_ERROR(Push, "%{public}s uses built-in notifications, but webpushd isn't running with --builtInNotifications", makeUTF8CString(connection.debugDescription()));
+    else
+        RELEASE_LOG_ERROR(Push, "webpushd is running with --builtInNotifications, but %{public}s doesn't use built-in notifications", makeUTF8CString(connection.debugDescription()));
+}
+#endif
+
 void WebPushDaemon::incomingPushTransactionTimerFired()
 {
-    RELEASE_LOG_ERROR_IF(m_incomingPushTransaction, Push, "UI process failed to fetch push before incoming push transaction timed out.");
+    RELEASE_LOG_ERROR_IF(m_incomingPushTransaction, Push, "UI process failed to fetch pending push messages or notification clicks before the incoming push transaction timed out.");
     m_incomingPushTransaction = nullptr;
 }
 
@@ -341,6 +448,9 @@ void WebPushDaemon::connectionEventHandler(xpc_object_t request)
         }
 
         m_connectionMap.set(xpcConnection.get(), *pushConnection);
+#if PLATFORM(MAC)
+        logBuiltInNotificationsMismatchIfNecessary(*pushConnection);
+#endif
         return;
     }
 
@@ -594,26 +704,36 @@ void WebPushDaemon::handleIncomingPushImpl(const PushSubscriptionSetIdentifier& 
     notifyClientPushMessageIsAvailable(identifier);
 }
 
+#if PLATFORM(MAC)
+void WebPushDaemon::launchClientToProcessPendingWork(const WebCore::PushSubscriptionSetIdentifier& subscriptionSetIdentifier, ShouldActivateClient shouldActivate)
+{
+    // The URL only wakes the client; clients must not parse anything out of it. On launch, the client
+    // pulls everything pending for each of its data stores (push messages and web push events).
+    CFArrayRef urls = (__bridge CFArrayRef)@[ [NSURL URLWithString:@"x-webkit-app-launch://1"] ];
+    RetainPtr identifier = subscriptionSetIdentifier.bundleIdentifier.createCFString();
+
+    bool activate = shouldActivate == ShouldActivateClient::Yes;
+    CFDictionaryRef options = (__bridge CFDictionaryRef)@{
+        (id)_kLSOpenOptionPreferRunningInstanceKey: @(kLSOpenRunningInstanceBehaviorUseRunningProcess),
+        (id)_kLSOpenOptionActivateKey: @(activate),
+        (id)_kLSOpenOptionAddToRecentsKey: @NO,
+        (id)_kLSOpenOptionBackgroundLaunchKey: @(!activate),
+        (id)_kLSOpenOptionHideKey: @(!activate),
+    };
+
+    _LSOpenURLsUsingBundleIdentifierWithCompletionHandler(urls, identifier.get(), options, ^(LSASNRef, Boolean, CFErrorRef cfError) {
+        RELEASE_LOG_ERROR_IF(cfError, Push, "Failed to launch process to handle pending web push work: %{public}@", (__bridge NSError *)cfError);
+    });
+}
+#endif // PLATFORM(MAC)
+
 void WebPushDaemon::notifyClientPushMessageIsAvailable(const WebCore::PushSubscriptionSetIdentifier& subscriptionSetIdentifier)
 {
     const auto& bundleIdentifier = subscriptionSetIdentifier.bundleIdentifier;
     RELEASE_LOG(Push, "Launching %{public}s in response to push for %{public}s", makeUTF8CString(bundleIdentifier), makeUTF8CString(subscriptionSetIdentifier.debugDescription()));
 
 #if PLATFORM(MAC)
-    CFArrayRef urls = (__bridge CFArrayRef)@[ [NSURL URLWithString:@"x-webkit-app-launch://1"] ];
-    RetainPtr identifier = bundleIdentifier.createCFString();
-
-    CFDictionaryRef options = (__bridge CFDictionaryRef)@{
-        (id)_kLSOpenOptionPreferRunningInstanceKey: @(kLSOpenRunningInstanceBehaviorUseRunningProcess),
-        (id)_kLSOpenOptionActivateKey: @NO,
-        (id)_kLSOpenOptionAddToRecentsKey: @NO,
-        (id)_kLSOpenOptionBackgroundLaunchKey: @YES,
-        (id)_kLSOpenOptionHideKey: @YES,
-    };
-
-    _LSOpenURLsUsingBundleIdentifierWithCompletionHandler(urls, identifier.get(), options, ^(LSASNRef, Boolean, CFErrorRef cfError) {
-        RELEASE_LOG_ERROR_IF(cfError, Push, "Failed to launch process in response to push: %{public}@", (__bridge NSError *)cfError);
-    });
+    launchClientToProcessPendingWork(subscriptionSetIdentifier, ShouldActivateClient::No);
 #elif PLATFORM(IOS) || PLATFORM(VISION)
     if (subscriptionSetIdentifier.pushPartition.isEmpty()) {
         RELEASE_LOG_ERROR(Push, "Cannot notify client app about web push action with empty pushPartition string");
@@ -626,9 +746,9 @@ void WebPushDaemon::notifyClientPushMessageIsAvailable(const WebCore::PushSubscr
 
 ALLOW_DEPRECATED_DECLARATIONS_BEGIN
         NSDictionary *options = @{
-            FBSOpenApplicationOptionKeyActivateForEvent: @{ FBSActivateForEventOptionTypeBackgroundContentFetching: @{ } },
-            FBSOpenApplicationOptionKeyPayloadURL : launchURL.get(),
-            FBSOpenApplicationOptionKeyPayloadOptions : @{ UIApplicationLaunchOptionsSourceApplicationKey : @"com.apple.WebKit.webpushd" },
+            PAL::FBSOpenApplicationOptionKeyActivateForEvent: @{ PAL::FBSActivateForEventOptionTypeBackgroundContentFetching: @{ } },
+            PAL::FBSOpenApplicationOptionKeyPayloadURL : launchURL.get(),
+            PAL::FBSOpenApplicationOptionKeyPayloadOptions : @{ UIApplicationLaunchOptionsSourceApplicationKey : @"com.apple.WebKit.webpushd" },
         };
 ALLOW_DEPRECATED_DECLARATIONS_END
 
@@ -662,10 +782,10 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     FBSOpenApplicationOptions *options = [FBSOpenApplicationOptions optionsWithDictionary:@{
-        FBSOpenApplicationOptionKeyActivateForEvent: @{ FBSActivateForEventOptionTypeBackgroundContentFetching: @{ } },
+        PAL::FBSOpenApplicationOptionKeyActivateForEvent: @{ PAL::FBSActivateForEventOptionTypeBackgroundContentFetching: @{ } },
         FBSOpenApplicationOptionKeyActivateSuspended : @YES,
         FBSOpenApplicationOptionKeyActions : @[ action.get() ],
-        FBSOpenApplicationOptionKeyPayloadOptions : @{ UIApplicationLaunchOptionsSourceApplicationKey : @"com.apple.WebKit.webpushd" },
+        PAL::FBSOpenApplicationOptionKeyPayloadOptions : @{ UIApplicationLaunchOptionsSourceApplicationKey : @"com.apple.WebKit.webpushd" },
     }];
 ALLOW_DEPRECATED_DECLARATIONS_END
 
@@ -744,29 +864,29 @@ void WebPushDaemon::didShowNotification(const WebCore::PushSubscriptionSetIdenti
         rescheduleSilentPushTimer();
 }
 
-static bool connectionMatchesPendingPushMessage(const PushClientConnection& connection, const PushSubscriptionSetIdentifier& identifierForPendingPushMessage)
+static bool connectionMatchesPendingWork(const PushClientConnection& connection, const PushSubscriptionSetIdentifier& identifierForPendingWork)
 {
-    if (connection.hostAppCodeSigningIdentifier() != identifierForPendingPushMessage.bundleIdentifier)
+    if (connection.hostAppCodeSigningIdentifier() != identifierForPendingWork.bundleIdentifier)
         return false;
 
-    if (connection.dataStoreIdentifier() != identifierForPendingPushMessage.dataStoreIdentifier.asOptional())
+    if (connection.dataStoreIdentifier() != identifierForPendingWork.dataStoreIdentifier.asOptional())
         return false;
 
 #if PLATFORM(IOS)
     // If the connection did not specify a particular push partition (i.e. "implicit webclip mode"),
-    // then we'll return any pending message for that app. Otherwise, it has to match the partition
-    // specified in the message.
+    // then we'll return any pending work for that app. Otherwise, it has to match the partition
+    // the work was queued for.
     auto pushPartition = connection.pushPartitionIfExists();
-    return pushPartition.isEmpty() || pushPartition == identifierForPendingPushMessage.pushPartition;
+    return pushPartition.isEmpty() || pushPartition == identifierForPendingWork.pushPartition;
 #else
-    return equalIgnoringNullity(connection.pushPartitionIfExists(), identifierForPendingPushMessage.pushPartition);
+    return equalIgnoringNullity(connection.pushPartitionIfExists(), identifierForPendingWork.pushPartition);
 #endif
 }
 
 void WebPushDaemon::getPendingPushMessage(PushClientConnection& connection, CompletionHandler<void(const std::optional<WebKit::WebPushMessage>&)>&& replySender)
 {
     auto pendingPushMessage = m_pendingPushMessages.takeFirst([&](const PendingPushMessage& candidate) {
-        return connectionMatchesPendingPushMessage(connection, candidate.identifier);
+        return connectionMatchesPendingWork(connection, candidate.identifier);
     });
 
     if (pendingPushMessage.identifier.bundleIdentifier.isEmpty()) {
@@ -785,8 +905,7 @@ void WebPushDaemon::getPendingPushMessage(PushClientConnection& connection, Comp
     WEBPUSHDAEMON_RELEASE_LOG(Push, "Fetched 1 push message, %zu remaining", m_pendingPushMessages.size());
     replySender(WTF::move(pendingPushMessage.message));
 
-    if (m_pendingPushMessages.isEmpty())
-        releaseIncomingPushTransaction();
+    releaseIncomingPushTransactionIfIdle();
 }
 
 void WebPushDaemon::getPendingPushMessages(PushClientConnection& connection, CompletionHandler<void(const Vector<WebKit::WebPushMessage>&)>&& replySender)
@@ -796,7 +915,7 @@ void WebPushDaemon::getPendingPushMessages(PushClientConnection& connection, Com
 
     while (!m_pendingPushMessages.isEmpty()) {
         auto pendingPushMessage = m_pendingPushMessages.takeFirst();
-        if (connectionMatchesPendingPushMessage(connection, pendingPushMessage.identifier))
+        if (connectionMatchesPendingWork(connection, pendingPushMessage.identifier))
             result.append(WTF::move(pendingPushMessage.message));
         else
             newPendingPushMessages.append(WTF::move(pendingPushMessage));
@@ -807,11 +926,10 @@ void WebPushDaemon::getPendingPushMessages(PushClientConnection& connection, Com
 
     replySender(WTF::move(result));
 
-    if (m_pendingPushMessages.isEmpty())
-        releaseIncomingPushTransaction();
+    releaseIncomingPushTransactionIfIdle();
 }
 
-void WebPushDaemon::getPushTopicsForTesting(PushClientConnection& connection, CompletionHandler<void(Vector<String>, Vector<String>)>&& completionHandler)
+void WebPushDaemon::getPushTopicsForTesting(PushClientConnection& connection, CompletionHandler<void(Vector<String>&&, Vector<String>&&)>&& completionHandler)
 {
     if (!connection.hostAppHasPushInjectEntitlement()) {
         WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "Need entitlement to get push topics");
@@ -1012,8 +1130,100 @@ void WebPushDaemon::showNotification(PushClientConnection& connection, const Web
         return completionHandler();
     }
 
+#if PLATFORM(MAC)
+    if (connection.usesBuiltInWebCenters())
+        return showNotificationOnWebCenter(connection, *maybeIdentifier, notificationData, WTF::move(completionHandler));
+#endif
+
     showNotification(*maybeIdentifier, notificationData, resources, std::nullopt, WTF::move(completionHandler));
 }
+
+#if PLATFORM(MAC)
+
+void WebPushDaemon::showNotificationOnWebCenter(PushClientConnection& connection, const PushSubscriptionSetIdentifier& identifier, const WebCore::NotificationData& notificationData, CompletionHandler<void()>&& completionHandler)
+{
+    auto origin = SecurityOriginData::fromURL(URL { notificationData.originString });
+    auto host = webCenterDisplayHost(origin);
+    auto centerIdentifier = webCenterIdentifier(connection.hostAppCodeSigningIdentifier(), origin);
+    if (centerIdentifier.isEmpty()) {
+        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "No web center for origin %{sensitive}s", makeUTF8CString(origin.toString()));
+        return completionHandler();
+    }
+
+    ensureWebCenterBundle(webCenterBundlesDirectory(), centerIdentifier, host);
+
+ALLOW_DEPRECATED_DECLARATIONS_BEGIN
+    RetainPtr<id> center;
+    if (m_usingMockPushService)
+        center = [_WKMockWebNotificationCenter _centerForIdentifier:centerIdentifier.createNSString().get() type:_NSUserNotificationCenterTypeWeb];
+    else
+        center = [NSUserNotificationCenter _centerForIdentifier:centerIdentifier.createNSString().get() type:_NSUserNotificationCenterTypeWeb];
+
+    if ([center _notificationsDisabled]) {
+        WEBPUSHDAEMON_RELEASE_LOG(Push, "Not showing notification because web center %{sensitive}s is turned off", makeUTF8CString(centerIdentifier));
+
+        // Mark the notification as shown (don't penalize the site's service worker as if it did a silent push)
+        didShowNotification(identifier, notificationData.serviceWorkerRegistrationURL.string());
+        return completionHandler();
+    }
+
+    RetainPtr notification = adoptNS([[NSUserNotification alloc] init]);
+    notification.get().identifier = notificationData.notificationID.toString().createNSString().get();
+    notification.get().title = notificationData.title.createNSString().get();
+    notification.get().subtitle = host.createNSString().get();
+    notification.get().informativeText = notificationData.body.createNSString().get();
+    notification.get().hasActionButton = NO;
+    if (platformShouldPlaySound(notificationData))
+        notification.get().soundName = NSUserNotificationDefaultSoundName;
+    notification.get().userInfo = webCenterNotificationUserInfo(notificationData).get();
+
+    [center deliverNotification:notification.get()];
+ALLOW_DEPRECATED_DECLARATIONS_END
+
+    didShowNotification(identifier, notificationData.serviceWorkerRegistrationURL.string());
+    completionHandler();
+}
+
+void WebPushDaemon::getWebCenterNotificationsForTesting(PushClientConnection&, CompletionHandler<void(Vector<String>&&)>&& completionHandler)
+{
+    if (!m_usingMockPushService)
+        return completionHandler({ });
+
+    completionHandler(makeVector<String>(retainPtr([_WKMockWebNotificationCenter deliveredNotificationDescriptionsForTesting]).get()));
+}
+
+String WebPushDaemon::webCenterBundlesDirectory() const
+{
+    if (m_usingMockPushService)
+        return webCenterBundlesDirectoryForTesting();
+
+ALLOW_DEPRECATED_DECLARATIONS_BEGIN
+    RetainPtr<NSString> searchPath = [NSUserNotificationCenter _searchPathForCenterType:_NSUserNotificationCenterTypeWeb];
+ALLOW_DEPRECATED_DECLARATIONS_END
+    return searchPath.get();
+}
+
+void WebPushDaemon::getWebCenterBundlesDirectoryForTesting(PushClientConnection&, CompletionHandler<void(String&&)>&& completionHandler)
+{
+    if (!m_usingMockPushService)
+        return completionHandler({ });
+
+    completionHandler(webCenterBundlesDirectory());
+}
+
+void WebPushDaemon::setWebCenterNotificationsDisabledForTesting(PushClientConnection&, const String& centerIdentifier, bool disabled, CompletionHandler<void()>&& completionHandler)
+{
+    if (!m_usingMockPushService)
+        return completionHandler();
+
+ALLOW_DEPRECATED_DECLARATIONS_BEGIN
+    RetainPtr<_WKMockWebNotificationCenter> center = [_WKMockWebNotificationCenter _centerForIdentifier:centerIdentifier.createNSString().get() type:_NSUserNotificationCenterTypeWeb];
+ALLOW_DEPRECATED_DECLARATIONS_END
+    center.get()._notificationsDisabled = disabled;
+    completionHandler();
+}
+
+#endif // PLATFORM(MAC)
 
 void WebPushDaemon::showNotification(const WebCore::PushSubscriptionSetIdentifier& identifier, const WebCore::NotificationData& notificationData, RefPtr<WebCore::NotificationResources> resources, std::optional<unsigned long long> appBadge, CompletionHandler<void()>&& completionHandler)
 {
@@ -1282,10 +1492,85 @@ void WebPushDaemon::getAppBadgeForTesting(PushClientConnection& connection, Comp
 
 #endif // HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
 
+void WebPushDaemon::setBuiltInNotificationsEnabledForTesting(PushClientConnection& connection, bool enabled, CompletionHandler<void()>&& completionHandler)
+{
+    if (!connection.hostAppHasPushInjectEntitlement() || !m_usingMockPushService) {
+        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "Ignoring request to change built-in notifications for testing");
+        return completionHandler();
+    }
+
+    m_builtInNotificationsEnabled = enabled;
+    completionHandler();
+}
+
+void WebPushDaemon::getBuiltInNotificationsEnabledForTesting(PushClientConnection&, CompletionHandler<void(bool)>&& completionHandler)
+{
+    completionHandler(m_builtInNotificationsEnabled);
+}
+
 void WebPushDaemon::setProtocolVersionForTesting(PushClientConnection& connection, unsigned version, CompletionHandler<void()>&& completionHandler)
 {
     s_protocolVersion = version;
     completionHandler();
+}
+
+bool WebPushDaemon::enqueueNotificationClick(const PushSubscriptionSetIdentifier& identifier, WebCore::NotificationData&& notificationData)
+{
+    // Only clicks on persistent notifications, which have a service worker registration to handle them, are queued.
+    // FIXME: Deliver clicks on non-persistent notifications to the web process that showed them.
+    if (!notificationData.serviceWorkerRegistrationURL.isValid()) {
+        RELEASE_LOG_ERROR(Push, "Dropping click on a notification without a valid service worker registration URL for %{public}s", makeUTF8CString(identifier.debugDescription()));
+        return false;
+    }
+
+#if PLATFORM(MAC)
+    ensureIncomingPushTransaction();
+    m_pendingNotificationClicks.append({ identifier, WTF::move(notificationData) });
+    RELEASE_LOG(Push, "Queued notification click for %{public}s, %zu pending", makeUTF8CString(identifier.debugDescription()), m_pendingNotificationClicks.size());
+
+    launchClientToProcessPendingWork(identifier, ShouldActivateClient::Yes);
+    return true;
+#else
+    RELEASE_LOG_ERROR(Push, "Dropping notification click for %{public}s: no way to wake the app on this platform", makeUTF8CString(identifier.debugDescription()));
+    return false;
+#endif
+}
+
+void WebPushDaemon::getPendingNotificationClicks(PushClientConnection& connection, CompletionHandler<void(Vector<WebCore::NotificationData>&&)>&& replySender)
+{
+    Vector<WebCore::NotificationData> result;
+    Deque<PendingNotificationClick> remainingClicks;
+
+    while (!m_pendingNotificationClicks.isEmpty()) {
+        auto pendingClick = m_pendingNotificationClicks.takeFirst();
+        if (connectionMatchesPendingWork(connection, pendingClick.identifier))
+            result.append(WTF::move(pendingClick.notificationData));
+        else
+            remainingClicks.append(WTF::move(pendingClick));
+    }
+
+    m_pendingNotificationClicks = WTF::move(remainingClicks);
+    WEBPUSHDAEMON_RELEASE_LOG(Push, "Fetched %zu notification clicks, %zu remaining", result.size(), m_pendingNotificationClicks.size());
+
+    replySender(WTF::move(result));
+
+    releaseIncomingPushTransactionIfIdle();
+}
+
+void WebPushDaemon::injectNotificationClickForTesting(PushClientConnection& connection, WebCore::NotificationData&& notificationData, CompletionHandler<void(bool)>&& replySender)
+{
+    if (!connection.hostAppHasPushInjectEntitlement()) {
+        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "Attempting to inject a notification click from an unentitled process");
+        return replySender(false);
+    }
+
+    if (connection.hostAppCodeSigningIdentifier().isEmpty()) {
+        WEBPUSHDAEMON_RELEASE_LOG_ERROR(Push, "Cannot inject a notification click without a target app bundle identifier");
+        return replySender(false);
+    }
+
+    PushSubscriptionSetIdentifier identifier { .bundleIdentifier = connection.hostAppCodeSigningIdentifier(), .pushPartition = connection.pushPartitionIfExists(), .dataStoreIdentifier = connection.dataStoreIdentifier() };
+    replySender(enqueueNotificationClick(identifier, WTF::move(notificationData)));
 }
 
 void WebPushDaemon::setServiceWorkerOriginIsBeingInspected(const WebCore::SecurityOriginData& origin, bool isInspected)

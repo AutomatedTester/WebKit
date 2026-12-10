@@ -186,7 +186,7 @@ static ALWAYS_INLINE void putDirectWithReify(VM& vm, JSGlobalObject* globalObjec
     if (isJSFunction) {
         JSFunction* jsFunction = uncheckedDowncast<JSFunction>(baseObject);
 
-        if (propertyName == vm.propertyNames->prototype) {
+        if (propertyName == Identifiers::prototypeAtom()) {
             slot.disableCaching();
             if (FunctionRareData* rareData = jsFunction->rareData())
                 rareData->clear("Store to prototype property of a function");
@@ -220,7 +220,7 @@ static ALWAYS_INLINE void putDirectAccessorWithReify(VM& vm, JSGlobalObject* glo
     auto scope = DECLARE_THROW_SCOPE(vm);
     bool isJSFunction = baseObject->inherits<JSFunction>();
     if (isJSFunction) {
-        ASSERT(propertyName != vm.propertyNames->prototype);
+        ASSERT(propertyName != Identifiers::prototypeAtom());
         uncheckedDowncast<JSFunction>(baseObject)->reifyLazyPropertyIfNeeded<>(vm, globalObject, propertyName);
         RETURN_IF_EXCEPTION(scope, void());
     }
@@ -330,7 +330,6 @@ JSC_DECLARE_COMMON_SLOW_PATH(slow_path_throw_static_error);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_instanceof_custom_from_instanceof);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_throw_static_error_from_instanceof);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_new_promise);
-JSC_DECLARE_COMMON_SLOW_PATH(slow_path_new_generator);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_new_async_function_generator);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_new_array_with_spread);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_new_array_with_species);

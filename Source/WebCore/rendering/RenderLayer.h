@@ -870,6 +870,12 @@ public:
     bool has3DTransform() const { return m_transform && !m_transform->isAffine(); }
     bool hasTransformedAncestor() const { return m_hasTransformedAncestor; }
     bool participatesInPreserve3D() const;
+#if ENABLE(SPATIAL_PORTAL)
+    bool isHostedInSpatialPortalScene() const;
+    bool ignoresParentPerspectiveInSpatialPortalScene() const;
+    WEBCORE_EXPORT RenderLayer* enclosingSpatialPortalLayerIfHosted() const;
+    std::optional<TransformationMatrix> hostedPortalContentProjection(const RenderLayer& space) const;
+#endif
 
     std::optional<LayoutSize> anchorScrollAdjustment() const { return m_anchorScrollAdjustment; }; // This is zero (rather than missing) on certain fixed boxes that don't have an AnchorScrollAdjuster.
     bool setAnchorScrollAdjustment(LayoutSize); // Returns true if changed.
@@ -1282,6 +1288,10 @@ private:
     void paintLayerWithEffects(GraphicsContext&, const LayerPaintingInfo&, OptionSet<PaintLayerFlag>);
 
     void paintLayerContentsAndReflection(GraphicsContext&, const LayerPaintingInfo&, OptionSet<PaintLayerFlag>);
+    std::optional<TransformationMatrix> effectiveTransformForPainting(const LayerPaintingInfo&, const LayoutSize& translationOffset = { }, LayoutSize* adjustedSubpixelOffset = nullptr) const;
+#if ENABLE(SPATIAL_PORTAL)
+    std::optional<TransformationMatrix> hostedPortalTransformForPainting(const TransformationMatrix& projection, const LayerPaintingInfo&, FloatSize alignedOffsetForThisLayer) const;
+#endif
     void paintLayerByApplyingTransform(GraphicsContext&, const LayerPaintingInfo&, OptionSet<PaintLayerFlag>, const LayoutSize& translationOffset = LayoutSize());
     void paintLayerContents(GraphicsContext&, const LayerPaintingInfo&, OptionSet<PaintLayerFlag>, std::optional<WTF::Range<unsigned>> svgPaintOrderItemRange = std::nullopt);
     void paintList(LayerList, GraphicsContext&, const LayerPaintingInfo&, OptionSet<PaintLayerFlag>);
@@ -1301,7 +1311,7 @@ private:
     void paintTransformedLayerIntoFragments(GraphicsContext&, const LayerPaintingInfo&, OptionSet<PaintLayerFlag>);
     void collectEventRegionForFragments(const LayerFragments&, GraphicsContext&, const LayerPaintingInfo&, OptionSet<PaintBehavior>);
     void collectAccessibilityRegionsForFragments(const LayerFragments&, GraphicsContext&, const LayerPaintingInfo&, OptionSet<PaintBehavior>);
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     void collectAXCustomColorBackdropsForFragments(PaintPhase, const LayerFragments&, GraphicsContext&, const LayerPaintingInfo&, OptionSet<PaintBehavior>);
 #endif
 
@@ -1330,10 +1340,7 @@ private:
         const HitTestingTransformState* containerTransformState,
         const LayoutSize& translationOffset = LayoutSize()) const;
 #if ENABLE(SPATIAL_PORTAL)
-    bool isHostedInSpatialPortalScene() const;
-    std::optional<TransformationMatrix> hostedPortalContentProjection(const RenderLayer& space) const;
-    HitLayer hitTestFrontmostHostedChild(RenderLayer* rootLayer, const HitTestRequest&, HitTestResult&,
-        const LayoutRect& hitTestRect, const HitTestLocation&, const HitTestingTransformState*);
+    bool depthSortsSpatialPortalScene() const;
 #endif
     
     bool hitTestContents(const HitTestRequest&, HitTestResult&, const LayoutRect& layerBounds, const HitTestLocation&, HitTestFilter) const;
@@ -1367,6 +1374,7 @@ private:
 
     bool isInsideSVGForeignObject() const { return m_insideSVGForeignObject; }
     bool isInsideDrawableCanvas() const { return m_insideDrawableCanvas; }
+    bool isCanvasDrawable() const { return m_canvasDrawable; }
 
     void createReflection();
     void removeReflection();
@@ -1504,6 +1512,7 @@ private:
 
     bool m_insideSVGForeignObject : 1;
     bool m_insideDrawableCanvas : 1 { false };
+    bool m_canvasDrawable : 1 { false };
     bool m_isHiddenByOverflowTruncation : 1 { false };
 
     bool m_hasDescendantNeedingEventRegionUpdate : 1 { false };

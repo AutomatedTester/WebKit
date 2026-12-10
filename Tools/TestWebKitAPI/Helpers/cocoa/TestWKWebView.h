@@ -29,6 +29,7 @@
 #import <wtf/Forward.h>
 #import <wtf/IterationStatus.h>
 #import <wtf/RetainPtr.h>
+#import <wtf/Seconds.h>
 #import <wtf/text/WTFString.h>
 #endif
 
@@ -81,6 +82,8 @@ struct AutocorrectionContext {
     String markedText;
     NSRange selectedRangeInMarkedText;
 };
+
+RetainPtr<NSString> webProcessTerminationReasonAfterMemoryPressureEvent(WKProcessPool *, pid_t, Seconds timeout = 10_s);
 
 } // namespace TestWebKitAPI
 
@@ -275,6 +278,7 @@ NS_SWIFT_UI_ACTOR
 - (BOOL)acceptsFirstMouseAtPoint:(NSPoint)pointInWindow;
 - (void)magnifyAtPoint:(NSPoint)pointInWindow phase:(NSEventPhase)phase magnification:(CGFloat)magnification NS_SWIFT_UNAVAILABLE("Spins the run loop");
 - (nullable NSWindow *)hostWindow;
+- (void)waitForWindowRendering;
 - (nullable NSEvent *)_mouseEventWithType:(NSEventType)type atLocation:(NSPoint)pointInWindow;
 - (void)typeCharacter:(char)character modifiers:(NSEventModifierFlags)modifiers;
 - (void)sendKey:(NSString *)characters code:(unsigned short)keyCode isDown:(BOOL)isDown modifiers:(NSEventModifierFlags)modifiers;

@@ -142,8 +142,6 @@ public:
     WTF_EXPORT_PRIVATE SWIFT_UNSAFE RetainPtr<NSString> createNSStringWithoutCopying() const;
 #endif
 
-    WTF_EXPORT_PRIVATE ASCIICString ascii() const;
-
     template<size_t N>
     class UpconvertedCharactersWithSize;
     using UpconvertedCharacters = UpconvertedCharactersWithSize<32>;
@@ -304,6 +302,8 @@ WTF_EXPORT_PRIVATE StringViewWithUnderlyingString normalizedNFC(StringView);
 WTF_EXPORT_PRIVATE String normalizedNFC(const String&);
 
 WTF_EXPORT_PRIVATE Vector<uint8_t> utf8Bytes(StringView);
+// Fails with UTF8ConversionError::OutOfMemory if the UTF-8 is too long to fit in a Vector.
+WTF_EXPORT_PRIVATE std::expected<Vector<uint8_t>, UTF8ConversionError> tryUTF8Bytes(StringView);
 
 LIFETIME_FOR_SWIFT_6_5(immortal) inline StringView nullStringView() { return { }; }
 LIFETIME_FOR_SWIFT_6_5(immortal) inline StringView emptyStringView() { return ""_span; }
@@ -325,6 +325,9 @@ WTF_EXPORT_PRIVATE UTF8CString makeUTF8CString(StringView, ConversionMode = Conv
 WTF_EXPORT_PRIVATE UTF8CString makeUTF8CString(std::span<const Latin1Character>);
 WTF_EXPORT_PRIVATE UTF8CString makeUTF8CString(std::span<const char16_t>, ConversionMode = ConversionMode::Lenient);
 
+WTF_EXPORT_PRIVATE ASCIICString makeASCIICString(StringView);
+WTF_EXPORT_PRIVATE Latin1CString makeLatin1CString(StringView);
+
 template<typename Func>
 std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, StringView, ConversionMode = ConversionMode::Lenient);
 template<typename Func>
@@ -341,12 +344,22 @@ WTF_EXPORT_PRIVATE std::expected<void, UTF8ConversionError> tryConvertToUTF8(std
 
 namespace WTF {
 
+namespace Detail {
+WTF_EXPORT_PRIVATE RefPtr<StringImpl> normalizedNFC(StringImpl*);
+}
+
+template<StringImplPointerLike T> inline RefPtr<StringImpl> normalizedNFC(const T& string)
+{
+    auto* impl = toStringImplPointer(string);
+    return Detail::normalizedNFC(impl);
+}
+
 struct StringViewWithUnderlyingString {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(StringViewWithUnderlyingString);
     StringViewWithUnderlyingString() = default;
 
-    StringViewWithUnderlyingString(StringView passedView, String passedUnderlyingString)
-        : underlyingString(WTF::move(passedUnderlyingString))
+    StringViewWithUnderlyingString(StringView passedView, const String& passedUnderlyingString)
+        : underlyingString(passedUnderlyingString)
         , view(WTF::move(passedView))
     { }
 
@@ -1688,8 +1701,13 @@ using WTF::convertToUTF8;
 using WTF::tryGetUTF8;
 using WTF::makeUTF8CString;
 using WTF::tryMakeUTF8CString;
+using WTF::makeASCIICString;
+using WTF::makeLatin1CString;
 using WTF::nullStringView;
 using WTF::emptyStringView;
 using WTF::codePointCompare;
 using WTF::codePointCompareLessThan;
 using WTF::utf8Bytes;
+using WTF::tryUTF8Bytes;
+
+#include <wtf/text/StringImplFunctions.h>

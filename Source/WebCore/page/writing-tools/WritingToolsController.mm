@@ -377,7 +377,7 @@ void WritingToolsController::proofreadingSessionDidReceiveSuggestions(const Writ
 
     HashSet<WTF::UUID> transparentContentMarkerIdentifiers;
 
-    protect(document->markers())->forEach(adjustedProcessedRangeBeforeReplacement, { DocumentMarkerType::TransparentContent }, [&](auto&, auto marker) {
+    protect(document->markers())->forEach(adjustedProcessedRangeBeforeReplacement, { DocumentMarkerType::TransparentContent }, [&](auto&, auto& marker) {
         auto& data = std::get<DocumentMarker::TransparentContentData>(marker.data());
         if (data.uuid)
             transparentContentMarkerIdentifiers.add(*data.uuid);
@@ -1016,20 +1016,34 @@ void WritingToolsController::willEndWritingToolsSession<WritingTools::Session::T
 
     // If the session as a whole is not accepted, revert all the suggestions to their original text.
 
-    markers->forEach<DocumentMarkerController::IterationDirection::Backwards>(sessionRange, { DocumentMarkerType::WritingToolsTextSuggestion }, [&, checkedThis = CheckedRef { *this }](auto& node, auto& marker) {
-        auto data = std::get<DocumentMarker::WritingToolsTextSuggestionData>(marker.data());
+    // Collect the markers first since removing a marker from within the forEach() callback would destroy it
+    // while DocumentMarkerController still holds a CheckedPtr to it.
+    const auto suggestionMarkers = [&] {
+        Vector<std::pair<Ref<Node>, WeakPtr<RenderedDocumentMarker>>> result;
+        markers->forEach<DocumentMarkerController::IterationDirection::Backwards>(sessionRange, { DocumentMarkerType::WritingToolsTextSuggestion }, [&](auto& node, auto& marker) {
+            result.append({ node, marker });
+            return false;
+        });
+        return result;
+    }();
 
-        auto offsetRange = OffsetRange { marker.startOffset(), marker.endOffset() };
+    for (const auto& [node, weakMarker] : suggestionMarkers) {
+        // Removing or replacing earlier suggestions may have removed this marker.
+        CheckedPtr marker = weakMarker.get();
+        if (!marker)
+            continue;
 
-        auto rangeToReplace = makeSimpleRange(node, marker);
+        auto data = std::get<DocumentMarker::WritingToolsTextSuggestionData>(marker->data());
+        auto offsetRange = OffsetRange { marker->startOffset(), marker->endOffset() };
+        auto rangeToReplace = makeSimpleRange(node.get(), *marker);
 
+        // The marker is about to be destroyed.
+        marker = nullptr;
         markers->removeMarkers(node, offsetRange, { DocumentMarkerType::WritingToolsTextSuggestion });
 
         if (!accepted && data.state != DocumentMarker::WritingToolsTextSuggestionData::State::Rejected)
-            checkedThis->replaceContentsOfRangeInSession(*state, rangeToReplace, data.originalText);
-
-        return false;
-    });
+            replaceContentsOfRangeInSession(*state, rangeToReplace, data.originalText);
+    }
 }
 
 template<>
@@ -1334,7 +1348,7 @@ std::optional<std::tuple<Node&, DocumentMarker&>> WritingToolsController::findTe
     }
 
     RefPtr<Node> targetNode;
-    WeakPtr<DocumentMarker> targetMarker;
+    WeakPtr<RenderedDocumentMarker> targetMarker;
 
     protect(document->markers())->forEach(outerRange, { DocumentMarkerType::WritingToolsTextSuggestion }, [&textSuggestionID, &targetNode, &targetMarker](auto& node, auto& marker) mutable {
         auto data = std::get<DocumentMarker::WritingToolsTextSuggestionData>(marker.data());
@@ -1429,7 +1443,7 @@ std::optional<std::tuple<Node&, DocumentMarker&>> WritingToolsController::findTe
     }
 
     RefPtr<Node> targetNode;
-    WeakPtr<DocumentMarker> targetMarker;
+    WeakPtr<RenderedDocumentMarker> targetMarker;
 
     protect(document->markers())->forEach(range, { DocumentMarkerType::WritingToolsTextSuggestion }, [&range, &targetNode, &targetMarker](auto& node, auto& marker) mutable {
         auto data = std::get<DocumentMarker::WritingToolsTextSuggestionData>(marker.data());
@@ -1448,6 +1462,42 @@ std::optional<std::tuple<Node&, DocumentMarker&>> WritingToolsController::findTe
         return { { *targetNode, *targetMarker } };
 
     return std::nullopt;
+}
+
+static RefPtr<Node> highestNonEditableAncestorInEditableRoot(Node& node)
+{
+    if (node.hasEditableStyle())
+        return nullptr;
+
+    RefPtr<Node> highest = node;
+    for (RefPtr parent = node.parentNode(); parent; parent = parent->parentNode()) {
+        if (parent->hasEditableStyle())
+            return highest;
+        highest = parent;
+    }
+    return nullptr;
+}
+
+static SimpleRange rangeExpandedToIncludeNonEditableContent(const SimpleRange& range)
+{
+    RefPtr startNode = highestNonEditableAncestorInEditableRoot(range.start.container);
+    RefPtr endNode = highestNonEditableAncestorInEditableRoot(range.end.container);
+    if (startNode && startNode == endNode)
+        return range;
+
+    auto expandedRange = range;
+
+    if (startNode) {
+        if (auto start = makeBoundaryPointBeforeNode(*startNode))
+            expandedRange.start = WTF::move(*start);
+    }
+
+    if (endNode) {
+        if (auto end = makeBoundaryPointAfterNode(*endNode))
+            expandedRange.end = WTF::move(*end);
+    }
+
+    return expandedRange;
 }
 
 void WritingToolsController::replaceContentsOfRangeInSession(ProofreadingState& state, const SimpleRange& range, const String& replacementText, WritingToolsCompositionCommand& groupedReplacements)
@@ -1505,7 +1555,7 @@ void WritingToolsController::replaceContentsOfRangeInSession(CompositionState& s
 
     EditingScope editingScope { *document() };
     Ref lastCommand = borrow(state.reappliedCommands)->last();
-    lastCommand->replaceContentsOfRangeWithFragment(WTF::move(fragment), range, matchStyle, commandState);
+    lastCommand->replaceContentsOfRangeWithFragment(WTF::move(fragment), rangeExpandedToIncludeNonEditableContent(range), matchStyle, commandState);
 }
 
 void WritingToolsController::commitComposition(CompositionState& state, Document& document)

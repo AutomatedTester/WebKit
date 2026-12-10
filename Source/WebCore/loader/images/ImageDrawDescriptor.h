@@ -34,6 +34,7 @@
 #include <WebCore/ImageRenditionOptions.h>
 #include <WebCore/ImageTypes.h>
 #include <WebCore/RasterDrawingOptions.h>
+#include <concepts>
 #include <wtf/Forward.h>
 
 namespace WebCore {
@@ -52,7 +53,7 @@ struct ImageDrawDescriptor {
         || std::is_same_v<Type, InterpolationQuality>
         || std::is_same_v<Type, AllowImageSubsampling>
         || std::is_same_v<Type, DrawLuminanceMask>
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
         || std::is_same_v<Type, InvertContent>
 #endif
 #if USE(SKIA)
@@ -67,10 +68,12 @@ struct ImageDrawDescriptor {
         || std::is_same_v<Type, Headroom>
         || std::is_same_v<Type, PlatformDynamicRangeLimit>;
 
+    // The use of `std::same_as<ImageRenditionOptions> auto` below makes passing `{ }` for the ImageRenditionOptions a compile error. Use `ImageRenditionOptions::withoutURL("<reason string>")` instead if you need to pass the default ImageRenditionOptions.
     template<typename... Options>
         requires (isOptionType<std::decay_t<Options>> && ...)
-    explicit ImageDrawDescriptor(ConcreteObjectSize concreteObjectSize, Options... options)
+    explicit ImageDrawDescriptor(ConcreteObjectSize concreteObjectSize, std::same_as<ImageRenditionOptions> auto rendition, Options... options)
         : concreteObjectSize(concreteObjectSize)
+        , rendition(WTF::move(rendition))
     {
         (setOption(options), ...);
     }
@@ -120,7 +123,7 @@ private:
     void setOption(InterpolationQuality option) { rendition.interpolationQuality = option; }
     void setOption(AllowImageSubsampling option) { allowImageSubsampling = option; }
     void setOption(DrawLuminanceMask option) { drawLuminanceMask = option; }
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     void setOption(InvertContent option) { rendition.invertContent = option; }
 #endif
 #if USE(SKIA)

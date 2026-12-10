@@ -34,6 +34,7 @@
 #include <wtf/text/IntegerToStringConversion.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
+#include <wtf/text/StringImplFunctions.h>
 #include <wtf/text/StringToIntegerConversion.h>
 
 namespace WTF {
@@ -182,27 +183,12 @@ String String::foldCase() const
 
 std::expected<Vector<char16_t>, UTF8ConversionError> String::charactersWithoutNullTermination() const
 {
-    Vector<char16_t> result;
-    if (!m_impl)
-        return result;
-
-    if (!result.tryReserveInitialCapacity(length() + 1))
-        return makeUnexpected(UTF8ConversionError::OutOfMemory);
-
-    if (is8Bit())
-        result.append(span8());
-    else
-        result.append(span16());
-
-    return result;
+    return WTF::charactersWithoutNullTermination(m_impl);
 }
 
 std::expected<Vector<char16_t>, UTF8ConversionError> String::charactersWithNullTermination() const
 {
-    auto result = charactersWithoutNullTermination();
-    if (result)
-        result.value().append(0);
-    return result;
+    return WTF::charactersWithNullTermination(m_impl);
 }
 
 String String::number(int number)
@@ -293,20 +279,8 @@ String String::isolatedCopy() const &
 
 String String::isolatedCopy() &&
 {
-    if (isSafeToSendToAnotherThread()) {
-        // Since we know that our string is a temporary that will be destroyed
-        // we can just steal the m_impl from it, thus avoiding a copy.
-        return { WTF::move(*this) };
-    }
-
-    SUPPRESS_UNCOUNTED_ARG return m_impl ? m_impl->isolatedCopy() : String { };
-}
-
-bool String::isSafeToSendToAnotherThread() const
-{
-    // AtomStrings are not safe to send between threads, as ~StringImpl()
-    // will try to remove them from the wrong AtomStringTable.
-    return isEmpty() || (m_impl->hasOneRef() && !m_impl->isAtom());
+    // Strings can be shared across threads, so there is no need to copy a temporary.
+    return { WTF::move(*this) };
 }
 
 template<bool allowEmptyEntries>
@@ -330,17 +304,10 @@ inline Vector<String> String::splitInternal(StringView separator) const
 template<bool allowEmptyEntries>
 inline void String::splitInternal(char16_t separator, NOESCAPE const SplitFunctor& functor) const
 {
-    StringView view(*this);
-
-    unsigned startPos = 0;
-    size_t endPos;
-    while ((endPos = find(separator, startPos)) != notFound) {
-        if (allowEmptyEntries || startPos != endPos)
-            functor(view.substring(startPos, endPos - startPos));
-        startPos = endPos + 1;
-    }
-    if (allowEmptyEntries || startPos != length())
-        functor(view.substring(startPos));
+    if constexpr (allowEmptyEntries)
+        WTF::splitAllowingEmptyEntries(m_impl, separator, functor);
+    else
+        WTF::split(m_impl, separator, functor);
 }
 
 template<bool allowEmptyEntries>
@@ -382,33 +349,6 @@ Vector<String> String::splitAllowingEmptyEntries(char16_t separator) const
 Vector<String> String::splitAllowingEmptyEntries(StringView separator) const
 {
     return splitInternal<true>(separator);
-}
-
-ASCIICString String::ascii() const
-{
-    return StringView { *this }.ascii();
-}
-
-Latin1CString String::latin1() const
-{
-    // Basic Latin1 (ISO) encoding - Unicode characters 0..255 are
-    // preserved, characters outside of this range are converted to '?'.
-
-    if (isEmpty())
-        return Latin1CString { ""_span8 };
-
-    if (is8Bit())
-        return Latin1CString { this->span8() };
-
-    auto characters = this->span16();
-    std::span<Latin1Character> characterBuffer;
-    auto result = Latin1CString::newUninitialized(characters.size(), characterBuffer);
-
-    size_t characterBufferIndex = 0;
-    for (auto character : characters)
-        characterBuffer[characterBufferIndex++] = !isLatin1(character) ? Latin1Character { '?' } : static_cast<Latin1Character>(character);
-
-    return result;
 }
 
 String String::make8Bit(std::span<const char16_t> source)
@@ -590,7 +530,7 @@ Vector<char> asciiDebug(StringImpl* impl)
             buffer.append('\\', 'u', hex(ch, 4));
         }
     }
-    return { buffer.toString().ascii().spanIncludingNullTerminator() };
+    return { makeASCIICString(buffer.toString()).spanIncludingNullTerminator() };
 }
 
 Vector<char> asciiDebug(String& string)

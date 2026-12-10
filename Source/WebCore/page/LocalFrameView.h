@@ -398,9 +398,13 @@ public:
 
     // These layers are positioned differently when there are obscured content insets, a header, or a footer.
     // These value need to be computed on both the main thread and the scrolling thread.
+    // When the UI process owns the page scale, the scroll position and contents size are unscaled while the insets and
+    // the visible size are in view coordinates, so callers pass the delegated page scale (1 otherwise) to reconcile them,
+    // along with the header and footer heights, which are chrome and don't zoom.
     // FIXME (webkit.org/b/316233): this function should take scrollOffset instead of scrollPosition.
-    static FloatRect insetClipLayerRect(const FloatPoint& scrollPosition, const FloatSize& totalContentsSize, const FloatBoxExtent& obscuredContentInsets, const FloatSize& sizeForVisibleContent);
-    NODELETE WEBCORE_EXPORT static FloatPoint positionForRootContentLayer(const FloatPoint& scrollPosition, const FloatPoint& scrollOrigin, const FloatBoxExtent& obscuredContentInsets, float headerHeight);
+    static FloatRect insetClipLayerRect(const FloatPoint& scrollPosition, const FloatSize& totalContentsSize, const FloatBoxExtent& obscuredContentInsets, const FloatSize& sizeForVisibleContent, float delegatedPageScaleFactor, float headerAndFooterHeight = 0);
+    FloatRect insetClipLayerRectForScrollPosition(const FloatPoint&) const;
+    NODELETE WEBCORE_EXPORT static FloatPoint positionForRootContentLayer(const FloatPoint& scrollPosition, const FloatPoint& scrollOrigin, const FloatBoxExtent& obscuredContentInsets, float headerHeight, float delegatedPageScaleFactor);
     WEBCORE_EXPORT FloatPoint positionForRootContentLayer() const;
 
     // The page scale is a transform on the scrolled-contents layer when the UI process owns it, so the content
@@ -682,8 +686,8 @@ public:
     // of the view is actually exposed on screen (taking into account
     // clipping by other UI elements), whereas visibleContentRect is
     // internal to WebCore and doesn't respect those things.
-    WEBCORE_EXPORT void setViewExposedRect(std::optional<FloatRect>);
-    std::optional<FloatRect> viewExposedRect() const { return m_viewExposedRect; }
+    WEBCORE_EXPORT void setViewExposedRect(std::optional<ViewFloatRect>);
+    std::optional<ViewFloatRect> viewExposedRect() const { return m_viewExposedRect; }
 
     // Set once the main WCP has supplied this iframe root's exposed content rect via childrenFrameLayoutInfo,
     // so a compositing flush that precedes the first sync doesn't clamp coverage to a stale/empty rect.
@@ -1057,7 +1061,7 @@ private:
     std::optional<LayoutRect> m_visualViewportOverrideRect; // Used when the iOS keyboard is showing.
     std::optional<LayoutUnit> m_softwareKeyboardHeightForTesting;
 
-    std::optional<FloatRect> m_viewExposedRect;
+    std::optional<ViewFloatRect> m_viewExposedRect;
     std::optional<IntRect> m_visibleRectFromParentFrameProcess;
 
     bool m_hasSetExposedContentRectFromEmbedder { false };

@@ -1133,9 +1133,12 @@ bool Document::recordInjectedUserScript(const DOMWrapperWorld& world, const User
         m_injectedUserScripts = makeUnique<SingleThreadWeakHashMap<DOMWrapperWorld, HashSet<std::pair<String, String>>>>();
 
     // The URL alone is not enough, since clients can give several scripts the same one (e.g. about:blank).
+    // A client can pass a null source, and a null String can't be hashed.
+    auto source = script.source().isNull() ? emptyString() : script.source();
+
     return m_injectedUserScripts->ensure(world, [] {
         return HashSet<std::pair<String, String>> { };
-    }).iterator->value.add({ script.url().string(), script.source() }).isNewEntry;
+    }).iterator->value.add({ script.url().string(), WTF::move(source) }).isNewEntry;
 }
 
 ExtensionStyleSheets& Document::ensureExtensionStyleSheets()
@@ -1305,6 +1308,9 @@ void Document::setMarkupUnsafe(const String& markup, OptionSet<ParserContentPoli
     auto policy = OptionSet<ParserContentPolicy> { ParserContentPolicy::AllowScriptingContent } | parserContentPolicy;
     setParserContentPolicy(policy);
     if (this->contentType() == textHTMLContentTypeAtom()) {
+        // The fast path fails on a DOCTYPE, so it only succeeds in quirks mode.
+        // Nothing depends on a new document's mode yet, so skip setCompatibilityMode().
+        m_compatibilityMode = DocumentCompatibilityMode::QuirksMode;
         Ref html = HTMLHtmlElement::create(*this);
         Ref body = HTMLBodyElement::create(*this);
         html->appendChild(body);
@@ -1316,6 +1322,9 @@ void Document::setMarkupUnsafe(const String& markup, OptionSet<ParserContentPoli
             appendChild(html);
             return;
         }
+        // Undo the mode, and any CSS parser context a style attribute cached with it.
+        m_compatibilityMode = DocumentCompatibilityMode::NoQuirksMode;
+        invalidateCachedCSSParserContext();
     }
     open();
     protect(parser())->appendSynchronously(markup.impl());
@@ -1364,34 +1373,20 @@ void Document::invalidateAccessKeyCacheSlowCase()
     m_accessKeyCache = std::nullopt;
 }
 
-struct QuerySelectorResults {
-    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(QuerySelectorResults);
-public:
-    static constexpr unsigned maxSize = 8;
+inline auto QuerySelectorResults::find(const String& selector) -> Entry*
+{
+    auto index = entries.findIf([&](auto& entry) {
+        return entry.selector == selector;
+    });
+    return index == notFound ? nullptr : &entries[index];
+}
 
-    struct Entry {
-        String selector;
-        Variant<Ref<NodeList>, RefPtr<Element>> result;
-        AtomString classNameToMatch;
-    };
-
-    Entry* find(const String& selector)
-    {
-        auto index = entries.findIf([&](auto& entry) {
-            return entry.selector == selector;
-        });
-        return index == notFound ? nullptr : &entries[index];
-    }
-
-    void add(Entry&& entry)
-    {
-        if (entries.size() >= maxSize)
-            entries.removeAt(weakRandomNumber<uint32_t>() % entries.size());
-        entries.append(WTF::move(entry));
-    }
-
-    Vector<Entry, maxSize> entries;
-};
+inline void QuerySelectorResults::add(Entry&& entry)
+{
+    if (entries.size() >= maxSize)
+        entries.removeAt(weakRandomNumber<uint32_t>() % entries.size());
+    entries.append(WTF::move(entry));
+}
 
 QuerySelectorResults* Document::querySelectorResults(ContainerNode& context)
 {
@@ -2919,7 +2914,15 @@ void Document::updateSVGRenderer(SVGElement& element, Style::SVGRendererUpdateTy
         return;
     }
 
-    protect(ensurePendingRenderTreeUpdate())->addSVGRendererUpdate(element);
+    updateRendererState(element);
+}
+
+void Document::updateRendererState(Element& element)
+{
+    if (renderTreeState() != RenderTreeState::Built)
+        return;
+
+    protect(ensurePendingRenderTreeUpdate())->addRendererStateUpdate(element);
 }
 
 Style::Update& Document::ensurePendingRenderTreeUpdate()
@@ -4394,6 +4397,7 @@ void Document::implicitClose()
 
     RefPtr parser = scriptableDocumentParser();
     m_wellFormed = parser && parser->wellFormed();
+    auto wasOpenedByScript = parser && parser->wasCreatedByScript() ? DocumentWasOpenedByScript::Yes : DocumentWasOpenedByScript::No;
 
     // We have to clear the parser, in case someone document.write()s from the
     // onLoad event handler, as in Radar 3206524.
@@ -4434,7 +4438,7 @@ void Document::implicitClose()
         m_whenWindowLoadEventOrDestroyed();
 
     if (frame)
-        frame->loader().dispatchOnloadEvents();
+        frame->loader().dispatchOnloadEvents(wasOpenedByScript);
 
     // An event handler may have removed the frame
     frame = this->frame();
@@ -4929,7 +4933,7 @@ const URL& Document::urlForBindings()
 
 URL Document::adjustedURL() const
 {
-    return page() ? page()->chrome().client().allowedQueryParametersForAdvancedPrivacyProtections(m_url.url()) : m_url.url();
+    return page() ? page()->chrome().client().adjustedLinkComponentsParametersForAdvancedPrivacyProtections(m_url.url()) : m_url.url();
 }
 
 // https://html.spec.whatwg.org/#fallback-base-url
@@ -6784,7 +6788,7 @@ void Document::elementInActiveChainDidDetach(Element& element)
         m_activeElement = m_activeElement->parentElementInComposedTree();
 }
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 
 void Document::updateAXCustomColorModeTextBackdrops()
 {
@@ -6795,7 +6799,7 @@ void Document::updateAXCustomColorModeTextBackdrops()
         axCustomColorModeController().updateTextBackdrops(view->frameView());
 }
 
-#endif // ENABLE(AX_CUSTOM_COLOR_MODE)
+#endif // ENABLE(ADAPTIVE_DARK_MODE)
 
 void Document::updateEventRegions()
 {
@@ -8709,7 +8713,7 @@ void Document::finishedParsing()
     // FIXME: Schedule a task to fire DOMContentLoaded event instead. See webkit.org/b/82931
     RefPtr documentLoader = loader();
     bool isInMiddleOfInitializingIframe = documentLoader && documentLoader->isInFinishedLoadingOfEmptyDocument();
-    if (!isInMiddleOfInitializingIframe)
+    if (hasBrowsingContext() && !isInMiddleOfInitializingIframe)
         eventLoop().performMicrotaskCheckpoint(vm());
 
     dispatchEvent(Event::create(eventNames().DOMContentLoadedEvent, Event::CanBubble::Yes, Event::IsCancelable::No));
@@ -10603,13 +10607,13 @@ bool Document::useElevatedUserInterfaceLevel() const
     return false;
 }
 
-#if !ENABLE(AX_CUSTOM_COLOR_MODE)
+#if !ENABLE(ADAPTIVE_DARK_MODE)
 void Document::adjustStyleColorOptionsIfNeeded(OptionSet<StyleColorOptions>&) const
 {
 }
 #endif
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 
 bool Document::isAXCustomColorModeActive() const
 {
@@ -10628,7 +10632,7 @@ bool Document::isAXCustomColorModeActive() const
     return true;
 }
 
-#endif // ENABLE(AX_CUSTOM_COLOR_MODE)
+#endif // ENABLE(ADAPTIVE_DARK_MODE)
 
 OptionSet<StyleColorOptions> Document::styleColorOptions(const Style::ComputedStyle* style, StyleColorOptionsPurpose purpose) const
 {

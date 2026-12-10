@@ -520,7 +520,8 @@ enum ContentsFormat {
 
 enum LayerType {
     "primary",
-    "backdrop"
+    "backdrop",
+    "canvas-contents"
 };
 
 [
@@ -605,7 +606,7 @@ enum LayerType {
     float usedOutlineOffset(Element element);
 
     DOMString computedAppleColorFilter(Element element);
-    [Conditional=AX_CUSTOM_COLOR_MODE] undefined setAXCustomColorModeElementQuirksForTesting(DOMString forceFilterSelector, DOMString preserveAuthoredColorsSelector);
+    [Conditional=ADAPTIVE_DARK_MODE] undefined setAXCustomColorModeElementQuirksForTesting(DOMString forceFilterSelector, DOMString preserveAuthoredColorsSelector);
     DOMString usedBackgroundColor(Element element);
     undefined setOverrideBackgroundColor(Element element, DOMString? color);
 
@@ -1179,6 +1180,7 @@ enum LayerType {
     [Conditional=VIDEO] undefined hideCaptionDisplaySettingsPreviewForMediaElement(HTMLMediaElement element);
     [Conditional=VIDEO] undefined setMockCaptionDisplaySettingsClientCallback(MockCaptionDisplaySettingsClientCallback? callback);
     [Conditional=VIDEO] MediaControlsHost? controlsHostForMediaElement(HTMLMediaElement element);
+    [Conditional=VIDEO] undefined setProjectionViewportSizeForVideoElement(HTMLVideoElement element, unrestricted double width, unrestricted double height);
 
     boolean isSelectPopupVisible(HTMLSelectElement element);
     DOMPointReadOnly? lastSelectPopupLocation(HTMLSelectElement element);
@@ -1301,7 +1303,7 @@ enum LayerType {
 
     DOMString resourceLoadStatisticsForURL(DOMURL url);
     undefined setTrackingPreventionEnabled(boolean enable);
-    boolean isPrevalentDomainScriptOnStack();
+    boolean isThirdPartyScriptOnStack();
 
     undefined setCanShowModalDialogOverride(boolean allow);
 
@@ -1522,6 +1524,7 @@ enum LayerType {
     boolean validateAV1PerLevelConstraints(DOMString codecParameters, VideoConfiguration configuration);
 
     undefined setCookie(CookieData cookieData);
+    undefined deleteCookie(DOMString cookieName);
     sequence<CookieData> getCookies();
     sequence<WebDriverCookieData> webDriverGetCookies(Document document);
 
@@ -1698,7 +1701,7 @@ enum LayerType {
     [Conditional=SPATIAL_PORTAL] sequence<unrestricted double>? spatialPortalResolvedTransform(Element element);
     [Conditional=SPATIAL_PORTAL] DOMString effectiveEnvironmentMap(Element element);
 
-    [Conditional=AX_CUSTOM_COLOR_MODE, CallWith=CurrentDocument] boolean isAXCustomColorModeActive();
+    [Conditional=ADAPTIVE_DARK_MODE, CallWith=CurrentDocument] boolean isAXCustomColorModeActive();
 
     [Conditional=CONNECTED_VOLUMETRIC_SCENE] DOMString volumetricScenePresentationMode(Element element);
 

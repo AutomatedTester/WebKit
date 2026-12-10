@@ -312,6 +312,9 @@ protected:
         JITCallee::setEntrypoint(WTF::move(entrypoint));
     }
 
+protected:
+    IPIntCallee& profiledCallee() const LIFETIME_BOUND { return m_profiledCallee.get(); }
+
 private:
     void linkExceptionHandlers(Vector<UnlinkedHandlerInfo>, Vector<CodeLocationLabel<ExceptionHandlerPtrTag>>);
 
@@ -451,10 +454,7 @@ public:
     }
 
 private:
-    BBQCallee(FunctionSpaceIndex index, std::pair<const Name*, RefPtr<NameSection>>&& name, Ref<IPIntCallee>&& profiledCallee)
-        : OptimizingJITCallee(Wasm::CompilationMode::BBQMode, index, WTF::move(name), WTF::move(profiledCallee))
-    {
-    }
+    BBQCallee(FunctionSpaceIndex, std::pair<const Name*, RefPtr<NameSection>>&&, Ref<IPIntCallee>&&);
 
     RefPtr<OMGOSREntryCallee> m_osrEntryCallee;
     TierUpCount m_tierUpCounter;
@@ -474,9 +474,11 @@ class IPIntCallee final : public Callee {
     friend class JSC::LLIntOffsetsExtractor;
     friend class Callee;
 public:
-    static Ref<IPIntCallee> create(FunctionIPIntMetadataGenerator& generator, FunctionSpaceIndex index, const RTT& signatureRTT, std::pair<const Name*, RefPtr<NameSection>>&& name)
+    // Take ownership of the metadata generator so we can free it when done since we're the last users.
+    static Ref<IPIntCallee> create(std::unique_ptr<FunctionIPIntMetadataGenerator>&& generator, FunctionSpaceIndex index, const RTT& signatureRTT, std::pair<const Name*, RefPtr<NameSection>>&& name)
     {
-        return adoptRef(*new IPIntCallee(generator, index, signatureRTT, WTF::move(name)));
+        auto ownedGenerator = WTF::move(generator);
+        return adoptRef(*new IPIntCallee(*ownedGenerator, index, signatureRTT, WTF::move(name)));
     }
 
     FunctionCodeIndex functionIndex() const { return m_functionIndex; }
@@ -502,6 +504,10 @@ public:
 
     IPIntTierUpCounter& tierUpCounter() LIFETIME_BOUND { return m_tierUpCounter; }
     const IPIntTierUpCounter& tierUpCounter() const LIFETIME_BOUND { return m_tierUpCounter; }
+    size_t bytecodeSize() const { return m_bytecodeEnd - m_bytecode + 1; }
+    // Expected opcodes executed per call outside of loops, and per iteration of each loop.
+    double expectedFunctionCost() const { return m_expectedFunctionCost; }
+    double expectedLoopIterationCost(unsigned loopIndex) const { return loopIndex < m_loopCosts.size() ? m_loopCosts[loopIndex] : 0; }
 
     FunctionSpaceIndex callTarget(unsigned callProfileIndex) const { return m_callTargets[callProfileIndex]; }
 
@@ -536,6 +542,10 @@ private:
     unsigned m_maxFrameSizeInV128;
     unsigned m_maxCalleeStackSize;
     mutable unsigned m_codeHash { 0 };
+    float m_expectedFunctionCost;
+    FixedVector<float> m_loopCosts;
+    int32_t m_tierUpPrologueIncrement;
+    int32_t m_tierUpEpilogueIncrement;
 
     IPIntTierUpCounter m_tierUpCounter;
 };

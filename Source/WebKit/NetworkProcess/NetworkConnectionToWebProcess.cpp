@@ -1151,7 +1151,7 @@ auto NetworkConnectionToWebProcess::validateCookieAccess(ASCIILiteral messageNam
     return CookieAccess::Allow;
 }
 
-void NetworkConnectionToWebProcess::cookiesForDOM(const URL& firstParty, const SameSiteInfo& sameSiteInfo, const URL& url, FrameIdentifier frameID, IncludeSecureCookies includeSecureCookies, WebPageProxyIdentifier webPageProxyID, CompletionHandler<void(String cookieString, bool secureCookiesAccessed)>&& completionHandler)
+void NetworkConnectionToWebProcess::cookiesForDOM(const URL& firstParty, const SameSiteInfo& sameSiteInfo, const URL& url, FrameIdentifier frameID, IncludeSecureCookies includeSecureCookies, WebPageProxyIdentifier webPageProxyID, CompletionHandler<void(String&& cookieString, bool secureCookiesAccessed)>&& completionHandler)
 {
     auto access = validateCookieAccess("cookiesForDOM"_s, firstParty, url, &sameSiteInfo, webPageProxyID);
     MESSAGE_CHECK_COMPLETION(access != CookieAccess::Terminate, completionHandler({ }, false));
@@ -1257,10 +1257,11 @@ void NetworkConnectionToWebProcess::setRawCookie(const URL& firstParty, const UR
     if (!networkStorageSession)
         return;
 
+    if (networkStorageSession->shouldBlockCookies(firstParty, url, std::nullopt, std::nullopt, ShouldRelaxThirdPartyCookieBlocking::No, NetworkSession::isResourceFromKnownCrossSiteTracker(firstParty, url)))
+        return;
 #if ENABLE(OPT_IN_PARTITIONED_COOKIES)
     networkStorageSession->setCookie(firstParty, cookie, shouldPartitionCookie);
 #else
-    UNUSED_PARAM(firstParty);
     UNUSED_PARAM(shouldPartitionCookie);
     networkStorageSession->setCookie(cookie, url, firstParty);
 #endif
@@ -1278,6 +1279,8 @@ void NetworkConnectionToWebProcess::deleteCookie(const URL& firstParty, const UR
 
     CheckedPtr networkStorageSession = storageSession();
     if (!networkStorageSession)
+        return completionHandler();
+    if (networkStorageSession->shouldBlockCookies(firstParty, url, std::nullopt, std::nullopt, ShouldRelaxThirdPartyCookieBlocking::No, NetworkSession::isResourceFromKnownCrossSiteTracker(firstParty, url)))
         return completionHandler();
     networkStorageSession->deleteCookie(firstParty, url, cookieName, WTF::move(completionHandler));
 }
@@ -1419,9 +1422,9 @@ void NetworkConnectionToWebProcess::cookieEnabledStateMayHaveChanged()
     m_connection->send(Messages::NetworkProcessConnection::UpdateCachedCookiesEnabled(), 0);
 }
 
-bool NetworkConnectionToWebProcess::isFilePathAllowed(String path)
+bool NetworkConnectionToWebProcess::isFilePathAllowed(const String& inputPath)
 {
-    path = FileSystem::lexicallyNormal(path);
+    auto path = FileSystem::lexicallyNormal(inputPath);
     auto parentPath = FileSystem::parentPath(path);
     while (parentPath != path) {
         if (m_allowedFilePaths.contains(path))
@@ -1589,10 +1592,10 @@ CompletionHandlerCallingScope NetworkConnectionToWebProcess::retainBlobURLsWhile
     } };
 }
 
-void NetworkConnectionToWebProcess::blobType(const URL& url, CompletionHandler<void(String)>&& completionHandler)
+void NetworkConnectionToWebProcess::blobType(const URL& url, CompletionHandler<void(String&&)>&& completionHandler)
 {
     CheckedPtr session = networkSession();
-    completionHandler(session ? session->blobRegistry().blobType(url) : emptyString());
+    completionHandler(session ? session->blobRegistry().blobType(url) : String { emptyString() });
 }
 
 void NetworkConnectionToWebProcess::blobSize(const URL& url, CompletionHandler<void(uint64_t)>&& completionHandler)
@@ -2276,7 +2279,7 @@ void NetworkConnectionToWebProcess::prioritizeResourceLoads(const Vector<WebCore
         return;
 
     Vector<Ref<NetworkLoad>> loads;
-    for (auto identifier : loadIdentifiers) {
+    for (auto identifier : borrow(loadIdentifiers)) {
         RefPtr loader = m_networkResourceLoaders.get(identifier);
         if (!loader)
             continue;

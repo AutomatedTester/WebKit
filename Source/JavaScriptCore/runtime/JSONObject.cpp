@@ -82,8 +82,8 @@ void JSONObject::finishCreation(VM& vm, JSGlobalObject* globalObject)
     ASSERT(inherits(info()));
     JSC_TO_STRING_TAG_WITHOUT_TRANSITION();
     if (Options::useJSONSourceTextAccess()) {
-        JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->isRawJSON, jsonProtoFuncIsRawJSON, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
-        JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->rawJSON, jsonProtoFuncRawJSON, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
+        JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::isRawJSONAtom(), jsonProtoFuncIsRawJSON, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
+        JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::rawJSONAtom(), jsonProtoFuncRawJSON, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public);
     }
 }
 
@@ -285,14 +285,14 @@ String Stringifier::stringify(JSGlobalObject& globalObject, JSValue value, JSVal
     Stringifier stringifier(&globalObject, replacer, space);
     RETURN_IF_EXCEPTION(scope, { });
 
-    PropertyNameForFunctionCall emptyPropertyName(vm.propertyNames->emptyIdentifier.impl());
+    PropertyNameForFunctionCall emptyPropertyName(Identifiers::emptyIdentifier().impl());
 
     // If the replacer is not callable, root object wrapper is non-user-observable.
     // We can skip creating this wrapper object.
     JSObject* object = nullptr;
     if (stringifier.isCallableReplacer()) {
         object = constructEmptyObject(&globalObject);
-        object->putDirect(vm, vm.propertyNames->emptyIdentifier, value);
+        object->putDirect(vm, Identifiers::emptyIdentifier(), value);
     }
 
     StringBuilder result(OverflowPolicy::RecordOverflow);
@@ -320,9 +320,9 @@ ALWAYS_INLINE JSValue Stringifier::toJSON(JSValue baseValue, const PropertyNameF
 
     if (!toJSONFunction) {
         PropertySlot slot(baseValue, PropertySlot::InternalMethodType::Get);
-        bool hasProperty = baseValue.getPropertySlot(m_globalObject, vm.propertyNames->toJSON, slot);
+        bool hasProperty = baseValue.getPropertySlot(m_globalObject, Identifiers::toJSONAtom(), slot);
         RETURN_IF_EXCEPTION(scope, { });
-        toJSONFunction = hasProperty ? slot.getValue(m_globalObject, vm.propertyNames->toJSON) : jsUndefined();
+        toJSONFunction = hasProperty ? slot.getValue(m_globalObject, Identifiers::toJSONAtom()) : jsUndefined();
         RETURN_IF_EXCEPTION(scope, { });
 
         if (baseValue.isObject())
@@ -770,6 +770,7 @@ private:
     void appendInt32(int32_t);
     template<HasGap hasGap> void appendArray(JSArray&);
     template<HasGap hasGap> void appendInt32Array(JSArray&);
+    template<HasGap hasGap> void appendDoubleArray(JSArray&);
     template<HasGap hasGap> bool appendPreparedObjectKey(const PreparedProperty&, bool& wroteProperty, unsigned newLineAndIndent, unsigned valueCapacity, CharType*& out, unsigned& length, unsigned& capacity);
     template<HasGap hasGap, bool inlineNestedObjects> bool appendPreparedObjectImpl(JSObject&, unsigned structureSlot, CharType*& out, unsigned& length, unsigned& capacity);
     template<HasGap hasGap> void appendPreparedObject(JSObject&, unsigned structureSlot);
@@ -1100,7 +1101,7 @@ inline bool FastStringifier<CharType, bufferMode>::mayHaveToJSON(JSObject& objec
 {
     if (auto function = object.structure()->cachedSpecialProperty(CachedSpecialPropertyKey::ToJSON))
         return !function.isUndefined();
-    if (object.noSideEffectMayHaveNonIndexProperty(m_vm, m_vm.propertyNames->toJSON)) [[unlikely]] {
+    if (object.noSideEffectMayHaveNonIndexProperty(m_vm, Identifiers::toJSONAtom())) [[unlikely]] {
         // Getting the property value so we can cache it could cause side effects; instead return true without caching anything.
         return true;
     }
@@ -1777,6 +1778,10 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendUnpreparedObject(
         recordFailure("callable object"_s);
         return;
     }
+    if (object.type() != FinalObjectType && object.inherits<BigIntObject>()) [[unlikely]] {
+        recordFailure("BigInt object"_s);
+        return;
+    }
     auto& structure = *object.structure();
     if (structure.hasPolyProto()) [[unlikely]] {
         recordFailure("hasPolyProto"_s);
@@ -1830,16 +1835,14 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendUnpreparedObject(
                 // An enumerable toJSON needs no check.
                 // 1. If it is callable, appending its value below fails the fast path.
                 // 2. If it is not callable the spec serializes it as an ordinary property.
-                if (entry.key() == m_vm.propertyNames->toJSON) [[unlikely]] {
+                if (entry.key() == Identifiers::toJSONAtom()) [[unlikely]] {
                     recordFailure("object has non-enumerable toJSON"_s);
                     return false;
                 }
                 return true;
             }
-            if (entry.key()->isSymbol()) {
-                recordFailure("symbol"_s);
-                return false;
-            }
+            if (entry.key()->isSymbol())
+                return true;
         }
         auto& name = *entry.key();
 
@@ -2184,7 +2187,7 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendArray(JSArray& ar
                 return;
             }
             structure.forEachProperty(m_vm, [&](const PropertyTableEntry& entry) -> bool {
-                if (entry.key() == m_vm.propertyNames->toJSON) [[unlikely]] {
+                if (entry.key() == Identifiers::toJSONAtom()) [[unlikely]] {
                     recordFailure("array has toJSON"_s);
                     return false;
                 }
@@ -2230,6 +2233,13 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendArray(JSArray& ar
 
     if (hasInt32(indexingType)) {
         appendInt32Array<hasGap>(array);
+        if (haveFailure()) [[unlikely]]
+            return;
+        closeArray();
+        return;
+    }
+    if (hasDouble(indexingType)) {
+        appendDoubleArray<hasGap>(array);
         if (haveFailure()) [[unlikely]]
             return;
         closeArray();
@@ -2286,6 +2296,49 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendInt32Array(JSArra
         if constexpr (hasGap == HasGap::Yes)
             appendNewLineAndIndentUnchecked();
         appendInt32(element.asInt32());
+    }
+}
+
+template<typename CharType, BufferMode bufferMode>
+template<HasGap hasGap>
+NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendDoubleArray(JSArray& array)
+{
+    auto* butterfly = array.butterfly();
+    unsigned length = butterfly->publicLength();
+    if (length > butterfly->vectorLength()) [[unlikely]] {
+        recordFailure("!lengthBeyondVector"_s);
+        return;
+    }
+    auto data = butterfly->contiguousDouble();
+    const unsigned newLineAndIndent = hasGap == HasGap::Yes ? newLineAndIndentSize() : 0;
+    for (unsigned i = 0; i < length; ++i) {
+        double number = data.at(&array, i);
+        // A double array holds no NaN, so a NaN is a hole.
+        if (number != number) [[unlikely]] {
+            recordFailure("!canGetIndexQuickly"_s);
+            return;
+        }
+        if (!hasRemainingCapacity(1 + newLineAndIndent + numberToShortestStringBufferSize)) [[unlikely]] {
+            recordBufferFull();
+            return;
+        }
+        if (i)
+            buffer()[m_length++] = ',';
+        if constexpr (hasGap == HasGap::Yes)
+            appendNewLineAndIndentUnchecked();
+        if (!std::isfinite(number)) [[unlikely]] {
+            append('n', 'u', 'l', 'l');
+            continue;
+        }
+        CharType* out = buffer() + m_length;
+        if constexpr (sizeof(CharType) == 1)
+            m_length += WTF::numberToShortestString(number, std::span<char, numberToShortestStringBufferSize> { std::bit_cast<char*>(out), numberToShortestStringBufferSize });
+        else {
+            std::array<char, numberToShortestStringBufferSize> temporary;
+            size_t formattedLength = WTF::numberToShortestString(number, temporary);
+            WTF::copyElements(std::span { reinterpret_cast<uint16_t*>(out), formattedLength }, byteCast<uint8_t>(std::span { temporary }).first(formattedLength));
+            m_length += formattedLength;
+        }
     }
 }
 
@@ -2401,7 +2454,7 @@ private:
             if (range && !unfiltered.isObject()) {
                 JSString* substring = jsSubstring(m_globalObject, m_source, range->range.begin(), range->range.distance());
                 RETURN_IF_EXCEPTION(scope, { });
-                context->putDirect(vm, vm.propertyNames->source, substring);
+                context->putDirect(vm, Identifiers::sourceAtom(), substring);
             }
         }
 
@@ -2646,7 +2699,7 @@ NEVER_INLINE JSValue Walker::walk(JSValue unfiltered)
         stateStack.removeLast();
     }
     JSObject* finalHolder = constructEmptyObject(m_globalObject);
-    finalHolder->putDirect(vm, vm.propertyNames->emptyIdentifier, outValue);
+    finalHolder->putDirect(vm, Identifiers::emptyIdentifier(), outValue);
     RELEASE_AND_RETURN(scope, callReviver(finalHolder, jsEmptyString(vm), outValue, outValueRange));
 }
 

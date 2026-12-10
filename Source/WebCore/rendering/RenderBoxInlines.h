@@ -100,6 +100,23 @@ inline bool RenderBox::isScrollContainerY() const
     return style().overflowY() == Overflow::Scroll || style().overflowY() == Overflow::Hidden || style().overflowY() == Overflow::Auto;
 }
 
+inline bool RenderBox::isCanvasDrawable() const
+{
+    RefPtr element = this->element();
+    return element && element->isCanvasDrawable();
+}
+
+inline bool RenderBox::isInsideDrawableCanvas() const
+{
+    RefPtr element = this->element();
+    return element && element->isInsideDrawableCanvas();
+}
+
+inline bool RenderBox::isCanvasDrawableIntoCanvas(const RenderHTMLCanvas& canvasRenderer) const
+{
+    return isCanvasDrawable() && drawableCanvas() == &canvasRenderer;
+}
+
 inline LayoutPoint RenderBox::topLeftLocation() const
 {
     // This is inlined for speed, since it is used by updateLayerPosition() during scrolling.
@@ -177,10 +194,10 @@ inline LayoutRect RenderBox::blockStartRelativeContentBoxRect() const
 
 inline LayoutRect RenderBox::marginBoxRect() const
 {
-    auto left = usedStyle().marginLeft(ReferenceSize::ContainingBlockLogicalWidth).value_or(0_lu);
-    auto right = usedStyle().marginRight(ReferenceSize::ContainingBlockLogicalWidth).value_or(0_lu);
-    auto top = usedStyle().marginTop(ReferenceSize::ContainingBlockLogicalWidth).value_or(0_lu);
-    auto bottom = usedStyle().marginBottom(ReferenceSize::ContainingBlockLogicalWidth).value_or(0_lu);
+    auto left = usedStyle().marginLeft(ReferenceSize::ContainingBlockLogicalWidth).valueOrZero();
+    auto right = usedStyle().marginRight(ReferenceSize::ContainingBlockLogicalWidth).valueOrZero();
+    auto top = usedStyle().marginTop(ReferenceSize::ContainingBlockLogicalWidth).valueOrZero();
+    auto bottom = usedStyle().marginBottom(ReferenceSize::ContainingBlockLogicalWidth).valueOrZero();
     return { -left, -top, borderBoxSize().width() + left + right, borderBoxSize().height() + top + bottom };
 }
 
@@ -303,7 +320,7 @@ inline bool isSkippedContentRoot(const RenderBox& renderBox)
     return Style::ContainmentChecker { renderBox.style(), *element }.isSkippedContentRoot();
 }
 
-inline bool RenderBox::backgroundIsKnownToBeObscured(const LayoutPoint& paintOffset)
+inline bool RenderBox::backgroundIsKnownToBeObscured(const LayoutPoint& paintOffset) const
 {
     if (boxDecorationState() == BoxDecorationState::InvalidObscurationStatus) {
         auto computedBoxDecorationState = [&] {
@@ -311,7 +328,7 @@ inline bool RenderBox::backgroundIsKnownToBeObscured(const LayoutPoint& paintOff
                 return BoxDecorationState::MayBeVisible;
             return computeBackgroundIsKnownToBeObscured(paintOffset) ? BoxDecorationState::IsKnownToBeObscured : BoxDecorationState::MayBeVisible;
         };
-        setBoxDecorationState(computedBoxDecorationState());
+        cacheBoxDecorationState(computedBoxDecorationState());
     }
     return boxDecorationState() == BoxDecorationState::IsKnownToBeObscured;
 }

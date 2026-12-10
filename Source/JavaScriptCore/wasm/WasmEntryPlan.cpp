@@ -38,7 +38,7 @@
 
 #if ENABLE(WEBASSEMBLY)
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 namespace WasmEntryPlanInternal {
 static constexpr bool verbose = false;
@@ -123,8 +123,7 @@ void EntryPlan::prepare()
     if (!tryReserveCapacity(m_wasmToJSExitStubs, importFunctionCount, " WebAssembly to JavaScript stubs"_s))
         return;
 
-    if (!prepareImpl())
-        return;
+    prepareImpl();
 
     moveToState(State::Prepared);
 }
@@ -346,7 +345,6 @@ bool EntryPlan::generateWasmToJSStubs()
     return true;
 }
 
-
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY)

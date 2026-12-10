@@ -222,7 +222,8 @@ public:
     static void didReceiveThreadableLoaderResponse(Document&, DocumentThreadableLoader&, ResourceLoaderIdentifier);
     static void didReceiveData(LocalFrame*, ResourceLoaderIdentifier, const SharedBuffer*, int encodedDataLength);
     static void didFinishLoading(LocalFrame*, DocumentLoader*, ResourceLoaderIdentifier, const NetworkLoadMetrics&, ResourceLoader*);
-    static void didFailLoading(LocalFrame*, DocumentLoader*, ResourceLoaderIdentifier, const ResourceError&);
+    static void didFailLoading(LocalFrame*, DocumentLoader*, ResourceLoaderIdentifier, const ResourceError&, LoadWillContinueInAnotherProcess = LoadWillContinueInAnotherProcess::No);
+    static void didReceiveMainResourceError(LocalFrame&);
 
     static void willSendRequest(ServiceWorkerGlobalScope&, ResourceLoaderIdentifier, ResourceRequest&);
     static void didReceiveResourceResponse(ServiceWorkerGlobalScope&, ResourceLoaderIdentifier, const ResourceResponse&);
@@ -245,7 +246,9 @@ public:
     static void didReceiveScriptResponse(ScriptExecutionContext&, ResourceLoaderIdentifier);
     static void domContentLoadedEventFired(LocalFrame&);
     static void loadEventFired(LocalFrame*);
+    static void frameAttached(LocalFrame&);
     static void frameDetachedFromParent(LocalFrame&);
+    static void didNavigateWithinPage(LocalFrame&);
     static void didCommitLoad(LocalFrame&, DocumentLoader*);
     static void frameOwnerContentFrameChanged(Document&, HTMLFrameOwnerElement&);
     static void frameDocumentUpdated(LocalFrame&);
@@ -308,7 +311,7 @@ public:
 
     static void didDispatchDOMStorageEvent(Page&, const String& key, const String& oldValue, const String& newValue, StorageType, const SecurityOrigin&);
 
-    static String bootstrapScript(ScriptExecutionContext&);
+    static String workerBootstrapScript(ScriptExecutionContext&);
     static bool shouldWaitForDebuggerOnStart(ScriptExecutionContext&);
     static void workerStarted(WorkerInspectorProxy&);
     static void workerTerminated(WorkerInspectorProxy&);
@@ -474,7 +477,8 @@ private:
     static void didReceiveThreadableLoaderResponseImpl(InstrumentingAgents&, DocumentThreadableLoader&, ResourceLoaderIdentifier);
     static void didReceiveDataImpl(InstrumentingAgents&, ResourceLoaderIdentifier, const SharedBuffer*, int encodedDataLength);
     static void didFinishLoadingImpl(InstrumentingAgents&, ResourceLoaderIdentifier, DocumentLoader*, const NetworkLoadMetrics&, ResourceLoader*);
-    static void didFailLoadingImpl(InstrumentingAgents&, ResourceLoaderIdentifier, DocumentLoader*, const ResourceError&);
+    static void didFailLoadingImpl(InstrumentingAgents&, ResourceLoaderIdentifier, DocumentLoader*, const ResourceError&, LoadWillContinueInAnotherProcess);
+    static void didReceiveMainResourceErrorImpl(InstrumentingAgents&, LocalFrame&);
     static void willLoadXHRSynchronouslyImpl(InstrumentingAgents&);
     static void didLoadXHRSynchronouslyImpl(InstrumentingAgents&);
     static void scriptImportedImpl(InstrumentingAgents&, ResourceLoaderIdentifier, const String& sourceString);
@@ -482,7 +486,9 @@ private:
     static void didReceiveScriptResponseImpl(InstrumentingAgents&, ResourceLoaderIdentifier);
     static void domContentLoadedEventFiredImpl(InstrumentingAgents&, LocalFrame&);
     static void loadEventFiredImpl(InstrumentingAgents&, LocalFrame*);
+    static void frameAttachedImpl(InstrumentingAgents&, LocalFrame&);
     static void frameDetachedFromParentImpl(InstrumentingAgents&, LocalFrame&);
+    static void didNavigateWithinPageImpl(InstrumentingAgents&, LocalFrame&);
     static void didCommitLoadImpl(InstrumentingAgents&, LocalFrame&, DocumentLoader*);
     static void frameOwnerContentFrameChangedImpl(InstrumentingAgents&, HTMLFrameOwnerElement&);
     static void frameDocumentUpdatedImpl(InstrumentingAgents&, LocalFrame&);
@@ -533,7 +539,7 @@ private:
 
     static void didDispatchDOMStorageEventImpl(InstrumentingAgents&, Page&, const String& key, const String& oldValue, const String& newValue, StorageType, const SecurityOrigin&);
 
-    static String bootstrapScriptImpl(InstrumentingAgents&);
+    static String workerBootstrapScriptImpl(InstrumentingAgents&);
     static bool shouldWaitForDebuggerOnStartImpl(InstrumentingAgents&);
     static void workerStartedImpl(InstrumentingAgents&, WorkerInspectorProxy&);
     static void workerTerminatedImpl(InstrumentingAgents&, WorkerInspectorProxy&);
@@ -548,7 +554,7 @@ private:
     static void didReceiveWebSocketFrameErrorImpl(InstrumentingAgents&, WebSocketChannelIdentifier, const String&);
 
 #if ENABLE(RESOURCE_USAGE)
-    static void didHandleMemoryPressureImpl(InstrumentingAgents&, Critical);
+    static void didHandleMemoryPressureImpl(InstrumentingAgents&, Page&, Critical);
 #endif
 
     static void didChangeCSSCanvasClientNodesImpl(InstrumentingAgents&, CanvasBase&);
@@ -604,6 +610,7 @@ private:
     static InstrumentingAgents* instrumentingAgents(Document*);
     static InstrumentingAgents* instrumentingAgents(WorkerOrWorkletGlobalScope*);
     static InstrumentingAgents* instrumentingAgentsForWebSocket(Document*);
+    static InstrumentingAgents* instrumentingAgentsForAnimationOf(KeyframeEffect&);
 };
 
 inline void InspectorInstrumentation::didClearWindowObjectInWorld(LocalFrame& frame, DOMWrapperWorld& world)
@@ -1205,15 +1212,21 @@ inline void InspectorInstrumentation::didFinishLoading(ServiceWorkerGlobalScope&
     didFinishLoadingImpl(protect(instrumentingAgents(globalScope)), identifier, nullptr, networkLoadMetrics, nullptr);
 }
 
-inline void InspectorInstrumentation::didFailLoading(LocalFrame* frame, DocumentLoader* loader, ResourceLoaderIdentifier identifier, const ResourceError& error)
+inline void InspectorInstrumentation::didFailLoading(LocalFrame* frame, DocumentLoader* loader, ResourceLoaderIdentifier identifier, const ResourceError& error, LoadWillContinueInAnotherProcess loadWillContinueInAnotherProcess)
 {
     if (RefPtr agents = instrumentingAgents(frame))
-        didFailLoadingImpl(*agents, identifier, loader, error);
+        didFailLoadingImpl(*agents, identifier, loader, error, loadWillContinueInAnotherProcess);
+}
+
+inline void InspectorInstrumentation::didReceiveMainResourceError(LocalFrame& frame)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(void());
+    didReceiveMainResourceErrorImpl(protect(instrumentingAgents(frame)), frame);
 }
 
 inline void InspectorInstrumentation::didFailLoading(ServiceWorkerGlobalScope& globalScope, ResourceLoaderIdentifier identifier, const ResourceError& error)
 {
-    didFailLoadingImpl(protect(instrumentingAgents(globalScope)), identifier, nullptr, error);
+    didFailLoadingImpl(protect(instrumentingAgents(globalScope)), identifier, nullptr, error, LoadWillContinueInAnotherProcess::No);
 }
 
 inline void InspectorInstrumentation::continueAfterXFrameOptionsDenied(LocalFrame& frame, ResourceLoaderIdentifier identifier, DocumentLoader& loader, const ResourceResponse& response)
@@ -1282,10 +1295,22 @@ inline void InspectorInstrumentation::loadEventFired(LocalFrame* frame)
         loadEventFiredImpl(*agents, frame);
 }
 
+inline void InspectorInstrumentation::frameAttached(LocalFrame& frame)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(void());
+    frameAttachedImpl(protect(instrumentingAgents(frame)), frame);
+}
+
 inline void InspectorInstrumentation::frameDetachedFromParent(LocalFrame& frame)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
     frameDetachedFromParentImpl(protect(instrumentingAgents(frame)), frame);
+}
+
+inline void InspectorInstrumentation::didNavigateWithinPage(LocalFrame& frame)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(void());
+    didNavigateWithinPageImpl(protect(instrumentingAgents(frame)), frame);
 }
 
 inline void InspectorInstrumentation::didCommitLoad(LocalFrame& frame, DocumentLoader* loader)
@@ -1391,11 +1416,11 @@ inline void InspectorInstrumentation::didDispatchDOMStorageEvent(Page& page, con
     didDispatchDOMStorageEventImpl(protect(instrumentingAgents(page)), page, key, oldValue, newValue, storageType, securityOrigin);
 }
 
-inline String InspectorInstrumentation::bootstrapScript(ScriptExecutionContext& context)
+inline String InspectorInstrumentation::workerBootstrapScript(ScriptExecutionContext& context)
 {
     FAST_RETURN_IF_NO_FRONTENDS(String());
     if (RefPtr agents = instrumentingAgents(context))
-        return bootstrapScriptImpl(*agents);
+        return workerBootstrapScriptImpl(*agents);
     return { };
 }
 
@@ -1481,7 +1506,7 @@ inline void InspectorInstrumentation::didSendWebSocketFrame(Document* document, 
 inline void InspectorInstrumentation::didHandleMemoryPressure(Page& page, Critical critical)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
-    didHandleMemoryPressureImpl(protect(instrumentingAgents(page)), critical);
+    didHandleMemoryPressureImpl(protect(instrumentingAgents(page)), page, critical);
 }
 #endif
 
@@ -1660,7 +1685,7 @@ inline RefPtr<::WebGPU::RenderPipeline> InspectorInstrumentation::renderPipeline
 inline void InspectorInstrumentation::willApplyKeyframeEffect(const Styleable& target, KeyframeEffect& effect, const ComputedEffectTiming& computedTiming)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
-    if (RefPtr agents = instrumentingAgents(target.element->document()))
+    if (RefPtr agents = instrumentingAgentsForAnimationOf(effect))
         willApplyKeyframeEffectImpl(*agents, target, effect, computedTiming);
 }
 

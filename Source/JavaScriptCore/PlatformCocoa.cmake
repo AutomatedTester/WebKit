@@ -187,12 +187,8 @@ set(BUNDLE_VERSION "${MACOSX_FRAMEWORK_BUNDLE_VERSION}")
 set(SHORT_VERSION_STRING "${MACOSX_FRAMEWORK_SHORT_VERSION_STRING}")
 set(PRODUCT_NAME "JavaScriptCore")
 set(PRODUCT_BUNDLE_IDENTIFIER "com.apple.JavaScriptCore")
-set(PLATFORM_NAME "${WEBKIT_SDK_NAME}")
 
-if (WEBKIT_SDK_IS_MACOS)
-    set_target_properties(JavaScriptCore PROPERTIES
-        MACOSX_FRAMEWORK_INFO_PLIST ${JAVASCRIPTCORE_DIR}/Info.plist)
-endif ()
+WEBKIT_PROCESS_INFO_PLIST(${JAVASCRIPTCORE_DIR}/Info.plist ${CMAKE_CURRENT_BINARY_DIR}/JavaScriptCore-Info.plist TARGET JavaScriptCore)
 
 # iOS-family framework packaging (identity, versioning, and the private
 # headers / module maps the iOS framework ships).
@@ -275,28 +271,19 @@ if (WEBKIT_SDK_IS_IOS_FAMILY)
     configure_file("${JAVASCRIPTCORE_DIR}/JavaScriptCore_Private.modulemap" ${CMAKE_BINARY_DIR}/JavaScriptCore/Modules/module.private.modulemap COPYONLY)
 endif ()
 
-if (NOT WEBKIT_SDK_IS_MACOS)
-    configure_file(${JAVASCRIPTCORE_DIR}/Info.plist ${CMAKE_CURRENT_BINARY_DIR}/JavaScriptCore-Info.plist)
-    set(JavaScriptCore_POST_BUILD_COMMAND
-        ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/JavaScriptCore-Info.plist
-            ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/JavaScriptCore.framework/Info.plist
-    )
-    file(MAKE_DIRECTORY "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/JavaScriptCore.framework")
-    configure_file(${JAVASCRIPTCORE_DIR}/framework.sb ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/JavaScriptCore.framework/framework.sb COPYONLY)
-else ()
-    configure_file(${JAVASCRIPTCORE_DIR}/framework.sb ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/JavaScriptCore.framework/Versions/A/Resources/framework.sb COPYONLY)
-endif ()
+WEBKIT_COPY_FILES(JavaScriptCore_CopyFrameworkSandboxProfile
+    DESTINATION "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/JavaScriptCore.framework/${WEBKIT_FRAMEWORK_RESOURCES_PATH}"
+    FILES ${JAVASCRIPTCORE_DIR}/framework.sb
+    FLATTENED NO_SYMLINK STAMP)
+add_dependencies(JavaScriptCore JavaScriptCore_CopyFrameworkSandboxProfile)
+WEBKIT_ADD_CODE_SIGN_INPUTS(JavaScriptCore ${JavaScriptCore_SCRIPTS} ${JavaScriptCore_SCRIPTS_DIR}/CombinedDomains.json)
 
 list(APPEND JavaScriptCore_PUBLIC_FRAMEWORK_HEADERS
-    API/JSCallbackFunction.h
     API/JSContext.h
-    API/JSContextPrivate.h
-    API/JSContextRefPrivate.h
     API/JSExport.h
     API/JSManagedValue.h
     API/JSStringRefCF.h
     API/JSValue.h
-    API/JSValuePrivate.h
     API/JSVirtualMachine.h
     API/JavaScriptCore.h
 )
@@ -338,27 +325,24 @@ list(APPEND JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     yarr/YarrJITRegisters.h
 )
 
+# Headers that Xcode builds leave out of JavaScriptCore.framework, which the header map still resolves.
+set(JavaScriptCore_PRIVATE_HEADERS
+    API/JSCallbackFunction.h
+
+    runtime/JSSentinel.h
+    runtime/JSSentinelInlines.h
+
+    wasm/js/JSWebAssemblySuspendingWrapper.h
+)
+list(REMOVE_ITEM JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS ${JavaScriptCore_PRIVATE_HEADERS})
+
 # Stage the module maps into the framework bundle so the Swift Clang importer
 # finds JavaScriptCore / JavaScriptCore_Private as modules via -F. Otherwise
 # <JavaScriptCore/*.h> is parsed textually and collides with other importers.
-set(_jsc_modules_dir "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/JavaScriptCore.framework/${WEBKIT_FRAMEWORK_VERSION_PATH}Modules")
-add_custom_command(
-    OUTPUT "${_jsc_modules_dir}/module.modulemap"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${_jsc_modules_dir}"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${JAVASCRIPTCORE_DIR}/JavaScriptCore.modulemap" "${_jsc_modules_dir}/module.modulemap"
-    MAIN_DEPENDENCY "${JAVASCRIPTCORE_DIR}/JavaScriptCore.modulemap"
-    VERBATIM)
-add_custom_command(
-    OUTPUT "${_jsc_modules_dir}/module.private.modulemap"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${_jsc_modules_dir}"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${JAVASCRIPTCORE_DIR}/JavaScriptCore_Private.modulemap" "${_jsc_modules_dir}/module.private.modulemap"
-    MAIN_DEPENDENCY "${JAVASCRIPTCORE_DIR}/JavaScriptCore_Private.modulemap"
-    VERBATIM)
-add_custom_target(JavaScriptCore_CopyModules ALL DEPENDS
-    "${_jsc_modules_dir}/module.modulemap"
-    "${_jsc_modules_dir}/module.private.modulemap")
+WEBKIT_COPY_MODULE_MAPS(JavaScriptCore_CopyModules
+    "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/JavaScriptCore.framework/${WEBKIT_FRAMEWORK_VERSION_PATH}Modules"
+    PUBLIC "${JAVASCRIPTCORE_DIR}/JavaScriptCore.modulemap"
+    PRIVATE "${JAVASCRIPTCORE_DIR}/JavaScriptCore_Private.modulemap")
 add_dependencies(JavaScriptCore JavaScriptCore_CopyModules)
 
 if (SWIFT_REQUIRED)
@@ -378,4 +362,8 @@ if (SWIFT_REQUIRED)
 
     # Swift imports the underlying JavaScriptCore Clang module from the build directory.
     add_dependencies(JavaScriptCore JavaScriptCore_CopyHeaders)
+endif ()
+
+if (WEBKIT_SDK_IS_MACOS AND ENABLE_JAVASCRIPT_SHELL)
+    set(JavaScriptCore_HELPERS jsc)
 endif ()

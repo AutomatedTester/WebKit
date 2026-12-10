@@ -895,7 +895,7 @@ NODELETE static WebCore::EditableLinkBehavior toEditableLinkBehavior(_WKEditable
     return protect(*_preferences)->colorFilterEnabled();
 }
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 - (void)_setAXCustomColorModeEnabled:(BOOL)enabled
 {
     protect(*_preferences)->setAXCustomColorModeEnabled(enabled);
@@ -2022,7 +2022,12 @@ NODELETE static WebCore::EditableLinkBehavior toEditableLinkBehavior(_WKEditable
 
 + (void)_forceSiteIsolationAlwaysOnForTesting
 {
-    WebKit::WebPreferences::forceSiteIsolationAlwaysOnForTesting();
+    WebKit::WebPreferences::setDefaultSiteIsolationEnabledOverrideForTesting(true);
+}
+
++ (void)_forceSiteIsolationAlwaysOffForTesting
+{
+    WebKit::WebPreferences::setDefaultSiteIsolationEnabledOverrideForTesting(false);
 }
 
 @end

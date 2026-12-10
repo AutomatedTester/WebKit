@@ -696,6 +696,7 @@ animation/AnimationMalloc.cpp
 animation/AnimationPlaybackEvent.cpp
 animation/AnimationTimeline.cpp
 animation/AnimationTimelinesController.cpp
+animation/AnimationTrigger.cpp
 animation/BlendingKeyframes.cpp @header:RenderStyleGetters
 animation/CSSAnimation.cpp
 animation/CSSAnimationEvent.cpp
@@ -844,7 +845,6 @@ bindings/js/JSStylePropertyMapReadOnlyCustom.cpp
 bindings/js/JSStyleSheetCustom.cpp
 bindings/js/JSSubscriberCustom.cpp
 bindings/js/JSTextTrackCueCustom.cpp
-bindings/js/JSTrackCustom.cpp
 bindings/js/JSTreeWalkerCustom.cpp
 bindings/js/JSTrustedTypePolicyCustom.cpp
 bindings/js/JSTrustedTypePolicyFactoryCustom.cpp
@@ -1655,6 +1655,7 @@ html/BaseClickableWithKeyInputType.cpp
 html/BaseDateAndTimeInputType.cpp
 html/BaseTextInputType.cpp
 html/ButtonInputType.cpp
+html/CameraMovedEvent.cpp
 html/CanvasBase.cpp @header:RenderStyleGetters @cost:8
 html/CanvasNoiseInjection.cpp
 html/CheckboxInputType.cpp
@@ -2096,9 +2097,12 @@ layout/formattingContexts/flex/FlexFormattingUtils.cpp @header:RenderStyleGetter
 layout/formattingContexts/flex/FlexLineBreaker.cpp
 layout/formattingContexts/grid/AutoRepeatResolver.cpp
 layout/formattingContexts/grid/BaselineAlignmentResolver.cpp
+layout/formattingContexts/grid/BaselineSharingGroups.cpp
 layout/formattingContexts/grid/ExplicitGridResolver.cpp @header:RenderStyleGetters
 layout/formattingContexts/grid/ExtraSpaceDistributor.cpp
+layout/formattingContexts/grid/GridContainerBaselines.cpp
 layout/formattingContexts/grid/GridFormattingContext.cpp @header:RenderStyleGetters
+layout/formattingContexts/grid/GridItemAligner.cpp @header:RenderStyleGetters
 layout/formattingContexts/grid/GridItemPlacer.cpp @header:RenderStyleGetters
 layout/formattingContexts/grid/GridItemSizer.cpp @header:RenderStyleGetters
 layout/formattingContexts/grid/GridItemSizingFunctions.cpp
@@ -2500,7 +2504,6 @@ platform/AudioEncoder.cpp
 platform/BoxExtents.cpp
 platform/CaretAnimator.cpp
 platform/CommonAtomStrings.cpp
-platform/ContentType.cpp
 platform/ContextMenu.cpp
 platform/ContextMenuItem.cpp
 platform/Cursor.cpp
@@ -2703,7 +2706,6 @@ platform/graphics/ColorSpace.cpp
 platform/graphics/ColorSpaceName.cpp
 platform/graphics/ColorUtilities.cpp
 platform/graphics/ComplexTextController.cpp
-platform/graphics/ContentTypeUtilities.cpp
 platform/graphics/ContentsFormat.cpp
 platform/graphics/CornerRadii.cpp
 platform/graphics/DisplayRefreshMonitor.cpp
@@ -2786,6 +2788,7 @@ platform/graphics/LayoutRoundedRect.cpp
 platform/graphics/LayoutSize.cpp
 platform/graphics/MIMESniffer.cpp
 platform/graphics/MIMETypeCache.cpp
+platform/graphics/MIMETypeUtilities.cpp
 platform/graphics/MediaSourceTypeSupportedCache.cpp
 platform/graphics/MediaPlaybackTargetWirelessPlayback.cpp
 platform/graphics/MediaPlayer.cpp
@@ -3001,10 +3004,10 @@ platform/network/HTTPHeaderMap.cpp
 platform/network/HTTPHeaderValues.cpp
 platform/network/HTTPParsers.cpp
 platform/network/MIMEHeader.cpp
+platform/network/MIMEType.cpp
 platform/network/NetworkLoadMetrics.cpp
 platform/network/NetworkStateNotifier.cpp
 platform/network/ParsedContentRange.cpp
-platform/network/ParsedContentType.cpp
 platform/network/PendingStreamState.cpp
 platform/network/ProtectionSpaceBase.cpp
 platform/network/RFC7230.cpp
@@ -3194,6 +3197,7 @@ rendering/paint/BoxHitTester.cpp
 rendering/paint/ContentfulPaintChecker.cpp
 rendering/paint/EllipsisBoxPainter.cpp @header:RenderStyleGetters @cost:5
 rendering/paint/FormControlHitTester.cpp
+rendering/paint/FormControlPainter.cpp @header:RenderStyleGetters
 rendering/paint/FrameSetPainter.cpp
 rendering/paint/InlineBoxPainter.cpp @header:RenderStyleGetters @cost:6
 rendering/paint/MaskPainter.cpp @header:RenderStyleGetters @cost:4
@@ -3201,6 +3205,7 @@ rendering/paint/MathMLPainter.cpp
 rendering/paint/NinePieceImagePainter.cpp @header:RenderStyleGetters @cost:5
 rendering/paint/OutlinePainter.cpp @header:RenderStyleGetters @cost:6
 rendering/paint/PaintClipPathScope.cpp
+rendering/paint/PaintContentsClip.cpp @header:RenderStyleGetters
 rendering/paint/PaintDispatcher.cpp
 rendering/paint/PaintOrderIterator.cpp @header:RenderStyleGetters @cost:3
 rendering/paint/PaintTextStyle.cpp @header:RenderStyleGetters
@@ -3314,6 +3319,7 @@ rendering/updating/RenderTreeBuilderSVG.cpp @header:RenderStyleGetters
 rendering/updating/RenderTreeBuilderTable.cpp @header:RenderStyleGetters
 rendering/updating/RenderTreePosition.cpp @header:RenderStyleGetters
 rendering/updating/RenderTreeUpdater.cpp @header:RenderStyleGetters
+rendering/updating/RenderTreeUpdaterElementState.cpp
 rendering/updating/RenderTreeUpdaterGeneratedContent.cpp @header:RenderStyleGetters
 rendering/updating/RenderTreeUpdaterViewTransition.cpp @header:RenderStyleGetters
 storage/Storage.cpp
@@ -3980,6 +3986,9 @@ JSAnimationFrameRatePreset.cpp
 JSAnimationPlaybackEvent.cpp
 JSAnimationPlaybackEventInit.cpp
 JSAnimationTimeline.cpp
+JSAnimationTrigger.cpp
+JSAnimationTriggerBehavior.cpp
+JSAnimationTriggerOptions.cpp
 JSAriaNotifyOptions.cpp
 JSAttestationConveyancePreference.cpp
 JSAttr.cpp
@@ -4140,6 +4149,7 @@ JSCSSUnitValue.cpp
 JSCSSUnparsedValue.cpp
 JSCSSViewTransitionRule.cpp
 JSCacheQueryOptions.cpp
+JSCameraMovedEvent.cpp
 JSCanvasCaptureMediaStreamTrack.cpp
 JSCanvasCompositing.cpp
 JSCanvasDirection.cpp

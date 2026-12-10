@@ -28,6 +28,8 @@ import Testing
 import WebKit
 private import WebKit_Private.WKProcessPoolPrivate
 private import WebKit_Private.WKWebViewPrivate
+private import WebKit_Private.WKWebViewPrivateForTesting
+private import WebKit_Private.WKWebpagePreferencesPrivate
 
 import struct Foundation.URL
 import struct Swift.String
@@ -338,6 +340,21 @@ struct ProcessSwapBackForwardTests {
     #endif
     @Test(arguments: [false, true])
     func goingBackToCOOPPageAfterItsProcessExited(siteIsolationEnabled: Bool) async throws {
+        try await Self.goingBackToCOOPPageAfterItsProcessExited(siteIsolationEnabled: siteIsolationEnabled, clearBackForwardCache: false)
+    }
+
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Intentionally uses a custom process pool")
+    #endif
+    @Test(arguments: [false, true])
+    func goingBackToCOOPPageAfterBackForwardCacheDroppedItsProcess(siteIsolationEnabled: Bool) async throws {
+        try await Self.goingBackToCOOPPageAfterItsProcessExited(siteIsolationEnabled: siteIsolationEnabled, clearBackForwardCache: true)
+    }
+
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Intentionally uses a custom process pool")
+    #endif
+    private static func goingBackToCOOPPageAfterItsProcessExited(siteIsolationEnabled: Bool, clearBackForwardCache: Bool) async throws {
         var server = try HTTPServer(protocol: .httpsProxy) { Self.coopRoutes }
 
         try await server.run { serverConfiguration in
@@ -357,6 +374,9 @@ struct ProcessSwapBackForwardTests {
             try await navigationDelegate.waitForDidFinishNavigation()
             #expect(webView._webProcessIdentifier != coopProcessIdentifier)
 
+            if clearBackForwardCache {
+                webView._clearBackForwardCache()
+            }
             try await Self.terminate(coopProcessIdentifier, in: processPool)
 
             try await Self.expectGoingBackLoadsCOOPPageInProvisionalProcess(webView: webView, navigationDelegate: navigationDelegate)
@@ -381,9 +401,13 @@ struct ProcessSwapBackForwardTests {
 
             webView.load(URLRequest(url: try #require(URL(string: "https://example.com/coop"))))
             try await navigationDelegate.waitForDidFinishNavigation()
+            let coopProcessIdentifier = webView._webProcessIdentifier
 
             webView.load(URLRequest(url: try #require(URL(string: "https://webkit.org/other"))))
             try await navigationDelegate.waitForDidFinishNavigation()
+            #expect(webView._webProcessIdentifier != coopProcessIdentifier)
+
+            try await Self.waitForExit(coopProcessIdentifier)
 
             try await Self.expectGoingBackLoadsCOOPPageInProvisionalProcess(webView: webView, navigationDelegate: navigationDelegate)
         }
@@ -416,6 +440,58 @@ struct ProcessSwapBackForwardTests {
             try await Self.terminate(coopProcessIdentifier, in: processPool)
 
             try await Self.expectGoingBackLoadsCOOPPageInProvisionalProcess(webView: webView, navigationDelegate: navigationDelegate)
+        }
+    }
+
+    @Test(arguments: [WKSecurityRestrictionMode.lockdown, .maximizeCompatibility], [false, true])
+    func navigateBackIntoSecurityRestrictionModeAvoidsCachedPageProcess(
+        mode: WKSecurityRestrictionMode,
+        crossSite: Bool
+    ) async throws {
+        var server = try Self.cachedPageServer()
+        try await server.run { serverConfiguration in
+            let (webView, navigationDelegate) = Self.cachedPageWebViewAndDelegate(server: serverConfiguration)
+            let cachedPageProcessIdentifier = try await Self.loadPageAndNavigateAway(
+                webView: webView,
+                navigationDelegate: navigationDelegate,
+                crossSite: crossSite
+            )
+
+            navigationDelegate.decidePolicyForNavigationActionWithPreferences = { _, preferences, decisionHandler in
+                preferences.securityRestrictionMode = mode
+                decisionHandler(.allow, preferences)
+            }
+            webView.goBack()
+            try await navigationDelegate.waitForDidFinishNavigation()
+
+            #expect(webView._webProcessIdentifier != cachedPageProcessIdentifier)
+            #expect(await !webView._isJITEnabled())
+            try await Self.expectCachedPageLoadedAgain(in: webView)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func navigateBackWithOtherWebsiteDataStoreAvoidsCachedPageProcess(crossSite: Bool) async throws {
+        var server = try Self.cachedPageServer()
+        try await server.run { serverConfiguration in
+            let (webView, navigationDelegate) = Self.cachedPageWebViewAndDelegate(server: serverConfiguration)
+            let otherDataStore = WKWebViewConfiguration(httpsProxyFor: serverConfiguration).websiteDataStore
+            let cachedPageProcessIdentifier = try await Self.loadPageAndNavigateAway(
+                webView: webView,
+                navigationDelegate: navigationDelegate,
+                crossSite: crossSite
+            )
+
+            navigationDelegate.decidePolicyForNavigationActionWithPreferences = { _, preferences, decisionHandler in
+                preferences._websiteDataStore = otherDataStore
+                decisionHandler(.allow, preferences)
+            }
+            webView.goBack()
+            try await navigationDelegate.waitForDidFinishNavigation()
+
+            #expect(webView._webProcessIdentifier != cachedPageProcessIdentifier)
+            #expect(try await webView.callJavaScript(returning: String.self) { "return document.cookie" } == "")
+            try await Self.expectCachedPageLoadedAgain(in: webView)
         }
     }
 
@@ -471,10 +547,14 @@ struct ProcessSwapBackForwardTests {
     @diagnose(DeprecatedDeclaration, as: ignored, reason: "Intentionally uses a custom process pool")
     #endif
     private static func terminate(_ processIdentifier: pid_t, in processPool: WKProcessPool) async throws {
-        let processCount = processPool._webProcessCountIgnoringPrewarmedAndCached()
         kill(processIdentifier, SIGKILL)
-        try await waitForCondition("the process pool to drop the exited process") {
-            processPool._webProcessCountIgnoringPrewarmedAndCached() < processCount
+        try await waitForExit(processIdentifier)
+        processPool._detectAndHandleTermination(forTesting: processIdentifier)
+    }
+
+    private static func waitForExit(_ processIdentifier: pid_t) async throws {
+        try await waitForCondition("the process to exit") {
+            !isProcessRunning(processIdentifier)
         }
     }
 
@@ -495,5 +575,48 @@ struct ProcessSwapBackForwardTests {
         #expect(try await webView.callJavaScript(returning: String.self) { "return document.body.textContent" } == "coop")
         #expect(provisionalProcessIdentifier != 0)
         #expect(webView._webProcessIdentifier == provisionalProcessIdentifier)
+    }
+
+    private static func cachedPageWebViewAndDelegate(
+        server: HTTPServer.Configuration
+    ) -> (webView: TestWKWebView, navigationDelegate: TestNavigationDelegate) {
+        let configuration = WKWebViewConfiguration(httpsProxyFor: server)
+        configuration.setFeature("EnhancedSecurityEnabledByDefault", enabled: false)
+        return siteIsolatedWebViewAndDelegate(configuration: configuration)
+    }
+
+    private static func cachedPageServer() throws -> HTTPServer {
+        try HTTPServer(protocol: .httpsProxy) {
+            Route("/cached") {
+                "cached"
+            }
+
+            Route("/next") {
+                "next"
+            }
+        }
+    }
+
+    private static func loadPageAndNavigateAway(
+        webView: TestWKWebView,
+        navigationDelegate: TestNavigationDelegate,
+        crossSite: Bool
+    ) async throws -> pid_t {
+        webView.load(URLRequest(url: try #require(URL(string: "https://example.com/cached"))))
+        try await navigationDelegate.waitForDidFinishNavigation()
+        let cachedPageProcessIdentifier = webView._webProcessIdentifier
+        try await webView.callJavaScript { "window.marker = 'cached'; document.cookie = 'store=first'" }
+        try #require(try await webView.callJavaScript(returning: String.self) { "return document.cookie" } == "store=first")
+
+        let nextHost = crossSite ? "webkit.org" : "example.com"
+        webView.load(URLRequest(url: try #require(URL(string: "https://\(nextHost)/next"))))
+        try await navigationDelegate.waitForDidFinishNavigation()
+        try #require(await !webView._topDocumentURLsInBackForwardCacheAtIndex(forTesting: -1).isEmpty)
+        return cachedPageProcessIdentifier
+    }
+
+    private static func expectCachedPageLoadedAgain(in webView: TestWKWebView) async throws {
+        #expect(try await webView.callJavaScript(returning: String.self) { "return typeof window.marker" } == "undefined")
+        #expect(try await webView.callJavaScript(returning: String.self) { "return document.body.textContent" } == "cached")
     }
 }

@@ -28,6 +28,7 @@
 
 #include "FlexFormattingUtils.h"
 #include "HitTestResult.h"
+#include "PaintDispatcher.h"
 #include "RenderBlockInlines.h"
 #include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
@@ -127,7 +128,7 @@ FlexLayoutItems FlexLayout::buildFlexLayoutItems(RelayoutChildren relayoutChildr
         // Before running the flex algorithm, 'auto' has a margin of 0. Percentages resolve against the container's content box
         // width, even for margin-top and margin-bottom, and lengths against the item's own zoom.
         auto usedStyle = flexItem->usedStyle();
-        auto margins = LayoutBoxExtent { usedStyle.marginTop(contentBoxLogicalWidth).value_or(0_lu), usedStyle.marginRight(contentBoxLogicalWidth).value_or(0_lu), usedStyle.marginBottom(contentBoxLogicalWidth).value_or(0_lu), usedStyle.marginLeft(contentBoxLogicalWidth).value_or(0_lu) };
+        auto margins = LayoutBoxExtent { usedStyle.marginTop(contentBoxLogicalWidth).valueOrZero(), usedStyle.marginRight(contentBoxLogicalWidth).valueOrZero(), usedStyle.marginBottom(contentBoxLogicalWidth).valueOrZero(), usedStyle.marginLeft(contentBoxLogicalWidth).valueOrZero() };
 
         auto everHadLayout = flexItem->everHadLayout();
         if (flexItem->shouldInvalidateContentWidths())
@@ -201,7 +202,7 @@ bool FlexLayout::hitTest(const HitTestRequest& request, HitTestResult& result, c
         if (child.hasSelfPaintingLayer())
             return false;
         auto location = flexBox().blockStartRelativeToPhysicalForChild(child, scrolledOffset);
-        if (!child.hitTest(request, result, locationInContainer, location))
+        if (!Paint::hitTestAllActions(child, request, result, locationInContainer, location))
             return false;
         flexBox().updateHitTestResult(result, flexBox().physicalToBlockStartRelative(toLayoutPoint(locationInContainer.point() - adjustedLocation)));
         return true;
@@ -372,7 +373,7 @@ std::optional<LayoutUnit> FlexLayout::maximumContentSizeForMultilineColumn()
     for (auto& flexItem : flexItems) {
         // Against zero, like marginIntrinsicLogicalWidthForChild: percentages refer to the width being computed.
         auto usedStyle = flexItem->usedStyle();
-        auto margins = LayoutBoxExtent { usedStyle.marginTop(0_lu).value_or(0_lu), usedStyle.marginRight(0_lu).value_or(0_lu), usedStyle.marginBottom(0_lu).value_or(0_lu), usedStyle.marginLeft(0_lu).value_or(0_lu) };
+        auto margins = LayoutBoxExtent { usedStyle.marginTop(0_lu).valueOrZero(), usedStyle.marginRight(0_lu).valueOrZero(), usedStyle.marginBottom(0_lu).valueOrZero(), usedStyle.marginLeft(0_lu).valueOrZero() };
         flexLayoutItems.append({ flexItem.get(), constraints.isHorizontalFlow, margins, flexItem->everHadLayout(), true });
         flexItemsMaxContentWidths.append(intrinsicLogicalWidthsForFlexItem(flexItem).second);
     }

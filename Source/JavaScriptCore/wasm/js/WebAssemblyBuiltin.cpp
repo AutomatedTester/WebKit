@@ -524,7 +524,7 @@ DEFINE_BUILTIN_IMPLEMENTATION(jsstring, fromCharCodeArray, JSGlobalObject* globa
 
     auto chars = array->span<char16_t>();
     auto slice = chars.subspan(start, end - start);
-    JSString* result = jsString(vm, String(slice));
+    JSString* result = jsString(vm, StringImpl::create8BitIfPossible(slice));
     RELEASE_AND_RETURN(scope, JSValue::encode(result));
 }
 
@@ -763,12 +763,10 @@ DEFINE_BUILTIN_IMPLEMENTATION_I32(jsstring, equals, JSGlobalObject* globalObject
     bool rightIsNull = right.isNull();
     if (!(leftIsString || leftIsNull) || !(rightIsString || rightIsNull)) [[unlikely]]
         THROW_ILLEGAL_ARGUMENT_EXCEPTION;
-    if (!((leftIsString && rightIsString) || (leftIsNull && rightIsNull))) [[unlikely]]
-        THROW_ILLEGAL_ARGUMENT_EXCEPTION;
 
     int32_t result;
-    if (leftIsNull)
-        result = true;
+    if (leftIsNull || rightIsNull)
+        result = leftIsNull && rightIsNull;
     else {
         JSString* leftString = asString(left);
         JSString* rightString = asString(right);

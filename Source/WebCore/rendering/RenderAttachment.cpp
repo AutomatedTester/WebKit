@@ -124,7 +124,7 @@ void RenderAttachment::setSelectionState(HighlightState state)
     protect(attachmentElement())->addSelectionClasses(HTMLAttachmentElement::HighlightState(uint8_t(state)));
 }
 
-void RenderAttachment::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& offset)
+void RenderAttachment::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& offset) const
 {
     ASSERT(!isSkippedContentRoot(*this));
 
@@ -159,7 +159,7 @@ bool RenderAttachment::paintWideLayoutAttachmentOnly(const PaintInfo& paintInfo,
             shadowPaintInfo.updateSubtreePaintRootForChildren(this);
             for (PaintPhase phase : { PaintPhase::BlockBackground, PaintPhase::ChildBlockBackgrounds, PaintPhase::Float, PaintPhase::Foreground, PaintPhase::Outline }) {
                 shadowPaintInfo.phase = phase;
-                Paint::paint(*wideLayoutShadowRenderer, shadowPaintInfo, offset);
+                Paint::paint(downcast<RenderBox>(*wideLayoutShadowRenderer), shadowPaintInfo, offset);
             }
         }
 

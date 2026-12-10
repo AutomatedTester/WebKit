@@ -168,6 +168,8 @@ set(TestWTF_SOURCES
     Tests/WTF/StringHasher.cpp
     Tests/WTF/SuperFastHash.cpp
     Tests/WTF/StringImpl.cpp
+    Tests/WTF/StringImplFunctions.cpp
+    Tests/WTF/StringImplPointerSemantics.cpp
     Tests/WTF/StringParsingBuffer.cpp
     Tests/WTF/StringSearch.cpp
     Tests/WTF/StringToIntegerConversion.cpp
@@ -228,6 +230,7 @@ if (ENABLE_JAVASCRIPTCORE)
     set(TestJavaScriptCore_SOURCES
         Runner/TestsController.cpp
 
+        Tests/JavaScriptCore/StaticIdentifiers.cpp
         Tests/JavaScriptCore/DisallowVMEntry.cpp
         Tests/JavaScriptCore/InspectorConsoleMessage.cpp
         Tests/JavaScriptCore/MarkedVector.cpp
@@ -331,6 +334,7 @@ if (ENABLE_WEBCORE)
         Tests/WebCore/LocalNetworkAccess.cpp
         Tests/WebCore/LoginStatus.cpp
         Tests/WebCore/MIMESniffer.cpp
+        Tests/WebCore/MIMEType.cpp
         Tests/WebCore/MIMETypeRegistry.cpp
         Tests/WebCore/MediaConstraintsTests.cpp
         Tests/WebCore/MediaQueryListCapacity.cpp
@@ -343,7 +347,6 @@ if (ENABLE_WEBCORE)
         Tests/WebCore/ObjectSizeNegotiationTests.cpp
         Tests/WebCore/PODIntervalTree.cpp
         Tests/WebCore/ParsedContentRange.cpp
-        Tests/WebCore/ParsedContentType.cpp
         Tests/WebCore/PathTests.cpp
         Tests/WebCore/PixelBufferConversionTests.cpp
         Tests/WebCore/PlanarImageConverterTests.cpp

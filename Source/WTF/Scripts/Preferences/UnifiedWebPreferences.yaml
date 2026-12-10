@@ -134,7 +134,7 @@ AXCustomColorModeEnabled:
   getter: axCustomColorModeEnabled
   webcoreName: axCustomColorModeEnabled
   webcoreOnChange: axCustomColorModeStateChanged
-  condition: ENABLE(AX_CUSTOM_COLOR_MODE)
+  condition: ENABLE(ADAPTIVE_DARK_MODE)
   defaultValue: false
 
 AcceleratedCompositingEnabled:
@@ -969,6 +969,14 @@ CSSDPropertyEnabled:
   humanReadableDescription: "Enable support for the CSS d property and SVG d presentation attribute"
   defaultValue: true
 
+CSSDisplayVisibilityEnabled:
+  type: bool
+  status: testable
+  category: css
+  humanReadableName: "CSS display-visibility property"
+  humanReadableDescription: "Enable the display-visibility CSS property"
+  defaultValue: false
+
 CSSDynamicRangeLimitMixEnabled:
   type: bool
   category: css
@@ -1143,13 +1151,13 @@ CSSMeshGradientsEnabled:
 
 CSSModuleScriptsEnabled:
   type: bool
-  status: testable
+  status: stable
   category: css
   humanReadableName: "CSS Module Scripts"
   humanReadableDescription: "Enable importing CSS into JavaScript using 'import'"
   jscOptionName: useCSSModuleScripts
   sharedPreferenceForWebProcess: true
-  defaultValue: false
+  defaultValue: true
 
 CSSObjectViewBoxEnabled:
   type: bool
@@ -1212,6 +1220,14 @@ CSSRandomItemFunctionEnabled:
   humanReadableName: "CSS random-item()"
   humanReadableDescription: "Enable support for CSS Values and Units Module Level 5 random-item()"
   defaultValue: true
+
+CSSRec2100ColorSpacesEnabled:
+  type: bool
+  category: css
+  status: testable
+  humanReadableName: "CSS rec2100 color spaces"
+  humanReadableDescription: "Enable support for the rec2100-pq, rec2100-hlg and rec2100-linear color spaces in CSS color()"
+  defaultValue: false
 
 CSSRhythmicSizingEnabled:
   type: bool
@@ -1302,11 +1318,11 @@ CSSSingleAxisScrollContainersEnabled:
 
 CSSSizeShorthandEnabled:
   type: bool
-  status: stable
+  status: preview
   category: css
   humanReadableName: "CSS size shorthands"
   humanReadableDescription: "Enable the size, min-size and max-size shorthands for the width, height, min-width, min-height, max-width and max-height properties"
-  defaultValue: true
+  defaultValue: false
 
 CSSStretchFunctionEnabled:
   type: bool
@@ -2151,11 +2167,11 @@ DisabledAdaptationsMetaTagEnabled:
 
 DocumentIsolationPolicyEnabled:
   type: bool
-  status: testable
+  status: stable
   category: security
   humanReadableName: "Document-Isolation-Policy header"
   humanReadableDescription: "Support for the Document-Isolation-Policy header"
-  defaultValue: false
+  defaultValue: true
   sharedPreferenceForWebProcess: true
 
 DocumentPictureInPictureAPIEnabled:
@@ -2460,6 +2476,15 @@ ExposeSpeakersWithoutMicrophoneEnabled:
     default: false
     WebCore: false
 
+ExtendedAV1SoftwareDecoderEnabled:
+  type: bool
+  status: testable
+  category: media
+  humanReadableName: "Extended AV1 software decoder"
+  humanReadableDescription: "Enable 10-bit, monochrome, 4:2:2 and 4:4:4 AV1 software decoding"
+  condition: ENABLE(WEB_CODECS) || ENABLE(AV1)
+  defaultValue: false
+
 ExtendedAudioDescriptionsEnabled:
   type: bool
   status: stable
@@ -2610,6 +2635,15 @@ FindInVideoEnabled:
   humanReadableName: "Find in Video"
   humanReadableDescription: "Include video subtitle/caption cues in Find-in-Page results"
   condition: ENABLE(VIDEO)
+  defaultValue: false
+
+FindOverlayInUIProcessEnabled:
+  type: bool
+  status: internal
+  category: none
+  humanReadableName: "Find Overlay in UI Process"
+  humanReadableDescription: "Draw the find-in-page overlay in the UI process"
+  condition: PLATFORM(MAC)
   defaultValue: false
 
 FixedFontFamily:
@@ -2997,6 +3031,15 @@ HiddenUntilFoundEnabled:
   humanReadableName: "hidden=until-found"
   humanReadableDescription: "Enable support for hidden=until-found"
   defaultValue: true
+
+HideLinkComponentByDefaultEnabled:
+  type: bool
+  status: internal
+  category: networking
+  humanReadableName: "Hide Link Component"
+  humanReadableDescription: "Hide matching path, subdomain, fragment, and query components of the document URL from specific scripts"
+  excludeFrom: [ WebKitLegacy, WebCore ]
+  defaultValue: false
 
 HighlightsFromPointEnabled:
   type: bool
@@ -4537,12 +4580,14 @@ ModelElementImmersiveEnabled:
 
 ModelElementSTLEnabled:
   type: bool
-  status: preview
+  status: Modelelementstl_feature_status
   category: html
   humanReadableName: "STL in HTML <model> element"
   humanReadableDescription: "Enable loading STL models in the HTML <model> element"
   condition: ENABLE(MODEL_ELEMENT)
-  defaultValue: false
+  defaultValue:
+    "HAVE(USD_STL)": true
+    default: false
   disableInLockdownMode: true
 
 ModelNoPortalAttributeEnabled:
@@ -5367,11 +5412,13 @@ RemoteSnapshottingEnabled:
 
 RemoteSnapshottingPrintProcessEnabled:
   type: bool
-  status: internal
+  status: stable
   category: media
   humanReadableName: "Remote Snapshotting Print Process"
   humanReadableDescription: "Draw remote snapshot PDFs in a dedicated print process"
-  defaultValue: false
+  defaultValue:
+    "PLATFORM(COCOA)": true
+    default: false
 
 RemoveBackgroundEnabled:
   type: bool
@@ -7281,7 +7328,7 @@ WebAPIStatisticsEnabled:
 
 WebAnimationsCustomEffectsEnabled:
   type: bool
-  status: testable
+  status: preview
   category: animation
   humanReadableName: "Web Animations custom effects"
   humanReadableDescription: "Support for the CustomEffect interface"
@@ -7417,12 +7464,12 @@ WebCodecsHEVCEnabled:
 
 WebCodecsHighBitDepthEnabled:
   type: bool
-  status: testable
+  status: stable
   category: media
   humanReadableName: "WebCodecs high bit depth video"
   humanReadableDescription: "Enable WebCodecs 10 and 12 bit video pixel formats"
   condition: ENABLE(WEB_CODECS)
-  defaultValue: false
+  defaultValue: true
 
 WebCodecsImageEnabled:
   type: bool

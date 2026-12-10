@@ -56,7 +56,8 @@ ANGLE_ENABLE_STRUCT_PADDING_WARNINGS
 
 struct BeginOcclusionQueryCommand
 {
-    uint64_t pad;
+    uint32_t queryIndex;
+    uint32_t pad;
 };
 
 struct DrawCommand
@@ -236,6 +237,7 @@ class CommandBuffer
   public:
     CommandBuffer();
 
+    void beginOcclusionQuery(uint32_t queryIndex);
     void draw(uint32_t vertexCount,
               uint32_t instanceCount,
               uint32_t firstVertex,
@@ -245,17 +247,15 @@ class CommandBuffer
                      uint32_t firstIndex,
                      int32_t baseVertex,
                      uint32_t firstInstance);
+    void endOcclusionQuery();
     void setBindGroup(uint32_t groupIndex, BindGroupHandle bindGroup);
     void setBlendConstant(float r, float g, float b, float a);
     void setPipeline(RenderPipelineHandle pipeline);
     void setScissorRect(uint32_t x, uint32_t y, uint32_t width, uint32_t height);
     void setStencilReference(uint32_t refVal);
     void setViewport(float x, float y, float width, float height, float minDepth, float maxDepth);
-    void setIndexBuffer(BufferHandle buffer,
-                        WGPUIndexFormat format,
-                        uint64_t offset,
-                        uint64_t size);
-    void setVertexBuffer(uint32_t slot, BufferHandle buffer, uint64_t offset, uint64_t size);
+    void setIndexBuffer(const BufferSlice &buffer, WGPUIndexFormat format);
+    void setVertexBuffer(uint32_t slot, const BufferSlice &buffer);
 
     void clear();
 

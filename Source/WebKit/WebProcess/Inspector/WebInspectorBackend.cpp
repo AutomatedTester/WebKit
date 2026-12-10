@@ -586,7 +586,7 @@ static Vector<Inspector::SearchMatch> convertSearchMatches(JSON::ArrayOf<Inspect
     return result;
 }
 
-void WebInspectorBackend::searchInRequest(WebCore::ResourceLoaderIdentifier resourceID, const String& query, bool caseSensitive, bool isRegex, CompletionHandler<void(Vector<Inspector::SearchMatch>&&, String errorString)>&& completionHandler)
+void WebInspectorBackend::searchInRequest(WebCore::ResourceLoaderIdentifier resourceID, const String& query, bool caseSensitive, bool isRegex, CompletionHandler<void(Vector<Inspector::SearchMatch>&&, String&& errorString)>&& completionHandler)
 {
     // Mirrors InspectorNetworkAgent::searchInRequest, reading from this process's
     // BackendResourceDataStore (the Site Isolation analog of NetworkResourcesData).
@@ -611,7 +611,7 @@ void WebInspectorBackend::searchInRequest(WebCore::ResourceLoaderIdentifier reso
     completionHandler(convertSearchMatches(matches.get()), String());
 }
 
-void WebInspectorBackend::searchInFrameResource(WebCore::FrameIdentifier frameID, const String& url, const String& query, bool caseSensitive, bool isRegex, CompletionHandler<void(Vector<Inspector::SearchMatch>&&, String errorString)>&& completionHandler)
+void WebInspectorBackend::searchInFrameResource(WebCore::FrameIdentifier frameID, const String& url, const String& query, bool caseSensitive, bool isRegex, CompletionHandler<void(Vector<Inspector::SearchMatch>&&, String&& errorString)>&& completionHandler)
 {
     // Mirrors the frame+URL half of InspectorPageAgent::searchInResource: find the resource by URL
     // (main resource vs. cached resource) in this process's copy of the frame, then search its text.
@@ -657,8 +657,9 @@ void WebInspectorBackend::searchInFrameResource(WebCore::FrameIdentifier frameID
     completionHandler(convertSearchMatches(matches.get()), String());
 }
 
-void WebInspectorBackend::searchInFramesAndRequests(Vector<WebCore::FrameIdentifier>&& frameIDs, const String& query, bool caseSensitive, bool isRegex, CompletionHandler<void(Vector<Inspector::SearchResult>&&)>&& completionHandler)
+void WebInspectorBackend::searchInFramesAndRequests(Vector<WebCore::FrameIdentifier>&& frameIDsMoveIn, const String& query, bool caseSensitive, bool isRegex, CompletionHandler<void(Vector<Inspector::SearchResult>&&)>&& completionHandler)
 {
+    const auto frameIDs = WTF::move(frameIDsMoveIn);
     // Combines both halves of InspectorPageAgent::searchInResources for the frames this process
     // hosts: match each frame's cached subresources, and also this process's BackendResourceDataStore
     // (XHR/Fetch bodies). Consolidating them here collapses the legacy Page->Network cross-agent call.
@@ -914,8 +915,9 @@ void WebInspectorBackend::setEmulationOverrides(Inspector::EmulationOverrides&& 
     emulationManager->applyLocally();
 }
 
-void WebInspectorBackend::getFrameResourceData(Vector<WebCore::FrameIdentifier>&& frameIDs, CompletionHandler<void(Vector<std::pair<WebCore::FrameIdentifier, Inspector::FrameResourceData>>&&)>&& completionHandler)
+void WebInspectorBackend::getFrameResourceData(Vector<WebCore::FrameIdentifier>&& frameIDsMoveIn, CompletionHandler<void(Vector<std::pair<WebCore::FrameIdentifier, Inspector::FrameResourceData>>&&)>&& completionHandler)
 {
+    const auto frameIDs = WTF::move(frameIDsMoveIn);
     // Return, for each requested frame that is local to this WebContent process, its committed
     // document's protocol loaderId string (computed here via IdentifierRegistry so it matches the
     // live Network/Page events) and cached subresources. The UIProcess ProxyingPageAgent walks the
@@ -946,8 +948,9 @@ void WebInspectorBackend::getFrameResourceData(Vector<WebCore::FrameIdentifier>&
     completionHandler(WTF::move(resourcesByFrame));
 }
 
-void WebInspectorBackend::getFrameCookies(Vector<WebCore::FrameIdentifier>&& frameIDs, CompletionHandler<void(Vector<WebCore::Cookie>&&)>&& completionHandler)
+void WebInspectorBackend::getFrameCookies(Vector<WebCore::FrameIdentifier>&& frameIDsMoveIn, CompletionHandler<void(Vector<WebCore::Cookie>&&)>&& completionHandler)
 {
+    const auto frameIDs = WTF::move(frameIDsMoveIn);
     // Return the cookies each requested frame local to this WebContent process would send to its document's URL and to its
     // cached same-site subresources' URLs, the lookup Page.getCookies does without Site Isolation. Cross-site subresource
     // URLs are skipped because the NetworkProcess refuses them for this process; the Storage tab never listed their
@@ -963,7 +966,7 @@ void WebInspectorBackend::getFrameCookies(Vector<WebCore::FrameIdentifier>&& fra
     completionHandler(copyToVector(cookies));
 }
 
-void WebInspectorBackend::getFrameResourceContent(WebCore::FrameIdentifier frameID, String url, CompletionHandler<void(String content, bool base64Encoded, String errorString)>&& completionHandler)
+void WebInspectorBackend::getFrameResourceContent(WebCore::FrameIdentifier frameID, const String& url, CompletionHandler<void(String&& content, bool base64Encoded, String&& errorString)>&& completionHandler)
 {
     // Return the content of a resource hosted by this WebContent process, for the UIProcess
     // ProxyingPageAgent to serve Page.getResourceContent cross-process under Site Isolation.
@@ -1016,7 +1019,7 @@ void WebInspectorBackend::getFrameResourceContent(WebCore::FrameIdentifier frame
 
     // Matches InspectorPageAgent::getResourceContent: on a lookup miss, report success with
     // empty content rather than an error -- the frontend already tolerates empty content here.
-    completionHandler(content, base64Encoded, String());
+    completionHandler(WTF::move(content), base64Encoded, String());
 }
 
 struct NodeForSnapshot {

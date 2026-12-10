@@ -75,7 +75,6 @@ enum class GridAvoidanceReason : uint8_t {
     GridItemHasUnsupportedInlineAxisAlignment,
     GridItemHasUnsupportedBlockAxisAlignment,
     GridItemHasNonVisibleOverflow,
-    GridItemHasContainsSize,
     GridItemNeedsSecondColumnSizingPass,
     RelativeGridItemHasPercentageInset,
 
@@ -270,6 +269,37 @@ static bool hasUnsupportedGridTrackListEntry(const Style::GridTrackList& trackLi
     });
 }
 
+static bool isSupportedContentAlignment(const StyleContentAlignmentData& usedContentAlignment, LogicalBoxAxis axis)
+{
+    switch (usedContentAlignment.distribution()) {
+    case ContentDistribution::Default:
+    case ContentDistribution::Stretch:
+        break;
+    case ContentDistribution::SpaceBetween:
+    case ContentDistribution::SpaceAround:
+    case ContentDistribution::SpaceEvenly:
+        return false;
+    }
+
+    switch (usedContentAlignment.position()) {
+    case ContentPosition::Normal:
+    case ContentPosition::Start:
+    case ContentPosition::FlexStart:
+        return true;
+    case ContentPosition::Left:
+        return axis == LogicalBoxAxis::Inline;
+    case ContentPosition::Baseline:
+    case ContentPosition::LastBaseline:
+    case ContentPosition::Center:
+    case ContentPosition::End:
+    case ContentPosition::FlexEnd:
+    case ContentPosition::Right:
+        return false;
+    }
+    ASSERT_NOT_REACHED();
+    return false;
+}
+
 static EnumSet<GridAvoidanceReason> gridLayoutAvoidanceReason(const RenderGrid& renderGrid, ReasonCollectionMode reasonCollectionMode)
 {
     auto reasons = EnumSet<GridAvoidanceReason> { };
@@ -336,10 +366,10 @@ static EnumSet<GridAvoidanceReason> gridLayoutAvoidanceReason(const RenderGrid& 
     if (renderGrid.shouldApplySizeOrInlineSizeContainment())
         ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridHasSizeOrInlineSizeContainment, reasons, reasonCollectionMode);
 
-    if (!renderGridStyle->justifyContent().isNormal())
+    if (!isSupportedContentAlignment(renderGridStyle->justifyContent().resolve(), LogicalBoxAxis::Inline))
         ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridHasUnsupportedJustifyContent, reasons, reasonCollectionMode);
 
-    if (!renderGridStyle->alignContent().isNormal())
+    if (!isSupportedContentAlignment(renderGridStyle->alignContent().resolve(), LogicalBoxAxis::Block))
         ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridHasUnsupportedAlignContent, reasons, reasonCollectionMode);
 
     // GFC cannot yet resolve intrinsic (min-content/max-content/fit-content) sizing on the grid container itself,
@@ -497,9 +527,6 @@ static EnumSet<GridAvoidanceReason> gridLayoutAvoidanceReason(const RenderGrid& 
         if (!gridItemStyle->isOverflowVisible())
             ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridItemHasNonVisibleOverflow, reasons, reasonCollectionMode);
 
-        if (gridItemStyle->usedContain().contains(Style::ContainValue::Size))
-            ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridItemHasContainsSize, reasons, reasonCollectionMode);
-
         auto gridItemIsStretchedInBlockAxis = [&] {
             return gridItemHeight.isAuto() && usedAlignSelf.isStretchy(ItemPosition::Stretch);
         };
@@ -641,9 +668,6 @@ static void printReason(GridAvoidanceReason reason, TextStream& stream)
         break;
     case GridAvoidanceReason::GridItemHasNonVisibleOverflow:
         stream << "grid item has non-visible overflow";
-        break;
-    case GridAvoidanceReason::GridItemHasContainsSize:
-        stream << "grid item has contains: size";
         break;
     case GridAvoidanceReason::GridItemNeedsSecondColumnSizingPass:
         stream << "grid item needs second column sizing support";

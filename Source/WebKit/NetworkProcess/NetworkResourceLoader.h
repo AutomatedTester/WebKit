@@ -215,7 +215,6 @@ public:
     void sendDidReceiveResponseWithPotentialProcessSwap(const WebCore::ResourceResponse&, PrivateRelayed, bool needsContinueDidReceiveResponseMessage);
     bool shouldConsiderProcessSwapForDocumentIsolationPolicy(const WebCore::ResourceResponse&) const;
     void failWhileHandlingResponse(const WebCore::ResourceError&);
-    void setIsFromPrevalentDomainIfNeeded(WebCore::ResourceResponse&) const;
 
     NODELETE bool isAppInitiated();
 
@@ -256,6 +255,7 @@ private:
 
     bool canUseCache(const WebCore::ResourceRequest&) const;
     bool canUseCachedRedirect(const WebCore::ResourceRequest&) const;
+    WebCore::StoredCredentialsPolicy storedCredentialsPolicy() const;
 
     void tryStoreAsCacheEntry();
     void retrieveCacheEntry(const WebCore::ResourceRequest&);

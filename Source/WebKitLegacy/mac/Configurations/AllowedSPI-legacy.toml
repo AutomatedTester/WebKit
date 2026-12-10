@@ -1,5 +1,15 @@
 # Longstanding SPI used by WebKitLegacy before we started auditing SPI use.
 # NEVER add to this list, only remove!
+#
+# Declarations cannot be added to this file without regenerating this guard
+# filter, which you should never do.
+no-new-additions-guard = '''
+AQ1w9jCAh0UrCZx8JKltnhQVlJ7eOKmVNW+h7eLqoZQAK1qplxY09J9FOFkQofWLcLyxykeMYmEa
+QxP04OmRCFwEZWPs3vBKkxRfrx7+UmlAtlsiVTRcMC0rQHwTTxSCP4y3a5kdiJ9GWJ6mtPJ9fiE/
+uZtKdKX5LL3ERwc6MeC1KJD1bbI2hONg0VZLhmMilew+Y2qAEZ8e6HdoUWhHy0ZUkZFqkx00B3yO
+TIADy6ZTS5Tdf/xjj/NXQ/76o6ysFnTfi3bzZMJueC4DxbirD5QByHPcY/8pDymrzQzUipp6KzCH
+lwAi2y9wEBzX1oLHIXb1+wb8xshfa5j8L2tPKcn8OEA+z5l0diDydFbSfMJFDQE0
+'''
 
 [[legacy]]
 classes = [
@@ -9,111 +19,15 @@ classes = [
 ]
 selectors = [
     { name = "_scrollTo:animate:", class = "?" },
-    { name = "_web_hasCaseInsensitivePrefix:", class = "?" },
-    { name = "_web_removeFileOnlyAtPath:", class = "?" },
-    { name = "_web_stringByExpandingTildeInPath", class = "?" },
-    { name = "_webthread_webView:didFinishDocumentLoadForFrame:", class = "?" },
-    { name = "_webthread_webView:didFinishLoadForFrame:", class = "?" },
-    { name = "_webthread_webView:tileDidDraw:", class = "?" },
     { name = "addCommitHandler:forPhase:", class = "?" },
     { name = "calendarDate", class = "?" },
-    { name = "cancel:", class = "?" },
-    { name = "cancelNotification:", class = "?" },
-    { name = "cgPDFDocument", class = "?" },
     { name = "dateByAddingYears:months:days:hours:minutes:seconds:", class = "?" },
-    { name = "notificationDestroyed:", class = "?" },
     { name = "openWithURL:configuration:completionHandler:", class = "?" },
-    { name = "plugInViewWithArguments:", class = "?" },
-    { name = "pluginDestroy", class = "?" },
-    { name = "pluginInitialize", class = "?" },
-    { name = "pluginStart", class = "?" },
-    { name = "pluginStop", class = "?" },
-    { name = "pluginViewWithArguments:", class = "?" },
-    { name = "policyForOrigin:", class = "?" },
-    { name = "populateVisitedLinksForWebView:", class = "?" },
-    { name = "rectValue", class = "?" },
     { name = "setCanDrawConcurrently:", class = "?" },
-    { name = "setContainingWindow:", class = "?" },
-    { name = "showNotification:fromWebView:", class = "?" },
-    { name = "valueWithSize:", class = "?" },
-    { name = "viewWillClose", class = "?" },
-    { name = "webCryptoMasterKeyForWebView:", class = "?" },
-    { name = "webFrame:didFinishLoadWithError:", class = "?" },
-    { name = "webPlugInDestroy", class = "?" },
-    { name = "webPlugInInitialize", class = "?" },
-    { name = "webPlugInMainResourceDidFailWithError:", class = "?" },
-    { name = "webPlugInMainResourceDidFinishLoading", class = "?" },
-    { name = "webPlugInMainResourceDidReceiveData:", class = "?" },
-    { name = "webPlugInMainResourceDidReceiveResponse:", class = "?" },
-    { name = "webPlugInStart", class = "?" },
-    { name = "webPlugInStop", class = "?" },
-    { name = "webPlugInStopForPageCache", class = "?" },
-    { name = "webThreadWebView:didLayout:", class = "?" },
-    { name = "webThreadWebView:didLoadResourceFromMemoryCache:response:length:fromDataSource:", class = "?" },
-    { name = "webThreadWebView:identifierForInitialRequest:fromDataSource:", class = "?" },
-    { name = "webThreadWebView:resource:didFailLoadingWithError:fromDataSource:", class = "?" },
-    { name = "webThreadWebView:resource:didFinishLoadingFromDataSource:", class = "?" },
-    { name = "webThreadWebView:resource:didReceiveContentLength:fromDataSource:", class = "?" },
-    { name = "webThreadWebView:resource:didReceiveResponse:fromDataSource:", class = "?" },
-    { name = "webThreadWebView:resource:willCacheResponse:fromDataSource:", class = "?" },
-    { name = "webThreadWebView:resource:willSendRequest:redirectResponse:fromDataSource:", class = "?" },
-    { name = "webThreadWebViewDidLayout:byScrolling:", class = "?" },
-    { name = "webView:addMessageToConsole:", class = "?" },
-    { name = "webView:decidePolicyForGeolocationRequestFromOrigin:frame:listener:", class = "?" },
-    { name = "webView:decidePolicyForNotificationRequestFromOrigin:listener:", class = "?" },
-    { name = "webView:didClickNotification:", class = "?" },
-    { name = "webView:didCloseNotifications:", class = "?" },
-    { name = "webView:didDrawFrame:", class = "?" },
-    { name = "webView:didNavigateWithNavigationData:inFrame:", class = "?" },
-    { name = "webView:didParseSource:baseLineNumber:fromURL:sourceId:forWebFrame:", class = "?" },
-    { name = "webView:didParseSource:fromURL:sourceId:forWebFrame:", class = "?" },
-    { name = "webView:didPerformClientRedirectFromURL:toURL:inFrame:", class = "?" },
-    { name = "webView:didPerformServerRedirectFromURL:toURL:inFrame:", class = "?" },
-    { name = "webView:didPressMissingPluginButton:", class = "?" },
-    { name = "webView:didShowNotification:", class = "?" },
-    { name = "webView:enterFullScreenForElement:listener:", class = "?" },
-    { name = "webView:exceptionWasRaised:hasHandler:sourceId:line:forWebFrame:", class = "?" },
-    { name = "webView:exceptionWasRaised:sourceId:line:forWebFrame:", class = "?" },
-    { name = "webView:exitFullScreenForElement:listener:", class = "?" },
-    { name = "webView:failedToParseSource:baseLineNumber:fromURL:withError:forWebFrame:", class = "?" },
-    { name = "webView:frame:exceededDatabaseQuotaForSecurityOrigin:database:", class = "?" },
-    { name = "webView:printFrame:", class = "?" },
-    { name = "webView:shouldLoadMediaURL:inFrame:", class = "?" },
-    { name = "webView:shouldPaintBrokenImageForURL:", class = "?" },
-    { name = "webView:supportsFullScreenForElement:withKeyboard:", class = "?" },
-    { name = "webView:updateHistoryTitle:forURL:", class = "?" },
-    { name = "webView:updateHistoryTitle:forURL:inFrame:", class = "?" },
-    { name = "webViewCanCheckGeolocationAuthorizationStatus:", class = "?" },
-    { name = "valueWithRect:", class = "?" },
     ]
 symbols = [
-    "_kCFStreamSocketSetNoDelay",
-    "kCFStreamPropertyCONNECTAdditionalHeaders",
-    "kCFStreamPropertyCONNECTProxy",
-    "kCFStreamPropertyCONNECTProxyHost",
-    "kCFStreamPropertyCONNECTProxyPort",
-    "kCFStreamPropertyCONNECTResponse",
-    "kCFStreamPropertySourceApplication",
-    "kCFStreamSocketSecurityLevelTLSv1_2",
-    "kGSEventHardwareKeyboardAvailabilityChangedNotification",
     "CFStringGetRangeOfCharacterClusterAtIndex",
     "CGContextGetType",
     "CGContextSetBaseCTM",
     "MGGetBoolAnswer",
 ]
-
-# The public iOS build uses CGGeometry methods instead of internal only NSGeometry methods.
-# Clean up in rdar://6669434.
-[[legacy]]
-symbols = [
-    "NSEqualPoints",
-    "NSEqualSizes",
-    "NSInsetRect",
-    "NSIntersectionRect",
-    "NSIsEmptyRect",
-    "NSPointInRect",
-    "NSZeroPoint",
-    "NSZeroRect",
-    "NSZeroSize",
-]
-requires = ["USE_APPLE_INTERNAL_SDK"]

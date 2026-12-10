@@ -16,6 +16,7 @@
 #include "compiler/translator/wgsl/OutputUniformBlocks.h"
 #include "libANGLE/Context.h"
 #include "libANGLE/Error.h"
+#include "libANGLE/Query.h"
 #include "libANGLE/renderer/renderer_utils.h"
 #include "libANGLE/renderer/wgpu/BufferWgpu.h"
 #include "libANGLE/renderer/wgpu/CompilerWgpu.h"
@@ -36,6 +37,8 @@
 #include "libANGLE/renderer/wgpu/VertexArrayWgpu.h"
 #include "libANGLE/renderer/wgpu/wgpu_pipeline_state.h"
 #include "libANGLE/renderer/wgpu/wgpu_utils.h"
+
+#include <atomic>
 
 namespace rx
 {
@@ -69,7 +72,28 @@ constexpr angle::PackedEnumMap<webgpu::RenderPassClosureReason, const char *>
         {webgpu::RenderPassClosureReason::CopyImage, "Render pass closed to copy image"},
         {webgpu::RenderPassClosureReason::ClearWithDraw,
          "Render pass closed to clear with a draw call (e.g. for scissored or masked clears)"},
+        {webgpu::RenderPassClosureReason::OcclusionQueryBegin,
+         "Render pass closed to begin an occlusion query in a render pass that cannot have it"},
+        {webgpu::RenderPassClosureReason::OcclusionQueryResult,
+         "Render pass closed to read the result of an occlusion query"},
+        {webgpu::RenderPassClosureReason::BufferUpdate,
+         "Render pass closed to update a buffer that earlier commands use"},
+        {webgpu::RenderPassClosureReason::StagedClear,
+         "Render pass closed to clear an image (e.g. for robust resource initialization)"},
     }};
+
+// The number of occlusion queries that a render pass can have. A render pass has one for each GL
+// occlusion query that is active during its draw calls. The render pass ends when it needs more.
+constexpr uint32_t kOcclusionQueryCount = 256;
+
+// Returns a serial that identifies the commands of a context until they are submitted. The serials
+// increase across all contexts, so that a buffer can keep the largest serial of the commands that
+// use it: a use by another context does not hide an unsubmitted use by this one.
+uint64_t AllocateUnsubmittedCommandsSerial()
+{
+    static std::atomic<uint64_t> sNextSerial{1};
+    return sNextSerial++;
+}
 
 // Returns the GL viewport in WebGPU framebuffer coordinates, within the bounds that WebGPU allows.
 // The viewport is not clipped to the framebuffer: that would change how clip space maps to window
@@ -108,7 +132,9 @@ gl::Rectangle GetWgpuViewport(const gl::Rectangle &viewport,
 }  // namespace
 
 ContextWgpu::ContextWgpu(const gl::State &state, gl::ErrorSet *errorSet, DisplayWgpu *display)
-    : ContextImpl(state, errorSet), mDisplay(display)
+    : ContextImpl(state, errorSet),
+      mDisplay(display),
+      mUnsubmittedCommandsSerial(AllocateUnsubmittedCommandsSerial())
 {
     mNewRenderPassDirtyBits = DirtyBits{
         DIRTY_BIT_RENDER_PIPELINE_BINDING,  // The pipeline needs to be bound for each renderpass
@@ -173,6 +199,17 @@ angle::Result ContextWgpu::onFramebufferChange(FramebufferWgpu *framebufferWgpu,
     return angle::Result::Continue;
 }
 
+void ContextWgpu::onDrawFramebufferFlipYChange()
+{
+    // The viewport and the scissor are flipped to the framebuffer coordinates of WebGPU, the driver
+    // uniforms negate gl_Position.y and flip gl_FragCoord, and the front face is inverted with
+    // gl_Position.y.
+    updateFrontFace(mState);
+    mDirtyBits.set(DIRTY_BIT_VIEWPORT);
+    mDirtyBits.set(DIRTY_BIT_SCISSOR);
+    invalidateDriverUniforms();
+}
+
 angle::Result ContextWgpu::flush(const gl::Context *context)
 {
     return flush(webgpu::RenderPassClosureReason::GLFlush);
@@ -190,6 +227,8 @@ angle::Result ContextWgpu::flush(webgpu::RenderPassClosureReason closureReason)
         mCurrentCommandEncoder            = nullptr;
 
         wgpu->queueSubmit(getQueue().get(), 1, &commandBuffer.get());
+        mSubmitSerial++;
+        mUnsubmittedCommandsSerial = AllocateUnsubmittedCommandsSerial();
 
         ANGLE_TRY(checkDeviceLost());
     }
@@ -269,6 +308,17 @@ void ContextWgpu::ensureCommandEncoderCreated()
         mCurrentCommandEncoder    = webgpu::CommandEncoderHandle::Acquire(
             wgpu, wgpu->deviceCreateCommandEncoder(getDevice().get(), nullptr));
     }
+}
+
+angle::Result ContextWgpu::resizeMemoryBuffer(angle::MemoryBuffer *buffer, size_t size)
+{
+    // FIXME: this will add attribution later.
+    if (buffer->size() == size)
+    {
+        return angle::Result::Continue;
+    }
+    ANGLE_CHECK_GL_ALLOC(this, buffer->resize(size));
+    return angle::Result::Continue;
 }
 
 angle::Result ContextWgpu::getCurrentCommandEncoder(webgpu::RenderPassClosureReason closureReason,
@@ -1080,6 +1130,16 @@ GLint64 ContextWgpu::getTimestamp()
     return 0;
 }
 
+angle::Result ContextWgpu::onUnMakeCurrent(const gl::Context *context)
+{
+    // EGL flushes the context that stops being current, so that its work is ordered before the
+    // work of the next context on the shared surfaces and objects.
+    angle::Result result = flush(webgpu::RenderPassClosureReason::GLFlush);
+    // A lost context is still released, so that it can be destroyed. It reports the loss through
+    // GL_CONTEXT_LOST and its reset status.
+    return context->isContextLost() ? angle::Result::Continue : result;
+}
+
 angle::Result ContextWgpu::onMakeCurrent(const gl::Context *context)
 {
     return angle::Result::Continue;
@@ -1262,11 +1322,12 @@ void ContextWgpu::handleDeviceLost()
 
 angle::Result ContextWgpu::startRenderPass(const webgpu::PackedRenderPassDescriptor &desc)
 {
-    const DawnProcTable *wgpu = webgpu::GetProcs(this);
+    ASSERT(!hasActiveRenderPass());
+    ASSERT(!mCommandBuffer.hasCommands());
 
-    ensureCommandEncoderCreated();
-
-    mCurrentRenderPass = webgpu::CreateRenderPass(wgpu, mCurrentCommandEncoder, desc);
+    // The render pass begins in the command encoder when it ends (endRenderPass()).
+    mRenderPassDesc                 = desc;
+    mRenderPassHasOcclusionQuerySet = mOcclusionQuerySet != nullptr;
     mDirtyBits |= mNewRenderPassDirtyBits;
 
     return angle::Result::Continue;
@@ -1274,25 +1335,42 @@ angle::Result ContextWgpu::startRenderPass(const webgpu::PackedRenderPassDescrip
 
 angle::Result ContextWgpu::endRenderPass(webgpu::RenderPassClosureReason closureReason)
 {
-    if (mCurrentRenderPass)
+    if (hasActiveRenderPass())
     {
         const DawnProcTable *wgpu = webgpu::GetProcs(this);
 
         const char *reasonText = kRenderPassClosureReason[closureReason];
         ASSERT(reasonText);
 
-        if (mCommandBuffer.hasCommands())
+        if (mOcclusionQueryActiveInRenderPass)
         {
-            ANGLE_WGPU_SCOPED_DEBUG_TRY(this,
-                                        mCommandBuffer.recordCommands(wgpu, mCurrentRenderPass));
-            mCommandBuffer.clear();
+            mCommandBuffer.endOcclusionQuery();
+            mOcclusionQueryActiveInRenderPass = false;
         }
 
-        wgpu->renderPassEncoderEnd(mCurrentRenderPass.get());
-        mCurrentRenderPass = nullptr;
+        // A render pass with no command that loads and stores all its attachments does nothing.
+        if (mCommandBuffer.hasCommands() || !webgpu::IsLoadStoreOnlyRenderPass(*mRenderPassDesc))
+        {
+            ensureCommandEncoderCreated();
+            webgpu::RenderPassEncoderHandle renderPass = webgpu::CreateRenderPass(
+                wgpu, mCurrentCommandEncoder, *mRenderPassDesc,
+                mRenderPassHasOcclusionQuerySet ? mOcclusionQuerySet : webgpu::QuerySetHandle());
+
+            if (mCommandBuffer.hasCommands())
+            {
+                ANGLE_WGPU_SCOPED_DEBUG_TRY(this, mCommandBuffer.recordCommands(wgpu, renderPass));
+                mCommandBuffer.clear();
+            }
+
+            wgpu->renderPassEncoderEnd(renderPass.get());
+        }
+        mRenderPassDesc.reset();
+
+        resolveRenderPassOcclusionQueries();
     }
 
     mDirtyBits.set(DIRTY_BIT_RENDER_PASS);
+    mDrawsContinueRenderPass = false;
 
     return angle::Result::Continue;
 }
@@ -1334,7 +1412,8 @@ angle::Result ContextWgpu::setupDraw(const gl::Context *context,
     }
 
     const void *adjustedIndicesPtr = indices;
-    if (mState.areClientArraysEnabled())
+    // Streaming is also needed when client arrays are disabled, for indices and attributes that
+    // WebGPU cannot read from their buffers.
     {
         VertexArrayWgpu *vertexArrayWgpu = GetImplAs<VertexArrayWgpu>(mState.getVertexArray());
         // Pass in original indexTypeOrInvalid into syncClientArrays because the method will need to
@@ -1358,6 +1437,14 @@ angle::Result ContextWgpu::setupDraw(const gl::Context *context,
         {
             invalidateIndexBuffer();
         }
+    }
+
+    if (mOcclusionQueryActive && !mOcclusionQueryActiveInRenderPass && hasActiveRenderPass() &&
+        !canBeginOcclusionQueryInRenderPass())
+    {
+        // The render pass began before the occlusion query set was created, or it has no occlusion
+        // query left. The next one is begun below.
+        ANGLE_TRY(endRenderPass(webgpu::RenderPassClosureReason::OcclusionQueryBegin));
     }
 
     if (mDirtyBits.any())
@@ -1425,16 +1512,109 @@ angle::Result ContextWgpu::setupDraw(const gl::Context *context,
             }
         }
 
+        mDirtyBits.reset();
         if (reAddDirtyIndexBufferBit)
         {
             // Re-add the index buffer dirty bit for a future indexed draw call.
-            mDirtyBits.reset(DIRTY_BIT_INDEX_BUFFER);
+            mDirtyBits.set(DIRTY_BIT_INDEX_BUFFER);
         }
+    }
 
-        mDirtyBits.reset();
+    // Clears and the draw calls of the back end do not go through here, so they are not counted.
+    if (mOcclusionQueryActive && !mOcclusionQueryActiveInRenderPass)
+    {
+        ANGLE_TRY(beginOcclusionQueryInRenderPass());
     }
 
     return angle::Result::Continue;
+}
+
+angle::Result ContextWgpu::onOcclusionQueryBegin()
+{
+    ASSERT(!mOcclusionQueryActive);
+    ASSERT(!mOcclusionQueryActiveInRenderPass);
+
+    if (!mOcclusionQuerySet)
+    {
+        const DawnProcTable *wgpu = webgpu::GetProcs(this);
+
+        WGPUQuerySetDescriptor querySetDesc = WGPU_QUERY_SET_DESCRIPTOR_INIT;
+        querySetDesc.type                   = WGPUQueryType_Occlusion;
+        querySetDesc.count                  = kOcclusionQueryCount;
+        mOcclusionQuerySet                  = webgpu::QuerySetHandle::Acquire(
+            wgpu, wgpu->deviceCreateQuerySet(getDevice().get(), &querySetDesc));
+
+        WGPUBufferDescriptor resolveBufferDesc = WGPU_BUFFER_DESCRIPTOR_INIT;
+        resolveBufferDesc.size                 = kOcclusionQueryCount * sizeof(uint64_t);
+        resolveBufferDesc.usage      = WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc;
+        mOcclusionQueryResolveBuffer = webgpu::BufferHandle::Acquire(
+            wgpu, wgpu->deviceCreateBuffer(getDevice().get(), &resolveBufferDesc));
+    }
+
+    // The query is begun in a render pass at the first draw call that it counts.
+    mOcclusionQueryActive = true;
+    return angle::Result::Continue;
+}
+
+void ContextWgpu::onOcclusionQueryEnd()
+{
+    ASSERT(mOcclusionQueryActive);
+
+    // The results of the render pass are resolved when it ends.
+    if (mOcclusionQueryActiveInRenderPass)
+    {
+        mCommandBuffer.endOcclusionQuery();
+        mOcclusionQueryActiveInRenderPass = false;
+    }
+    mOcclusionQueryActive = false;
+}
+
+bool ContextWgpu::canBeginOcclusionQueryInRenderPass() const
+{
+    return hasActiveRenderPass() && mRenderPassHasOcclusionQuerySet &&
+           mRenderPassOcclusionQueryCount < kOcclusionQueryCount;
+}
+
+angle::Result ContextWgpu::beginOcclusionQueryInRenderPass()
+{
+    ASSERT(canBeginOcclusionQueryInRenderPass());
+
+    gl::Query *query = mState.getActiveQuery(gl::QueryType::AnySamples);
+    if (query == nullptr)
+    {
+        query = mState.getActiveQuery(gl::QueryType::AnySamplesConservative);
+    }
+    ASSERT(query);
+
+    if (!mRenderPassOcclusionQueryResults)
+    {
+        mRenderPassOcclusionQueryResults = std::make_shared<webgpu::OcclusionQueryResults>();
+    }
+    const uint32_t queryIndex = mRenderPassOcclusionQueryCount++;
+    webgpu::GetImpl(query)->addRenderPassResult(this, mRenderPassOcclusionQueryResults, queryIndex);
+    mCommandBuffer.beginOcclusionQuery(queryIndex);
+    mOcclusionQueryActiveInRenderPass = true;
+
+    return angle::Result::Continue;
+}
+
+void ContextWgpu::resolveRenderPassOcclusionQueries()
+{
+    ASSERT(!hasActiveRenderPass());
+    if (mRenderPassOcclusionQueryCount == 0)
+    {
+        return;
+    }
+
+    const DawnProcTable *wgpu = webgpu::GetProcs(this);
+    wgpu->commandEncoderResolveQuerySet(mCurrentCommandEncoder.get(), mOcclusionQuerySet.get(), 0,
+                                        mRenderPassOcclusionQueryCount,
+                                        mOcclusionQueryResolveBuffer.get(), 0);
+    mRenderPassOcclusionQueryResults->recordCopy(
+        this, mCurrentCommandEncoder, mOcclusionQueryResolveBuffer, mRenderPassOcclusionQueryCount);
+
+    mRenderPassOcclusionQueryCount = 0;
+    mRenderPassOcclusionQueryResults.reset();
 }
 
 angle::Result ContextWgpu::handleDirtyRenderPipelineDesc(DirtyBits::Iterator *dirtyBitsIterator)
@@ -1576,8 +1756,17 @@ angle::Result ContextWgpu::handleDirtyBlendConstant(DirtyBits::Iterator *dirtyBi
 
 angle::Result ContextWgpu::handleDirtyRenderPass(DirtyBits::Iterator *dirtyBitsIterator)
 {
-    FramebufferWgpu *drawFramebufferWgpu = webgpu::GetImpl(mState.getDrawFramebuffer());
-    ANGLE_TRY(drawFramebufferWgpu->startNewRenderPass(this));
+    // A clear may have started the render pass of the draw framebuffer, for the draws to continue.
+    if (mDrawsContinueRenderPass)
+    {
+        ASSERT(hasActiveRenderPass());
+        mDrawsContinueRenderPass = false;
+    }
+    else
+    {
+        FramebufferWgpu *drawFramebufferWgpu = webgpu::GetImpl(mState.getDrawFramebuffer());
+        ANGLE_TRY(drawFramebufferWgpu->startNewRenderPass(this));
+    }
     dirtyBitsIterator->setLaterBits(mNewRenderPassDirtyBits);
     mDirtyVertexBuffers = mCurrentRenderPipelineAllAttributes;
     return angle::Result::Continue;
@@ -1601,8 +1790,13 @@ angle::Result ContextWgpu::handleDirtyVertexBuffers(const gl::AttributesMask &sl
         {
             ANGLE_TRY(buffer.buffer->unmap());
         }
-        mCommandBuffer.setVertexBuffer(static_cast<uint32_t>(slot), buffer.buffer->getBuffer(),
-                                       buffer.offset, WGPU_WHOLE_SIZE);
+        buffer.buffer->markUsedByUnsubmittedCommands(this);
+        // The attribute offset is not validated against the buffer size in non-robust contexts.
+        // Clamp to bind an empty range instead.
+        webgpu::BufferSlice bufferSlice = buffer.buffer->slice();
+        mCommandBuffer.setVertexBuffer(
+            static_cast<uint32_t>(slot),
+            bufferSlice.subslice(std::min<uint64_t>(buffer.offset, bufferSlice.size())));
     }
     return angle::Result::Continue;
 }
@@ -1617,9 +1811,9 @@ angle::Result ContextWgpu::handleDirtyIndexBuffer(gl::DrawElementsType indexType
     {
         ANGLE_TRY(buffer->unmap());
     }
-    mCommandBuffer.setIndexBuffer(buffer->getBuffer(),
-                                  static_cast<WGPUIndexFormat>(gl_wgpu::GetIndexFormat(indexType)),
-                                  0, -1);
+    buffer->markUsedByUnsubmittedCommands(this);
+    mCommandBuffer.setIndexBuffer(buffer->slice(),
+                                  static_cast<WGPUIndexFormat>(gl_wgpu::GetIndexFormat(indexType)));
     mCurrentIndexBufferType = indexType;
     return angle::Result::Continue;
 }
@@ -1697,17 +1891,19 @@ angle::Result ContextWgpu::handleDirtyDriverUniforms(DirtyBits::Iterator *dirtyB
 
     ASSERT(driverUniformBuffer.valid());
 
-    uint8_t *bufferData = driverUniformBuffer.getMapWritePointer(0, sizeof(DriverUniforms));
-    ANGLE_UNSAFE_TODO(memcpy(bufferData, &mDriverUniforms, sizeof(DriverUniforms)));
+    driverUniformBuffer.getMapWritePointer(0, sizeof(DriverUniforms))
+        .copy_from(angle::byte_span_from_ref(mDriverUniforms));
 
     ANGLE_TRY(driverUniformBuffer.unmap());
 
     // Now create the bind group containing the driver uniform buffer.
     WGPUBindGroupEntry bindGroupEntry = WGPU_BIND_GROUP_ENTRY_INIT;
     bindGroupEntry.binding = sh::kDriverUniformBlockBinding;
-    bindGroupEntry.buffer             = driverUniformBuffer.getBuffer().get();
-    bindGroupEntry.offset  = 0;
-    bindGroupEntry.size    = sizeof(DriverUniforms);
+    webgpu::BufferSlice driverUniformSlice =
+        driverUniformBuffer.slice().subslice(0, sizeof(DriverUniforms));
+    bindGroupEntry.buffer = driverUniformSlice.buffer().get();
+    bindGroupEntry.offset = driverUniformSlice.offset();
+    bindGroupEntry.size   = driverUniformSlice.size();
 
     WGPUBindGroupDescriptor bindGroupDesc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     bindGroupDesc.layout                  = mDriverUniformsBindGroupLayout.get();

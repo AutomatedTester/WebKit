@@ -147,7 +147,7 @@
 #include "SpatialPortalController.h"
 #endif
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 #include <WebKitAdditions/AXCustomColorModeController.h>
 #endif
 
@@ -387,6 +387,9 @@ RenderLayerBacking::~RenderLayerBacking()
     updateDescendantClippingLayer(false);
     clearOverflowControlsLayers();
     updateForegroundLayer(false);
+#if ENABLE(SPATIAL_PORTAL)
+    updatePortalSelectionLayers(false);
+#endif
     clearSVGSegmentLayers();
     updateBackgroundLayer(false);
     updateMaskingLayer(false, false);
@@ -782,6 +785,12 @@ void RenderLayerBacking::destroyGraphicsLayers()
     GraphicsLayer::unparentAndClear(m_viewportClippingLayer);
     GraphicsLayer::unparentAndClear(m_contentsContainmentLayer);
     GraphicsLayer::unparentAndClear(m_foregroundLayer);
+#if ENABLE(SPATIAL_PORTAL)
+    if (m_portalSelectionLayer)
+        m_portalSelectionLayer->setMaskLayer(nullptr);
+    GraphicsLayer::clear(m_portalSelectionMaskLayer);
+    GraphicsLayer::unparentAndClear(m_portalSelectionLayer);
+#endif
     clearSVGSegmentLayers();
     GraphicsLayer::unparentAndClear(m_backgroundLayer);
     GraphicsLayer::unparentAndClear(m_childContainmentLayer);
@@ -1448,6 +1457,16 @@ bool RenderLayerBacking::updateConfiguration(const RenderLayer* compositingAnces
     if (updateForegroundLayer(compositor->needsContentsCompositingLayer(owningLayer)))
         layerConfigChanged = true;
 
+#if ENABLE(SPATIAL_PORTAL)
+#if PLATFORM(IOS_FAMILY)
+    bool needsPortalSelectionLayers = RenderLayerCompositor::isSpatialPortal(renderer);
+#else
+    bool needsPortalSelectionLayers = false;
+#endif
+    if (updatePortalSelectionLayers(needsPortalSelectionLayers))
+        layerConfigChanged = true;
+#endif
+
     // SVG overlay segment layers depend on which children composited this pass, so recompute after
     // foreground (the two are mutually exclusive for SVG, see updatePaintingPhases).
     if (updateSVGSegmentLayers())
@@ -1469,7 +1488,7 @@ bool RenderLayerBacking::updateConfiguration(const RenderLayer* compositingAnces
         CheckedRef renderBox = downcast<RenderBox>(renderer);
         auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(renderBox->usedStyle(), renderBox->borderBoxRect());
         FloatRoundedRect contentsClippingRect = borderShape.deprecatedPixelSnappedInnerRoundedRect(pixelSnappingScaleFactor());
-        needsDescendantsClippingLayer = contentsClippingRect.hasNonZeroRadii();
+        needsDescendantsClippingLayer = contentsClippingRect.hasNonZeroRadii() || renderBox->style().hasBorderShape();
     } else
         needsDescendantsClippingLayer = RenderLayerCompositor::clipsCompositingDescendants(owningLayer);
 
@@ -1801,7 +1820,7 @@ static FloatRoundedRect contentsClippingRectForCornerShape(const FloatRoundedRec
 
 static void setContentsClipShapePath(GraphicsLayer& graphicsLayer, const Style::ComputedStyle& style, const Paint::BorderShapePainter& borderShape, float pixelSnappingScaleFactor, const FloatSize& offset)
 {
-    if (!style.border().hasCornerShapeOutsideRoundedRect()) {
+    if (!style.border().hasCornerShapeOutsideRoundedRect() && !style.hasBorderShape()) {
         if (!graphicsLayer.contentsClipShapePath().isEmpty())
             graphicsLayer.setContentsClipShapePath({ });
         return;
@@ -2087,6 +2106,31 @@ void RenderLayerBacking::updateGeometry(const RenderLayer* compositedAncestor)
         foregroundLayer->setOffsetFromRenderer(foregroundOffset, needsDisplayOnOffsetChange);
     }
 
+#if ENABLE(SPATIAL_PORTAL)
+    if (RefPtr portalSelectionLayer = m_portalSelectionLayer) {
+        FloatSize selectionSize;
+        FloatSize selectionOffset;
+        auto needsDisplayOnOffsetChange = GraphicsLayer::ShouldSetNeedsDisplay::DoNotSet;
+        computeForegroundLikeGeometry(selectionSize, selectionOffset, needsDisplayOnOffsetChange);
+
+        portalSelectionLayer->setPosition({ });
+        portalSelectionLayer->setSize(selectionSize);
+        portalSelectionLayer->setOffsetFromRenderer(selectionOffset, GraphicsLayer::ShouldSetNeedsDisplay::DoNotSet);
+
+        if (RefPtr portalSelectionMaskLayer = m_portalSelectionMaskLayer) {
+            portalSelectionMaskLayer->setPosition({ });
+            portalSelectionMaskLayer->setSize(selectionSize);
+            FloatRect maskContentsRect { { }, selectionSize };
+            if (CheckedPtr renderBox = dynamicDowncast<RenderBox>(renderer)) {
+                maskContentsRect = snapRectToDevicePixelsIfNeeded(renderBox->paddingBoxRect(), renderer);
+                maskContentsRect.move(-selectionOffset);
+            }
+            portalSelectionMaskLayer->setContentsRect(maskContentsRect);
+            portalSelectionMaskLayer->setContentsClippingRect(FloatRoundedRect(maskContentsRect));
+        }
+    }
+#endif
+
     if (!m_svgPaintOrderSegments.isEmpty()) {
         FloatSize foregroundLikeSize;
         FloatSize foregroundLikeOffset;
@@ -2246,7 +2290,7 @@ void RenderLayerBacking::configureSpatialPortalLayer(SpatialPortalController& co
     updateContentsRects();
     CheckedRef renderer = this->renderer();
     auto portalBackgroundColor = blendSourceOver(renderer->theme().systemColor(CSSValueID::Canvas, renderer->styleColorOptions(StyleColorOptionsPurpose::Rendering)), rendererBackgroundColor());
-    controller.configureGraphicsLayer(protect(*m_graphicsLayer), portalBackgroundColor);
+    controller.configureGraphicsLayer(protect(*m_graphicsLayer), portalBackgroundColor, m_portalSelectionLayer.get(), m_portalSelectionMaskLayer.get());
     controller.sizeMayHaveChanged();
 }
 
@@ -2311,6 +2355,39 @@ static bool collectPortalHostedLayers(RenderLayer& promotedChild, NodeIdentifier
     return true;
 }
 
+static void forEachPromotedChild(const RenderLayer& portal, RenderLayer& layer, NOESCAPE const auto& function)
+{
+    bool childrenCanBePromoted = layer.preserves3D() && (&layer == &portal || !layer.participatesInPreserve3D());
+    for (CheckedPtr child = layer.firstChild(); child; child = child->nextSibling()) {
+        bool isPromoted = childrenCanBePromoted && child->participatesInPreserve3D();
+        ASSERT(isPromoted == (RenderLayerCompositor::spatialPortalForPromotedChild(*child) == &portal));
+        if (isPromoted) {
+            function(*child);
+            continue;
+        }
+
+        if (!RenderLayerCompositor::isSpatialPortal(child->renderer()) && !child->transform())
+            forEachPromotedChild(portal, *child, function);
+    }
+}
+
+static void forEachPromotedChild(RenderLayer& portal, NOESCAPE const auto& function)
+{
+    if (!RenderLayerCompositor::isSpatialPortal(portal.renderer()))
+        return;
+
+    forEachPromotedChild(portal, portal, function);
+}
+
+static bool canHostAncestorsOfPromotedChild(const RenderLayer& promotedChild, const RenderLayer& portal)
+{
+    for (CheckedPtr ancestor = promotedChild.parent(); ancestor && ancestor != &portal; ancestor = ancestor->parent()) {
+        if (ancestor->renderer().hasNonVisibleOverflow() || !SpatialPortalController::canHostPromotedChild(ancestor->renderer()))
+            return false;
+    }
+    return true;
+}
+
 void RenderLayerBacking::updatePortalPromotedChildren(SpatialPortalController& controller)
 {
     CheckedPtr portalBox = dynamicDowncast<RenderBox>(renderer());
@@ -2319,35 +2396,24 @@ void RenderLayerBacking::updatePortalPromotedChildren(SpatialPortalController& c
 
     FloatSize portalBorderOffset { portalBox->borderLeft().toFloat(), portalBox->borderTop().toFloat() };
     Vector<PortalPromotedChild> children;
-    for (CheckedPtr childLayer = m_owningLayer.firstChild(); childLayer; childLayer = childLayer->nextSibling()) {
-        if (!RenderLayerCompositor::isPromotedSpatialPortalChild(*childLayer))
-            continue;
+    forEachPromotedChild(m_owningLayer, [&](RenderLayer& childLayer) {
+        RefPtr childElement = childLayer.renderer().element();
+        if (!childElement || !compositedWithOwnBackingStore(childLayer) || childLayer.paintsIntoProvidedBacking() || !canHostAncestorsOfPromotedChild(childLayer, m_owningLayer))
+            return;
 
-        RefPtr childElement = childLayer->renderer().element();
-        if (!childElement || !compositedWithOwnBackingStore(*childLayer) || childLayer->paintsIntoProvidedBacking())
-            continue;
-
-        FloatSize offsetFromPortal { childLayer->offsetFromAncestor(&m_owningLayer) };
+        FloatSize offsetFromPortal { childLayer.offsetFromAncestor(&m_owningLayer) };
         Vector<PortalPromotedChild> hostedLayers;
-        FloatSize childSize { childLayer->rendererBorderBoxRect().size() };
-        if (collectPortalHostedLayers(*childLayer, childElement->nodeIdentifier(), *childLayer, toFloatPoint(offsetFromPortal - portalBorderOffset), childSize, hostedLayers))
+        FloatSize childSize { childLayer.rendererBorderBoxRect().size() };
+        if (collectPortalHostedLayers(childLayer, childElement->nodeIdentifier(), childLayer, toFloatPoint(offsetFromPortal - portalBorderOffset), childSize, hostedLayers))
             children.appendVector(WTF::move(hostedLayers));
-    }
+    });
 
     bool hadPortalContent = controller.hasPortalContent();
     controller.updatePromotedChildren(WTF::move(children));
     if (hadPortalContent != controller.hasPortalContent())
         configureSpatialPortalLayer(controller);
 
-    updateHostedPromotedChildren();
-}
-
-void RenderLayerBacking::updateHostedPromotedChildren()
-{
-    for (CheckedPtr childLayer = m_owningLayer.firstChild(); childLayer; childLayer = childLayer->nextSibling()) {
-        if (auto* backing = childLayer->backing())
-            backing->updateIsHostedInSpatialPortalScene();
-    }
+    controller.hostedPromotedChildrenDidChange();
 }
 
 void RenderLayerBacking::updateIsHostedInSpatialPortalScene()
@@ -2360,22 +2426,29 @@ void RenderLayerBacking::updateIsHostedInSpatialPortalScene()
     m_graphicsLayer->setIsHostedInSpatialPortalScene(isHosted);
 }
 
+static SpatialPortalController* spatialPortalControllerForPortalLayer(const RenderLayer& portalLayer)
+{
+    RefPtr portalElement = portalLayer.renderer().element();
+    return portalElement ? portalElement->spatialPortalController() : nullptr;
+}
+
 SpatialPortalController* RenderLayerBacking::promotedChildPortalController() const
 {
     CheckedPtr promotedChild = RenderLayerCompositor::promotedSpatialPortalChildForLayer(m_owningLayer);
     if (!promotedChild)
         return nullptr;
 
-    RefPtr portalElement = promotedChild->parent()->renderer().element();
-    return portalElement ? portalElement->spatialPortalController() : nullptr;
+    CheckedPtr portalLayer = RenderLayerCompositor::spatialPortalForPromotedChild(*promotedChild);
+    return portalLayer ? spatialPortalControllerForPortalLayer(*portalLayer) : nullptr;
 }
 
 SpatialPortalController* RenderLayerBacking::hostingSpatialPortalController() const
 {
-    if (!RenderLayerCompositor::isPromotedSpatialPortalChild(m_owningLayer))
+    CheckedPtr portalLayer = RenderLayerCompositor::spatialPortalForPromotedChild(m_owningLayer);
+    if (!portalLayer)
         return nullptr;
 
-    auto* controller = promotedChildPortalController();
+    auto* controller = spatialPortalControllerForPortalLayer(*portalLayer);
     RefPtr element = renderer().element();
     if (!element || !controller || !controller->hostsPromotedChild(element->nodeIdentifier()))
         return nullptr;
@@ -2427,7 +2500,7 @@ void RenderLayerBacking::updateDirectlyCompositedBoxDecorations(PaintedContentsI
 
 GraphicsLayer* RenderLayerBacking::layerForContents() const
 {
-    if (!RenderLayerCompositor::isCompositedPlugin(renderer()))
+    if (!RenderLayerCompositor::isCompositedPlugin(protect(renderer())))
         return nullptr;
 
     RefPtr pluginViewBase = dynamicDowncast<PluginViewBase>(downcast<RenderEmbeddedObject>(renderer()).widget());
@@ -2960,7 +3033,7 @@ void RenderLayerBacking::ensureOverflowControlsHostLayerAncestorClippingStack(co
 static const RenderBox* boxNeedingShapeMaskForClip(const CompositedClipData& clipData)
 {
     // Rectangular clip entries are an intersection of ancestor clips, and their clippingLayer is the layer being clipped, not the clipper.
-    if (!clipData.clipRect.hasNonZeroRadii())
+    if (!clipData.clipRect.hasNonZeroRadii() && !clipData.clipsToBorderShape)
         return nullptr;
 
     CheckedPtr clippingLayer = clipData.clippingLayer.get();
@@ -2968,7 +3041,7 @@ static const RenderBox* boxNeedingShapeMaskForClip(const CompositedClipData& cli
         return nullptr;
 
     auto* box = dynamicDowncast<RenderBox>(clippingLayer->renderer());
-    if (!box || !box->style().border().hasCornerShapeOutsideRoundedRect())
+    if (!box || (!box->style().border().hasCornerShapeOutsideRoundedRect() && !box->style().hasBorderShape()))
         return nullptr;
     return box;
 }
@@ -3434,6 +3507,45 @@ bool RenderLayerBacking::updateForegroundLayer(bool needsForegroundLayer)
 
     return layerChanged;
 }
+
+#if ENABLE(SPATIAL_PORTAL)
+bool RenderLayerBacking::updatePortalSelectionLayers(bool needsPortalSelectionLayers)
+{
+    bool layerChanged = false;
+    if (needsPortalSelectionLayers) {
+        if (!m_portalSelectionLayer) {
+            auto layerName = makeString(protect(m_owningLayer)->name(), " (portal selection)"_s);
+            m_portalSelectionLayer = createGraphicsLayer(layerName);
+            Ref selectionLayer = *m_portalSelectionLayer;
+            selectionLayer->setDrawsContent(false);
+            selectionLayer->setPaintingPhase({ });
+            layerChanged = true;
+        }
+        if (!m_portalSelectionMaskLayer) {
+            auto maskName = makeString(protect(m_owningLayer)->name(), " (portal selection mask)"_s);
+            m_portalSelectionMaskLayer = createGraphicsLayer(maskName);
+            Ref maskLayer = *m_portalSelectionMaskLayer;
+            maskLayer->setDrawsContent(false);
+            maskLayer->setPaintingPhase({ });
+            layerChanged = true;
+        }
+    } else {
+        if (m_portalSelectionLayer) {
+            m_portalSelectionLayer->setMaskLayer(nullptr);
+            willDestroyLayer(m_portalSelectionLayer.get());
+            GraphicsLayer::unparentAndClear(m_portalSelectionLayer);
+            layerChanged = true;
+        }
+        if (m_portalSelectionMaskLayer) {
+            willDestroyLayer(m_portalSelectionMaskLayer.get());
+            GraphicsLayer::clear(m_portalSelectionMaskLayer);
+            layerChanged = true;
+        }
+    }
+
+    return layerChanged;
+}
+#endif
 
 bool RenderLayerBacking::updateBackgroundLayer(bool needsBackgroundLayer)
 {
@@ -3987,12 +4099,12 @@ void RenderLayerBacking::updatePaintingPhases()
         if (m_scrolledContentsLayer)
             foregroundLayerPhases.add(GraphicsLayerPaintingPhase::OverflowContents);
 
-        m_foregroundLayer->setPaintingPhase(foregroundLayerPhases);
+        protect(m_foregroundLayer)->setPaintingPhase(foregroundLayerPhases);
         primaryLayerPhases.remove(GraphicsLayerPaintingPhase::Foreground);
     }
 
     if (m_backgroundLayer) {
-        m_backgroundLayer->setPaintingPhase(GraphicsLayerPaintingPhase::Background);
+        protect(m_backgroundLayer)->setPaintingPhase(GraphicsLayerPaintingPhase::Background);
         primaryLayerPhases.remove(GraphicsLayerPaintingPhase::Background);
     }
 
@@ -4000,13 +4112,13 @@ void RenderLayerBacking::updatePaintingPhases()
         OptionSet<GraphicsLayerPaintingPhase> scrolledContentLayerPhases = { GraphicsLayerPaintingPhase::OverflowContents, GraphicsLayerPaintingPhase::CompositedScroll };
         if (!m_foregroundLayer)
             scrolledContentLayerPhases.add(GraphicsLayerPaintingPhase::Foreground);
-        m_scrolledContentsLayer->setPaintingPhase(scrolledContentLayerPhases);
+        protect(m_scrolledContentsLayer)->setPaintingPhase(scrolledContentLayerPhases);
 
         primaryLayerPhases.remove(GraphicsLayerPaintingPhase::Foreground);
         primaryLayerPhases.add(GraphicsLayerPaintingPhase::CompositedScroll);
     }
 
-    m_graphicsLayer->setPaintingPhase(primaryLayerPhases);
+    protect(m_graphicsLayer)->setPaintingPhase(primaryLayerPhases);
 
     // Overlay segment layers paint the foreground of their flat-list range. The primary graphics layer
     // keeps the Foreground phase (it paints the primary segment). Each layer's content is scoped by limiting its range,
@@ -4110,7 +4222,7 @@ bool RenderLayerBacking::isSimpleContainerCompositingLayer(PaintedContentsInfo& 
     if (hasBackingSharingLayers())
         return false;
 
-    if (auto* replaced = dynamicDowncast<RenderReplaced>(renderer())) {
+    if (CheckedPtr replaced = dynamicDowncast<RenderReplaced>(renderer())) {
         if (replaced->paintsContent())
             return false;
     }
@@ -4322,7 +4434,7 @@ bool RenderLayerBacking::isDirectlyCompositedImage() const
         return false;
 #endif
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     // A directly composited image is never painted, so it could not be inverted.
     if (RefPtr styleImage = imageRenderer->imageResource().styleImage(); styleImage && AXCustomColorModeController::shouldForceInvertBitmapImage(*imageRenderer, *styleImage))
         return false;
@@ -4511,7 +4623,7 @@ LayoutRect RenderLayerBacking::contentsBox() const
 
     LayoutRect contentsRect;
 #if ENABLE(VIDEO)
-    if (auto* renderVideo = dynamicDowncast<RenderVideo>(*renderBox))
+    if (CheckedPtr renderVideo = dynamicDowncast<RenderVideo>(*renderBox))
         contentsRect = renderVideo->videoBox();
     else
 #endif
@@ -4687,7 +4799,7 @@ void RenderLayerBacking::setContentsNeedDisplay(GraphicsLayer::ShouldClipToLayer
 
     m_owningLayer.invalidateEventRegion(RenderLayer::EventRegionInvalidationReason::Paint);
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     // Without a controller no pass has run yet, and the first one will cover this repaint anyway.
     if (CheckedPtr controller = renderer().document().axCustomColorModeControllerIfExists())
         controller->setNeedsTextBackdropUpdate();
@@ -4737,7 +4849,7 @@ void RenderLayerBacking::setContentsNeedDisplayInRect(const LayoutRect& r, Graph
 
     m_owningLayer.invalidateEventRegion(RenderLayer::EventRegionInvalidationReason::Paint);
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     // Without a controller no pass has run yet, and the first one will cover this repaint anyway.
     if (CheckedPtr controller = renderer().document().axCustomColorModeControllerIfExists())
         controller->setNeedsTextBackdropUpdate();
@@ -5746,7 +5858,7 @@ void RenderLayerBacking::animationFinished(const String& animationName)
 
 void RenderLayerBacking::transformRelatedPropertyDidChange()
 {
-    m_graphicsLayer->transformRelatedPropertyDidChange();
+    protect(m_graphicsLayer)->transformRelatedPropertyDidChange();
 }
 
 void RenderLayerBacking::notifyAnimationStarted(const GraphicsLayer*, const String&, MonotonicTime)
@@ -5782,7 +5894,7 @@ bool RenderLayerBacking::setCompositedBounds(const LayoutRect& bounds)
 
 LayoutRect RenderLayerBacking::compositedBoundsIncludingMargin() const
 {
-    auto* tiledBacking = this->tiledBacking();
+    CheckedPtr tiledBacking = this->tiledBacking();
     if (!tiledBacking || !tiledBacking->hasMargins())
         return compositedBounds();
 
@@ -5859,11 +5971,12 @@ AnimatedProperty RenderLayerBacking::cssToGraphicsLayerProperty(CSSPropertyID cs
 
 CompositingLayerType RenderLayerBacking::compositingLayerType() const
 {
-    if (m_graphicsLayer->usesContentsLayer())
+    RefPtr graphicsLayer = m_graphicsLayer;
+    if (graphicsLayer->usesContentsLayer())
         return MediaCompositingLayer;
 
-    if (m_graphicsLayer->drawsContent())
-        return m_graphicsLayer->tiledBacking() ? TiledCompositingLayer : NormalCompositingLayer;
+    if (graphicsLayer->drawsContent())
+        return graphicsLayer->tiledBacking() ? TiledCompositingLayer : NormalCompositingLayer;
     
     return ContainerCompositingLayer;
 }

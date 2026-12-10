@@ -131,6 +131,7 @@ list(APPEND TestWTF_SOURCES
     Tests/WTF/cocoa/RetainRef.mm
     Tests/WTF/cocoa/RetainRefARC.mm
     Tests/WTF/cocoa/RunLoopCocoa.mm
+    Tests/WTF/cocoa/StringImplFunctionsCocoa.mm
     Tests/WTF/cocoa/TextStreamCocoa.cpp
     Tests/WTF/cocoa/TextStreamCocoa.mm
     Tests/WTF/cocoa/TypeCastsCocoa.mm
@@ -205,6 +206,7 @@ list(APPEND TestWebCore_SOURCES
     Tests/WebCore/cocoa/AudioVideoRendererAVFObjCTests.mm
     Tests/WebCore/cocoa/BifurcatedGraphicsContextTestsCG.cpp
     Tests/WebCore/cocoa/CaptionPreferencesTests.mm
+    Tests/WebCore/cocoa/CertificateInfoCocoa.mm
     Tests/WebCore/cocoa/CoreMediaUtilities.mm
     Tests/WebCore/cocoa/DatabaseTrackerTest.mm
     Tests/WebCore/cocoa/DecodedMediaSamplesBlockTests.mm
@@ -221,6 +223,7 @@ list(APPEND TestWebCore_SOURCES
     Tests/WebCore/cocoa/PlanarImageConverterCVTests.mm
     Tests/WebCore/cocoa/PrivateClickMeasurementCocoa.mm
     Tests/WebCore/cocoa/ResourceMonitor.mm
+    Tests/WebCore/cocoa/SPIConstants.mm
     Tests/WebCore/cocoa/ScrollbarWidthCrash.mm
     Tests/WebCore/cocoa/SerializedCryptoKeyWrap.mm
     Tests/WebCore/cocoa/ShareableSpatialImageTests.mm
@@ -230,6 +233,7 @@ list(APPEND TestWebCore_SOURCES
     Tests/WebCore/cocoa/TestUTIRegistry.cpp
     Tests/WebCore/cocoa/TestUTIUtilities.cpp
     Tests/WebCore/cocoa/VideoFrameLibWebRTCTests.mm
+    Tests/WebCore/cocoa/VideoFullscreenCaptionsTests.mm
     Tests/WebCore/cocoa/VideoMediaSampleRendererTests.mm
     Tests/WebCore/cocoa/WebCoreDecompressionSessionTests.mm
     Tests/WebCore/cocoa/WebCoreNSURLSession.mm
@@ -826,9 +830,12 @@ list(APPEND TestWebKit_SOURCES
     Tests/WebKit/WKWebView/CopyURL.swift
     Tests/WebKit/WKWebView/CrossOriginOpenerPolicyAboutBlankTests.swift
     Tests/WebKit/WKWebView/DigitalCredentialsNetworkProcess.swift
+    Tests/WebKit/WKWebView/HSTSTests.swift
     Tests/WebKit/WKWebView/HTTP2Server.swift
     Tests/WebKit/WKWebView/HTTP3Server.swift
+    Tests/WebKit/WKWebView/IDBDeleteRecovery.swift
     Tests/WebKit/WKWebView/ImageServicesMenuTests.swift
+    Tests/WebKit/WKWebView/IndexedDBFileName.swift
     Tests/WebKit/WKWebView/IndexedDBTempFileSize.swift
     Tests/WebKit/WKWebView/LayoutModeTests.swift
     Tests/WebKit/WKWebView/NavigationResponseProcessSwapTests.swift

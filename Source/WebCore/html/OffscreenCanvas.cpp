@@ -241,6 +241,9 @@ void OffscreenCanvas::setSizeForControllingContext(IntSize newSize)
 
 void OffscreenCanvas::didUpdateSizeProperties(bool sizeChanged)
 {
+#if USE(COORDINATED_GRAPHICS)
+    m_dirtyRectSinceCommit = std::nullopt;
+#endif
     if (m_context)
         protect(m_context.get())->didUpdateCanvasSizeProperties(sizeChanged);
     notifyObserversCanvasResized();
@@ -257,13 +260,16 @@ ExceptionOr<void> OffscreenCanvas::clearElementGeometry(const CanvasElementImage
     return Exception { ExceptionCode::NotSupportedError };
 }
 
-ExceptionOr<std::optional<OffscreenRenderingContext>> OffscreenCanvas::getContext(JSC::JSGlobalObject& state, RenderingContextType contextType, FixedVector<JSC::Strong<JSC::Unknown>>&& arguments)
+ExceptionOr<std::optional<OffscreenRenderingContext>> OffscreenCanvas::getContext(JSC::JSGlobalObject& state, RenderingContextType contextType, JSC::JSValue options)
 {
+    if (!options.isObject())
+        options = JSC::jsNull();
+
     switch (contextType) {
     case RenderingContextType::_2d: {
         auto scope = DECLARE_THROW_SCOPE(state.vm());
 
-        auto settings = convert<IDLDictionary<CanvasRenderingContext2DSettings>>(state, arguments.isEmpty() ? JSC::jsUndefined() : (arguments[0].isObject() ? arguments[0].get() : JSC::jsNull()));
+        auto settings = convert<IDLDictionary<CanvasRenderingContext2DSettings>>(state, options);
         if (settings.hasException(scope)) [[unlikely]]
             return Exception { ExceptionCode::ExistingExceptionError };
 
@@ -278,7 +284,7 @@ ExceptionOr<std::optional<OffscreenRenderingContext>> OffscreenCanvas::getContex
     case RenderingContextType::Bitmaprenderer: {
         auto scope = DECLARE_THROW_SCOPE(state.vm());
 
-        auto settings = convert<IDLDictionary<ImageBitmapRenderingContextSettings>>(state, arguments.isEmpty() ? JSC::jsUndefined() : (arguments[0].isObject() ? arguments[0].get() : JSC::jsNull()));
+        auto settings = convert<IDLDictionary<ImageBitmapRenderingContextSettings>>(state, options);
         if (settings.hasException(scope)) [[unlikely]]
             return Exception { ExceptionCode::ExistingExceptionError };
 
@@ -321,7 +327,7 @@ ExceptionOr<std::optional<OffscreenRenderingContext>> OffscreenCanvas::getContex
         auto webGLVersion = contextType == RenderingContextType::Webgl ? WebGLVersion::WebGL1 : WebGLVersion::WebGL2;
         auto scope = DECLARE_THROW_SCOPE(state.vm());
 
-        auto attributes = convert<IDLDictionary<WebGLContextAttributes>>(state, arguments.isEmpty() ? JSC::jsUndefined() : (arguments[0].isObject() ? arguments[0].get() : JSC::jsNull()));
+        auto attributes = convert<IDLDictionary<WebGLContextAttributes>>(state, options);
         if (attributes.hasException(scope)) [[unlikely]]
             return Exception { ExceptionCode::ExistingExceptionError };
 
@@ -402,13 +408,6 @@ ExceptionOr<Ref<ImageBitmap>> OffscreenCanvas::transferToImageBitmap()
     return ImageBitmap::create(buffer.releaseNonNull(), bitmapOriginClean);
 }
 
-static String toEncodingMimeType(const String& mimeType)
-{
-    if (!MIMETypeRegistry::isSupportedImageMIMETypeForEncoding(mimeType))
-        return "image/png"_s;
-    return mimeType.convertToASCIILowercase();
-}
-
 NODELETE static std::optional<double> qualityFromDouble(double qualityNumber)
 {
     if (!(qualityNumber >= 0 && qualityNumber <= 1))
@@ -432,7 +431,7 @@ void OffscreenCanvas::convertToBlob(ImageEncodeOptions&& options, Ref<DeferredPr
         return;
     }
 
-    auto encodingMIMEType = toEncodingMimeType(options.type);
+    auto encodingMIMEType = MIMETypeRegistry::imageMIMETypeForEncoding(options.type);
     auto quality = qualityFromDouble(options.quality);
 
     RefPtr context = canvasBaseScriptExecutionContext();
@@ -452,6 +451,12 @@ void OffscreenCanvas::convertToBlob(ImageEncodeOptions&& options, Ref<DeferredPr
 
 void OffscreenCanvas::willUpdateContents(const std::optional<FloatRect>& rect, ShouldApplyPostProcessingToDirtyRect shouldApplyPostProcessingToDirtyRect)
 {
+#if USE(COORDINATED_GRAPHICS)
+    if (!rect)
+        m_dirtyRectSinceCommit = std::nullopt;
+    else if (m_dirtyRectSinceCommit)
+        m_dirtyRectSinceCommit->unite(intersection(enclosingIntRect(*rect), IntRect { { }, size() }));
+#endif
     scheduleCommitToPlaceholderCanvas();
     CanvasBase::willUpdateContents(rect, shouldApplyPostProcessingToDirtyRect);
 }
@@ -502,12 +507,26 @@ void OffscreenCanvas::commitToPlaceholderCanvas()
 #endif
     if (context->compositingResultsNeedUpdating())
         context->prepareForDisplay();
-    if (context->commitToPlaceholder(*protect(m_placeholderSource)))
+#if USE(COORDINATED_GRAPHICS)
+    auto dirtyRect = std::exchange(m_dirtyRectSinceCommit, IntRect { });
+#else
+    std::optional<IntRect> dirtyRect;
+#endif
+    if (context->commitToPlaceholder(*protect(m_placeholderSource), dirtyRect))
         return;
     RefPtr imageBuffer = context->surfaceBufferToImageBuffer(CanvasRenderingContext::SurfaceBuffer::DisplayBuffer);
-    if (!imageBuffer)
+    if (!imageBuffer) {
+#if USE(COORDINATED_GRAPHICS)
+        m_dirtyRectSinceCommit = std::nullopt;
+#endif
         return;
-    protect(m_placeholderSource)->setPlaceholderBuffer(*imageBuffer, protect(context->canvasBase())->originClean(), context->isOpaque());
+    }
+#if USE(COORDINATED_GRAPHICS)
+    // Canvas pixels match buffer pixels only at scale 1.
+    if (imageBuffer->resolutionScale() != 1)
+        dirtyRect = std::nullopt;
+#endif
+    protect(m_placeholderSource)->setPlaceholderBuffer(*imageBuffer, protect(context->canvasBase())->originClean(), context->isOpaque(), dirtyRect);
 }
 
 void OffscreenCanvas::scheduleCommitToPlaceholderCanvas()

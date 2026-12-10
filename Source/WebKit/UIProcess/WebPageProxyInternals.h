@@ -103,6 +103,10 @@
 #include <WebCore/EventTrackingRegions.h>
 #endif
 
+#if ENABLE(COORDINATED_TOUCH_EVENTS)
+#include <WebCore/TouchAction.h>
+#endif
+
 #if ENABLE(UI_SIDE_COMPOSITING)
 #include "VisibleContentRectUpdateInfo.h"
 #endif
@@ -154,6 +158,7 @@ struct PendingBackForwardIframeRestore {
 struct SpeechSynthesisData {
     Ref<WebCore::PlatformSpeechSynthesizer> synthesizer;
     RefPtr<WebCore::PlatformSpeechSynthesisUtterance> utterance;
+    WeakPtr<WebProcessProxy> processSpeaking;
     CompletionHandler<void()> speakingStartedCompletionHandler;
     CompletionHandler<void()> speakingFinishedCompletionHandler;
     CompletionHandler<void()> speakingPausedCompletionHandler;
@@ -287,7 +292,7 @@ public:
     WebCore::RectEdges<bool> mainFramePinnedState { true, true, true, true };
     WebCore::LayoutPoint maxStableLayoutViewportOrigin;
     WebCore::FloatSize maximumUnobscuredSize;
-    RunLoop::Timer updatePlayingMediaDidChangeTimer;
+    RunLoop::Timer remotePageWasRemovedTimer;
     WebCore::MediaProducerMediaStateFlags mediaState;
     WebCore::MediaProducerMediaStateFlags mainFrameMediaState;
     WebCore::LayoutPoint minStableLayoutViewportOrigin;
@@ -309,7 +314,6 @@ public:
     WebCore::Color pageExtendedBackgroundColor;
     EffectivePageAppearance effectivePageAppearance { EffectivePageAppearance::Unknown };
     UserObservablePageCounter::Token pageIsUserObservableCount;
-    std::optional<MonotonicTime> pageLoadStart;
     PageLoadState pageLoadState;
 #if PLATFORM(MAC)
     PrintProcessUseCounter::Token printProcessUseToken;
@@ -351,8 +355,22 @@ public:
     VisibleWebPageToken visiblePageToken;
     WebCore::IntRect visibleScrollerThumbRect;
     WindowKind windowKind { WindowKind::Unparented };
-    RefPtr<ProcessThrottlerActivity> pageAllowedToRunInTheBackgroundActivityDueToTitleChanges;
-    RefPtr<ProcessThrottlerActivity> pageAllowedToRunInTheBackgroundActivityDueToNotifications;
+    RefPtr<ProcessActivityGroup> visibleActivity;
+    RefPtr<ProcessActivityGroup> audibleActivity;
+    RefPtr<ProcessActivityGroup> capturingActivity;
+    RefPtr<ProcessActivityGroup> mutedCaptureActivity;
+    RefPtr<ProcessActivityGroup> networkActivity;
+    RefPtr<ProcessActivityGroup> textExtractionActivity;
+#if PLATFORM(IOS_FAMILY)
+    RefPtr<ProcessActivityGroup> openingAppLinkActivity;
+#endif
+#if ENABLE(WEB_PROCESS_SUSPENSION_DELAY)
+    RefPtr<ProcessActivityGroup> wasRecentlyVisibleActivity;
+    RefPtr<ProcessActivityGroup> accessibilityActivity;
+    bool takeAccessibilityActivityWhenInWindow { false };
+#endif
+    RefPtr<ProcessActivityGroup> pageAllowedToRunInTheBackgroundActivityDueToTitleChanges;
+    RefPtr<ProcessActivityGroup> pageAllowedToRunInTheBackgroundActivityDueToNotifications;
 
     WebPageProxyMessageReceiverRegistration messageReceiverRegistration;
 
@@ -410,6 +428,9 @@ public:
     WebCore::DragHandlingMethod currentDragHandlingMethod { WebCore::DragHandlingMethod::None };
     // The frame that handled the most recent drag controller action, after it was forwarded to any remote frame.
     std::optional<WebCore::FrameIdentifier> currentDragTargetFrameID;
+    // The frame that performed the most recent drop, for DidConcludeDrop. Ending the drag doesn't clear it, since UIKit
+    // can conclude the drop after that.
+    std::optional<WebCore::FrameIdentifier> concludeDropFrameID;
 
     struct DragTarget {
         std::optional<WebCore::FrameIdentifier> frameID;
@@ -417,6 +438,9 @@ public:
     };
     uint64_t lastDragEventNumber { 0 };
     uint64_t lastResolvedDragEventNumber { 0 };
+    uint64_t lastAppliedDragEventNumber { 0 };
+    bool isWaitingForDragUpdateReply { false };
+    Vector<CompletionHandler<void()>> callbackHandlersAfterProcessingPendingDragUpdates;
     std::optional<DragTarget> lastDragTarget;
     Vector<DragTarget> outdatedDragTargets;
 #endif
@@ -467,6 +491,9 @@ public:
 
 #if ENABLE(TOUCH_EVENTS) && !ENABLE(IOS_TOUCH_EVENTS)
     Deque<QueuedTouchEvents> touchEventQueue;
+#endif
+#if ENABLE(COORDINATED_TOUCH_EVENTS)
+    OptionSet<WebCore::TouchAction> touchActions { WebCore::TouchAction::Auto };
 #endif
 
 #if ENABLE(WRITING_TOOLS)

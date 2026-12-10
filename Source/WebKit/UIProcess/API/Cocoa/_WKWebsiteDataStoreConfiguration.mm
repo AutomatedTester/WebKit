@@ -730,6 +730,23 @@ NODELETE static WebKit::UnifiedOriginStorageLevel toUnifiedOriginStorageLevel(_W
 #endif
 }
 
+- (BOOL)isBuiltInNotificationsEnabled
+{
+#if ENABLE(WEB_PUSH_NOTIFICATIONS)
+    return _configuration->isBuiltInNotificationsEnabled();
+#else
+    return NO;
+#endif
+}
+
+- (void)setIsBuiltInNotificationsEnabled:(BOOL)enabled
+{
+    UNUSED_PARAM(enabled);
+#if ENABLE(WEB_PUSH_NOTIFICATIONS)
+    _configuration->setIsBuiltInNotificationsEnabled(enabled);
+#endif
+}
+
 - (NSUInteger)testSpeedMultiplier
 {
     return _configuration->testSpeedMultiplier();
@@ -976,6 +993,16 @@ NODELETE static WebKit::UnifiedOriginStorageLevel toUnifiedOriginStorageLevel(_W
 - (void)setQualifiedServerTrustDebugEnabledForTesting:(BOOL)enabled
 {
     _configuration->setQualifiedServerTrustDebugEnabledForTesting(enabled);
+}
+
+- (BOOL)isolatedSiteStoreUserSignalsEnabled
+{
+    return _configuration->isolatedSiteStoreUserSignalsEnabled();
+}
+
+- (void)setIsolatedSiteStoreUserSignalsEnabled:(BOOL)enabled
+{
+    _configuration->setIsolatedSiteStoreUserSignalsEnabled(enabled);
 }
 
 - (NSUUID *)identifier

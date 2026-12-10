@@ -124,8 +124,8 @@ void RenderScrollbarPart::computeScrollbarWidth()
     setBorderBoxWidth(std::max(minWidth, std::min(maxWidth, width)));
     
     // Buttons and track pieces can all have margins along the axis of the scrollbar. 
-    m_marginBox.setLeft(usedStyle().marginLeft(0_lu).value_or(0_lu));
-    m_marginBox.setRight(usedStyle().marginRight(0_lu).value_or(0_lu));
+    m_marginBox.setLeft(usedStyle().marginLeft(0_lu).valueOrZero());
+    m_marginBox.setRight(usedStyle().marginRight(0_lu).valueOrZero());
 }
 
 void RenderScrollbarPart::computeScrollbarHeight()
@@ -140,19 +140,25 @@ void RenderScrollbarPart::computeScrollbarHeight()
     setBorderBoxHeight(std::max(minHeight, std::min(maxHeight, height)));
 
     // Buttons and track pieces can all have margins along the axis of the scrollbar. 
-    m_marginBox.setTop(usedStyle().marginTop(0_lu).value_or(0_lu));
-    m_marginBox.setBottom(usedStyle().marginBottom(0_lu).value_or(0_lu));
+    m_marginBox.setTop(usedStyle().marginTop(0_lu).valueOrZero());
+    m_marginBox.setBottom(usedStyle().marginBottom(0_lu).valueOrZero());
 }
 
 void RenderScrollbarPart::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
 {
     RenderBlock::styleDidChange(diff, oldStyle);
-    setInline(false);
-    clearPositionedState();
-    setFloating(false);
     setHasNonVisibleOverflow(false);
     if (oldStyle && m_scrollbar && m_part != NoPart && diff >= Style::DifferenceResult::Repaint)
         m_scrollbar->theme().invalidatePart(protect(*m_scrollbar), m_part);
+}
+
+void RenderScrollbarPart::updateFromStyle()
+{
+    RenderBlock::updateFromStyle();
+    // Scrollbar parts are laid out and painted by their scrollbar, so they are never inline, floating or positioned.
+    setInline(false);
+    clearPositionedState();
+    setFloating(false);
 }
 
 void RenderScrollbarPart::imageChanged(const Style::Image& image, const IntRect* rect)

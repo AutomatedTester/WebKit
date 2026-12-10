@@ -56,7 +56,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "SuperSampler.h"
 #include "YarrJITRegisters.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 void SpeculativeJIT::boxInt52(GPRReg sourceGPR, GPRReg targetGPR, DataFormat format)
 {
@@ -4525,16 +4525,7 @@ void SpeculativeJIT::compile(Node* node)
     case ToNumber: {
         switch (node->child1().useKind()) {
         case StringUse: {
-            SpeculateCellOperand argument(this, node->child1());
-            GPRReg argumentGPR = argument.gpr();
-            speculateString(node->child1(), argumentGPR);
-
-            flushRegisters();
-            GPRFlushedCallResult result(this);
-            GPRReg resultGPR = result.gpr();
-            callOperation(operationToNumberString, resultGPR, LinkableConstant::globalObject(*this, node), argumentGPR);
-
-            jsValueResult(resultGPR, node);
+            compileToNumberString(node);
             break;
         }
         case UntypedUse: {
@@ -7230,7 +7221,7 @@ void SpeculativeJIT::compileGetById(Node* node, AccessType accessType)
 {
     ASSERT(accessType == AccessType::GetById || accessType == AccessType::GetByIdDirect);
     CacheType cacheType = CacheType::GetByIdSelf;
-    if (node->cacheableIdentifier() == vm().propertyNames->length)
+    if (node->cacheableIdentifier() == Identifiers::lengthAtom())
         cacheType = CacheType::ArrayLength;
     else if (accessType == AccessType::GetById)
         cacheType = node->cacheType();
@@ -8816,24 +8807,41 @@ void SpeculativeJIT::unboxNumberAsDouble(Node* node, FPRReg boxedFPR, FPRReg res
 {
     ASSERT(boxedFPR != resultFPR);
 
-    move64ToDouble(TrustedImm64(std::bit_cast<uint64_t>(JSValue::DoubleEncodeOffset)), resultFPR);
-    sub64(boxedFPR, resultFPR, resultFPR);
-    JumpList doneCases;
-    doneCases.append(branchIfNotNaN(resultFPR));
+    if (!m_compileOkay)
+        return;
 
-    moveDoubleTo64(boxedFPR, scratchGPR);
-    speculationCheck(BadType, JSValueSource { }, node, branchIfNotNumber(scratchGPR));
-    doneCases.append(branchIfNotInt32(scratchGPR));
-    convertInt32ToDouble(scratchGPR, resultFPR);
+    move64ToDouble(GPRInfo::numberTagRegister, resultFPR);
+    add64(boxedFPR, resultFPR, resultFPR);
 
-    doneCases.link(this);
+    Jump fuzzJump = emitOSRExitFuzzCheck();
+    Jump notDouble = branchIfNaN(resultFPR);
+    OSRExitJumpPlaceholder notNumber = speculationCheck(BadType, JSValueSource { }, node);
+    Label done = label();
+    addSlowPathGeneratorLambda([=, this] {
+        notDouble.link(this);
+        moveDoubleTo64(boxedFPR, scratchGPR);
+        Jump notInt32 = branchIfNotInt32(scratchGPR);
+        convertInt32ToDouble(scratchGPR, resultFPR);
+        jump().linkTo(done, this);
+
+        notInt32.link(this);
+        JumpList notNumberJumps(branchIfNotNumber(scratchGPR));
+        if (fuzzJump.isSet())
+            notNumberJumps.append(fuzzJump);
+        notNumber.fill(this, notNumberJumps);
+        jump().linkTo(done, this);
+    });
 }
 
-void SpeculativeJIT::boxDoubleAsDouble(FPRReg inputFPR, FPRReg resultFPR)
+void SpeculativeJIT::boxDoubleAsDouble(Edge valueEdge, FPRReg inputFPR, FPRReg resultFPR)
 {
-    ASSERT(inputFPR != resultFPR);
-    move64ToDouble(TrustedImm64(std::bit_cast<uint64_t>(JSValue::DoubleEncodeOffset)), resultFPR);
-    add64(inputFPR, resultFPR, resultFPR);
+    ASSERT(inputFPR != fpTempRegister && resultFPR != fpTempRegister);
+    if (m_state.forNode(valueEdge).couldBeType(SpecDoubleImpureNaN)) {
+        purifyNaN(inputFPR, resultFPR);
+        inputFPR = resultFPR;
+    }
+    move64ToDouble(GPRInfo::numberTagRegister, fpTempRegister);
+    sub64(inputFPR, fpTempRegister, resultFPR);
 }
 
 void SpeculativeJIT::compileMapStorage(Node* node)
@@ -9942,7 +9950,7 @@ void SpeculativeJIT::emitRegExpMinimumLengthFilterGuards(std::optional<unsigned>
     slowCases.append(branchIfNotInt32(scratch1GPR));
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif
 

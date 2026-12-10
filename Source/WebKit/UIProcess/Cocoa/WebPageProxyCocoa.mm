@@ -65,6 +65,7 @@
 #import "WebContextMenuProxy.h"
 #import "WebEventModifier.h"
 #import "WebFrameProxy.h"
+#import "WebIconUtilities.h"
 #import "WebPageLoadTiming.h"
 #import "WebPageMessages.h"
 #import "WebPageProxyInternals.h"
@@ -80,10 +81,12 @@
 #import <WebCore/AXObjectCache.h>
 #import <WebCore/AppHighlight.h>
 #import <WebCore/ApplePayAMSUIRequest.h>
+#import <WebCore/AttachmentIcon.h>
 #import <WebCore/DictationAlternative.h>
 #import <WebCore/DragItem.h>
 #import <WebCore/GeometryUtilities.h>
 #import <WebCore/HighlightVisibility.h>
+#import <WebCore/ImageBuffer.h>
 #import <WebCore/LegacyWebArchive.h>
 #import <WebCore/LocalCurrentGraphicsContext.h>
 #import <WebCore/LocalFrameView.h>
@@ -168,8 +171,6 @@ SOFT_LINK_CLASS_OPTIONAL(AppleMediaServicesUI, AMSUIEngagementTask)
 
 namespace WebKit {
 using namespace WebCore;
-
-constexpr IntSize iconSize = IntSize(400, 400);
 
 void WebPageProxy::didGeneratePageLoadTiming(const WebPageLoadTiming& timing)
 {
@@ -614,7 +615,7 @@ bool WebPageProxy::scrollingUpdatesDisabledForTesting()
 
 #if ENABLE(DRAG_SUPPORT)
 
-void WebPageProxy::startDrag(IPC::Connection& connection, const DragItem& dragItem, ShareableBitmap::Handle&& dragImageHandle, const std::optional<NodeIdentifier>& nodeID, const std::optional<FrameIdentifier>& frameID)
+void WebPageProxy::startDrag(IPC::Connection& connection, const DragItem& dragItem, OptionSet<DragOperation> dragSourceOperationMask, ShareableBitmap::Handle&& dragImageHandle, const std::optional<NodeIdentifier>& nodeID, const std::optional<FrameIdentifier>& frameID)
 {
     auto& promisedAttachmentInfo = dragItem.promisedAttachmentInfo;
 #if ENABLE(ATTACHMENT_ELEMENT)
@@ -633,6 +634,7 @@ void WebPageProxy::startDrag(IPC::Connection& connection, const DragItem& dragIt
     }
 
     m_dragSourceFrameID = frameID;
+    m_dragSourceOperationMask = dragSourceOperationMask;
     if (RefPtr pageClient = this->pageClient())
         pageClient->startDrag(dragItem, WTF::move(dragImageHandle), nodeID, frameID);
 }
@@ -673,7 +675,8 @@ void WebPageProxy::platformCloneAttachment(Ref<API::Attachment>&& fromAttachment
     fromAttachment->cloneFileWrapperTo(toAttachment);
 }
 
-static RefPtr<WebCore::ShareableBitmap> convertPlatformImageToBitmap(CocoaImage *image, const WebCore::FloatSize& fittingSize)
+#if PLATFORM(MAC)
+static RefPtr<WebCore::NativeImage> convertPlatformImageToNativeImage(CocoaImage *image, const WebCore::FloatSize& fittingSize)
 {
     FloatSize originalThumbnailSize([image size]);
     if (originalThumbnailSize.isEmpty())
@@ -682,30 +685,29 @@ static RefPtr<WebCore::ShareableBitmap> convertPlatformImageToBitmap(CocoaImage 
     auto resultRect = roundedIntRect(largestRectWithAspectRatioInsideRect(originalThumbnailSize.aspectRatio(), { { }, fittingSize }));
     resultRect.setLocation({ });
 
-    auto bitmap = WebCore::ShareableBitmap::create({ resultRect.size() });
-    if (!bitmap)
+    RefPtr imageBuffer = ImageBuffer::create(resultRect.size(), RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, ColorSpace::SRGB(), PixelFormat::BGRA8);
+    if (!imageBuffer)
         return nullptr;
 
-    auto graphicsContext = bitmap->createGraphicsContext();
-    if (!graphicsContext)
-        return nullptr;
+    {
+        LocalCurrentGraphicsContext savedContext(imageBuffer->context());
+        [image drawInRect:resultRect];
+    }
 
-    LocalCurrentGraphicsContext savedContext(*graphicsContext);
-    [image drawInRect:resultRect];
-
-    return bitmap;
+    return ImageBuffer::sinkIntoNativeImage(WTF::move(imageBuffer));
 }
-
-RefPtr<WebCore::ShareableBitmap> WebPageProxy::iconForAttachment(const String& fileExtension, const String& contentType, const String& title, FloatSize& size)
-{
-#if PLATFORM(IOS_FAMILY)
-    auto iconAndSize = RenderThemeIOS::iconForAttachment(fileExtension, contentType, title);
-#else
-    auto iconAndSize = RenderThemeMac::iconForAttachment(fileExtension, contentType, title);
 #endif
-    auto icon = iconAndSize.icon;
-    size = iconAndSize.size;
-    return convertPlatformImageToBitmap(icon.get(), iconSize);
+
+void WebPageProxy::iconForAttachment(const AttachmentIconRequest& request, CompletionHandler<void(AttachmentIcon&&)>&& completionHandler)
+{
+    WebKit::iconForAttachment(request.fileExtension, request.contentType, request.title, request.size, deviceScaleFactor(), [fittingSize = request.size, completionHandler = WTF::move(completionHandler)](RetainPtr<CGImageRef>&& cgImage) mutable {
+        RefPtr image = NativeImage::create(WTF::move(cgImage));
+        if (!image || image->size().isEmpty())
+            return completionHandler({ nullptr, fittingSize });
+
+        auto size = largestRectWithAspectRatioInsideRect(FloatSize(image->size()).aspectRatio(), { { }, fittingSize }).size();
+        completionHandler({ WTF::move(image), size });
+    });
 }
 
 #endif // ENABLE(ATTACHMENT_ELEMENT)
@@ -906,20 +908,38 @@ void WebPageProxy::Internals::didResumeSpeaking(WebCore::PlatformSpeechSynthesis
 
 void WebPageProxy::Internals::speakingErrorOccurred(WebCore::PlatformSpeechSynthesisUtterance&)
 {
+    RefPtr process = speechSynthesisData().processSpeaking;
+    if (!process)
+        return;
+
     Ref protectedPage = page.get();
-    protect(protectedPage->legacyMainFrameProcess())->send(Messages::WebPage::SpeakingErrorOccurred(), protectedPage->webPageIDInMainFrameProcess());
+    auto webPageID = protectedPage->webPageIDInProcess(*process);
+    if (!protectedPage->hasWebPageInProcess(*process, webPageID))
+        return;
+
+    process->send(Messages::WebPage::SpeakingErrorOccurred(), webPageID);
 }
 
 void WebPageProxy::Internals::boundaryEventOccurred(WebCore::PlatformSpeechSynthesisUtterance&, WebCore::SpeechBoundary speechBoundary, unsigned charIndex, unsigned charLength)
 {
+    RefPtr process = speechSynthesisData().processSpeaking;
+    if (!process)
+        return;
+
     Ref protectedPage = page.get();
-    protect(protectedPage->legacyMainFrameProcess())->send(Messages::WebPage::BoundaryEventOccurred(speechBoundary == WebCore::SpeechBoundary::SpeechWordBoundary, charIndex, charLength), protectedPage->webPageIDInMainFrameProcess());
+    auto webPageID = protectedPage->webPageIDInProcess(*process);
+    if (!protectedPage->hasWebPageInProcess(*process, webPageID))
+        return;
+
+    process->send(Messages::WebPage::BoundaryEventOccurred(speechBoundary == WebCore::SpeechBoundary::SpeechWordBoundary, charIndex, charLength), webPageID);
 }
 
 void WebPageProxy::Internals::voicesDidChange()
 {
     Ref protectedPage = page.get();
-    protect(protectedPage->legacyMainFrameProcess())->send(Messages::WebPage::VoicesDidChange(), protectedPage->webPageIDInMainFrameProcess());
+    protectedPage->forEachWebContentProcess([](auto& process, auto pageID) {
+        process.send(Messages::WebPage::VoicesDidChange(), pageID);
+    });
 }
 
 #endif // ENABLE(SPEECH_SYNTHESIS)
@@ -1012,21 +1032,13 @@ void WebPageProxy::exitExternalPlayback()
 
 #if ENABLE(ATTACHMENT_ELEMENT) && PLATFORM(MAC)
 
-bool WebPageProxy::updateIconForDirectory(NSFileWrapper *fileWrapper, const String& identifier, WebProcessProxy& process, WebCore::PageIdentifier pageID)
+RefPtr<NativeImage> WebPageProxy::iconForDirectory(NSFileWrapper *fileWrapper, const FloatSize& size)
 {
     RetainPtr image = [fileWrapper icon];
     if (!image)
-        return false;
+        return nullptr;
 
-    auto convertedImage = convertPlatformImageToBitmap(image.get(), iconSize);
-    if (!convertedImage)
-        return false;
-
-    auto handle = convertedImage->createHandle();
-    if (!handle)
-        return false;
-    process.send(Messages::WebPage::UpdateAttachmentIcon(identifier, WTF::move(handle), iconSize), pageID);
-    return true;
+    return convertPlatformImageToNativeImage(image.get(), size.scaled(deviceScaleFactor()));
 }
 
 #endif
@@ -2224,7 +2236,7 @@ static bool validateFrameIdentifiersForAttributedStringCollection(FrameIdentifie
         return false;
     };
 
-    for (auto identifier : frameIdentifiers) {
+    for (auto identifier : borrow(frameIdentifiers)) {
         if (identifier == rootFrameIdentifier)
             continue;
 
@@ -2256,7 +2268,7 @@ void WebPageProxy::getAttributedStringsForRemoteFrames(IPC::Connection& connecti
     HashMap<Ref<WebProcessProxy>, Vector<FrameIdentifier>> processFrames;
     HashSet<FrameIdentifier> expandedSubframes;
     HashSet<FrameIdentifier> collectedFrames;
-    for (auto frameIdentifier : frameIdentifiers) {
+    for (auto frameIdentifier : borrow(frameIdentifiers)) {
         RefPtr selectedSubframe = WebFrameProxy::webFrame(frameIdentifier);
         if (!selectedSubframe || selectedSubframe->page() != this)
             continue;
@@ -2756,17 +2768,18 @@ void WebPageProxy::potentialTapAtPosition(std::optional<WebCore::FrameIdentifier
     hideValidationMessage();
     if (!remoteFrameID)
         internals().potentialTap = Internals::PotentialTap { requestID };
-    sendWithAsyncReplyToProcessContainingFrame(remoteFrameID, Messages::WebPage::PotentialTapAtPosition(remoteFrameID, requestID, position, shouldRequestMagnificationInformation, inputSource), Messages::WebPage::PotentialTapAtPosition::Reply { [weakThis = WeakPtr { *this }, shouldRequestMagnificationInformation, requestID, inputSource](auto data) {
-        if (!data)
-            return;
+    sendWithAsyncReplyToProcessContainingFrame(remoteFrameID, Messages::WebPage::PotentialTapAtPosition(remoteFrameID, requestID, position, shouldRequestMagnificationInformation, inputSource), ReplyWithConnection<Messages::WebPage::PotentialTapAtPosition> { [weakThis = WeakPtr { *this }, remoteFrameID, shouldRequestMagnificationInformation, requestID, inputSource](IPC::Connection* connection, std::optional<WebCore::RemoteUserInputEventData> data) {
         RefPtr protectedThis = weakThis.get();
-        if (!protectedThis)
+        if (!protectedThis || !data)
+            return;
+        RefPtr targetFrame = protectedThis->frameForRemoteUserInputEventRedispatch(connection, remoteFrameID, data->targetFrameID);
+        if (!targetFrame)
             return;
         auto& potentialTap = protectedThis->internals().potentialTap;
         if (!potentialTap || potentialTap->identifier != requestID)
             return;
-        potentialTap->forwardedFrameIDs.append(data->targetFrameID);
-        protectedThis->potentialTapAtPosition(data->targetFrameID, FloatPoint(data->transformedPoint), shouldRequestMagnificationInformation, requestID, inputSource);
+        potentialTap->forwardedFrameIDs.append(targetFrame->frameID());
+        protectedThis->potentialTapAtPosition(targetFrame->frameID(), FloatPoint(data->transformedPoint), shouldRequestMagnificationInformation, requestID, inputSource);
     } });
 }
 
@@ -2778,13 +2791,17 @@ void WebPageProxy::commitPotentialTap(std::optional<WebCore::FrameIdentifier> re
     if (auto& potentialTap = internals().potentialTap; !remoteFrameID && potentialTap)
         potentialTap->isCommitted = true;
 
-    sendWithAsyncReplyToProcessContainingFrame(remoteFrameID, Messages::WebPage::CommitPotentialTap(remoteFrameID, modifiers, layerTreeTransactionIdAtLastTouchStart, pointerId, completesDoubleClick), Messages::WebPage::CommitPotentialTap::Reply { [weakThis = WeakPtr { *this }, modifiers, layerTreeTransactionIdAtLastTouchStart, pointerId, completesDoubleClick](auto targetFrameID) {
-        if (!targetFrameID)
-            return;
+    sendWithAsyncReplyToProcessContainingFrame(remoteFrameID, Messages::WebPage::CommitPotentialTap(remoteFrameID, modifiers, layerTreeTransactionIdAtLastTouchStart, pointerId, completesDoubleClick), ReplyWithConnection<Messages::WebPage::CommitPotentialTap> { [weakThis = WeakPtr { *this }, remoteFrameID, modifiers, layerTreeTransactionIdAtLastTouchStart, pointerId, completesDoubleClick](IPC::Connection* connection, std::optional<WebCore::FrameIdentifier> targetFrameID) {
         RefPtr protectedThis = weakThis.get();
-        if (!protectedThis)
+        if (!protectedThis || !targetFrameID)
             return;
-        protectedThis->commitPotentialTap(targetFrameID, modifiers, layerTreeTransactionIdAtLastTouchStart, pointerId, completesDoubleClick);
+        RefPtr targetFrame = protectedThis->frameForRemoteUserInputEventRedispatch(connection, remoteFrameID, *targetFrameID);
+        if (!targetFrame) {
+            // The replying process has already dropped its potential tap, so no process will end this one.
+            protectedThis->commitPotentialTapFailed();
+            return;
+        }
+        protectedThis->commitPotentialTap(targetFrame->frameID(), modifiers, layerTreeTransactionIdAtLastTouchStart, pointerId, completesDoubleClick);
     } });
 }
 
@@ -2835,13 +2852,14 @@ void WebPageProxy::handleDoubleTapForDoubleClickAtPointInFrame(std::optional<Web
 
     frame->notifyActivated(MonotonicTime::now());
 
-    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::HandleDoubleTapForDoubleClickAtPoint(frameID, point, modifiers, layerTreeTransactionIdAtLastInteractionStart, inputSource, syntheticClickType), Messages::WebPage::HandleDoubleTapForDoubleClickAtPoint::Reply { [weakThis = WeakPtr { *this }, modifiers, layerTreeTransactionIdAtLastInteractionStart, inputSource, syntheticClickType](auto remoteUserInputEventData) {
-        if (!remoteUserInputEventData)
+    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::HandleDoubleTapForDoubleClickAtPoint(frameID, point, modifiers, layerTreeTransactionIdAtLastInteractionStart, inputSource, syntheticClickType), ReplyWithConnection<Messages::WebPage::HandleDoubleTapForDoubleClickAtPoint> { [weakThis = WeakPtr { *this }, frameID, modifiers, layerTreeTransactionIdAtLastInteractionStart, inputSource, syntheticClickType](IPC::Connection* connection, std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData) {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis || !remoteUserInputEventData)
             return;
-        RefPtr protectedThis = weakThis.get();
-        if (!protectedThis)
+        RefPtr targetFrame = protectedThis->frameForRemoteUserInputEventRedispatch(connection, frameID, remoteUserInputEventData->targetFrameID);
+        if (!targetFrame)
             return;
-        protectedThis->handleDoubleTapForDoubleClickAtPointInFrame(remoteUserInputEventData->targetFrameID, roundedIntPoint(FloatPoint { remoteUserInputEventData->transformedPoint }), modifiers, layerTreeTransactionIdAtLastInteractionStart, inputSource, syntheticClickType);
+        protectedThis->handleDoubleTapForDoubleClickAtPointInFrame(targetFrame->frameID(), roundedIntPoint(FloatPoint { remoteUserInputEventData->transformedPoint }), modifiers, layerTreeTransactionIdAtLastInteractionStart, inputSource, syntheticClickType);
     } });
 }
 

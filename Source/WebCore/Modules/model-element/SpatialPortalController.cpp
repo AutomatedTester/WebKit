@@ -35,6 +35,8 @@
 #include "Document.h"
 #include "DocumentEventLoop.h"
 #include "DocumentPage.h"
+#include "Editor.h"
+#include "EditorClient.h"
 #include "Element.h"
 #include "ElementInlines.h"
 #include "EnvironmentMapLoader.h"
@@ -42,12 +44,15 @@
 #include "EventListener.h"
 #include "EventLoop.h"
 #include "EventNames.h"
+#include "FrameSelection.h"
 #include "GraphicsLayer.h"
 #include "HTMLModelElement.h"
 #include "IntersectionObserver.h"
 #include "IntersectionObserverCallback.h"
 #include "IntersectionObserverEntry.h"
 #include "KeyframeEffectStack.h"
+#include "LocalFrame.h"
+#include "LocalFrameInlines.h"
 #include "Logging.h"
 #include "Model.h"
 #include "ModelPlayer.h"
@@ -63,6 +68,7 @@
 #include "RenderElementStyleInlines.h"
 #include "RenderLayer.h"
 #include "RenderLayerBacking.h"
+#include "RenderLayerCompositor.h"
 #include "RenderLayerModelObject.h"
 #include "ResourceError.h"
 #include "SharedBuffer.h"
@@ -80,6 +86,10 @@
 #include <wtf/RefCounted.h>
 #include <wtf/Vector.h>
 #include <wtf/text/MakeString.h>
+
+#if ENABLE(TOUCH_EVENTS)
+#include "TouchEvent.h"
+#endif
 
 #if ENABLE(CONNECTED_VOLUMETRIC_SCENE)
 #include "Chrome.h"
@@ -107,7 +117,7 @@ public:
 
 private:
     explicit SpatialPortalEventListener(SpatialPortalController& controller)
-        : EventListener(EventListener::CPPEventListenerType)
+        : EventListener(EventListener::SpatialPortalEventListenerType)
         , m_controller(controller)
     { }
 
@@ -350,6 +360,7 @@ void SpatialPortalController::unregisterChildModel(HTMLModelElement& model)
         player->unload(nodeID);
 
     scheduleAnchorUpdate();
+    updateSelectionOcclusionState();
 
     if (m_hostedModels.isEmpty()) {
 #if ENABLE(CONNECTED_VOLUMETRIC_SCENE)
@@ -372,6 +383,7 @@ void SpatialPortalController::registerChildModel(HTMLModelElement& model)
 
     observePortalVisibility();
     scheduleAnchorUpdate();
+    updateSelectionOcclusionState();
 
     model.visibilityStateChanged();
 }
@@ -396,7 +408,7 @@ void SpatialPortalController::loadChildModelIfReady(HTMLModelElement& model)
     auto nodeID = model.nodeIdentifier();
 
     RefPtr modelData = model.model();
-    if (!modelData) {
+    if (!modelData || !model.renderOrDisplayContentsStyle()) {
         unloadChildModel(nodeID);
         return;
     }
@@ -610,6 +622,7 @@ void SpatialPortalController::updatePortalTransform(const RenderBox& box)
 
     if (RefPtr player = m_modelPlayer)
         player->setPortalTransform(m_portalTransform);
+    notifySelectionProjectionChanged();
 }
 
 void SpatialPortalController::setPortalAction(PortalActionKind kind)
@@ -635,12 +648,15 @@ void SpatialPortalController::updatePromotedChildren(Vector<PortalPromotedChild>
 
     bool hadPromotedChildren = !m_promotedChildren.isEmpty();
     m_promotedChildren = WTF::move(children);
+    for (auto& child : m_promotedChildren)
+        m_previouslyPromotedChildRoots.add(child.rootNodeID);
     scheduleAnchorUpdate();
 
     if (!m_promotedChildren.isEmpty()) {
         if (!hadPromotedChildren)
             observePortalVisibility();
         pushPromotedChildrenToPlayer();
+        notifySelectionProjectionChanged();
         return;
     }
 
@@ -693,13 +709,140 @@ static RenderLayer* layerForNode(NodeIdentifier nodeID)
 
 void SpatialPortalController::hostedPromotedChildrenDidChange()
 {
+    auto roots = promotedChildRoots();
+    m_previouslyPromotedChildRoots.removeIf([&](auto rootNodeID) {
+        CheckedPtr layer = layerForNode(rootNodeID);
+        auto* backing = layer && !layer->renderer().renderTreeBeingDestroyed() ? layer->backing() : nullptr;
+        if (!backing)
+            return !roots.contains(rootNodeID);
+
+        backing->updateIsHostedInSpatialPortalScene();
+        return !roots.contains(rootNodeID) && !backing->graphicsLayer()->isHostedInSpatialPortalScene();
+    });
+
+    updateSelectionOcclusionState();
+    notifySelectionProjectionChanged();
+}
+
+void SpatialPortalController::notifySelectionProjectionChanged()
+{
     RefPtr element = m_portalElement;
-    CheckedPtr renderer = element ? dynamicDowncast<RenderLayerModelObject>(element->renderer()) : nullptr;
-    if (!renderer || renderer->renderTreeBeingDestroyed() || !renderer->isComposited())
+    if (!element)
         return;
 
-    if (auto* backing = renderer->layer()->backing())
-        backing->updateHostedPromotedChildren();
+    RefPtr frame = element->document().frame();
+    if (!frame)
+        return;
+
+    const auto& selection = frame->selection().selection();
+    RefPtr anchorNode = selection.start().anchorNode();
+    if (!anchorNode)
+        anchorNode = selection.anchor().anchorNode();
+    if (!anchorNode || !element->isShadowIncludingInclusiveAncestorOf(anchorNode.get()))
+        return;
+
+    frame->selection().setCaretRectNeedsUpdate();
+    if (auto* client = frame->editor().client())
+        client->respondToChangedSelection(frame.get());
+}
+
+void SpatialPortalController::setSelectedPromotedChild(std::optional<NodeIdentifier> rootNodeID)
+{
+    if (m_selectedPromotedChild == rootNodeID)
+        return;
+
+    m_selectedPromotedChild = rootNodeID;
+    updateSelectionOcclusionState();
+}
+
+bool SpatialPortalController::isNodeInSpatialPortal(const Node& node)
+{
+    CheckedPtr renderer = node.renderer();
+    if (!renderer)
+        return false;
+
+    for (CheckedPtr layer = renderer->enclosingLayer(); layer; layer = layer->parent()) {
+        if (RefPtr element = layer->renderer().element(); element && element->spatialPortalController())
+            return true;
+    }
+    return false;
+}
+
+void SpatialPortalController::updateActiveSelection(const VisibleSelection& selection, WeakPtr<SpatialPortalController>& activePortal)
+{
+#if PLATFORM(IOS_FAMILY)
+    auto findPortalAndPromotedChild = [](Node* node) -> std::pair<CheckedPtr<SpatialPortalController>, std::optional<NodeIdentifier>> {
+        if (!node)
+            return { nullptr, std::nullopt };
+
+        if (CheckedPtr renderer = node->renderer()) {
+            if (CheckedPtr enclosingLayer = renderer->enclosingLayer()) {
+                if (CheckedPtr promotedChild = RenderLayerCompositor::promotedSpatialPortalChildForLayer(*enclosingLayer)) {
+                    CheckedPtr portalLayer = RenderLayerCompositor::spatialPortalForPromotedChild(*promotedChild);
+                    RefPtr portalElement = portalLayer ? portalLayer->renderer().element() : nullptr;
+                    CheckedPtr controller = portalElement ? portalElement->spatialPortalController() : nullptr;
+                    if (RefPtr promotedElement = promotedChild->renderer().element(); controller && promotedElement)
+                        return { controller, promotedElement->nodeIdentifier() };
+                }
+            }
+        }
+
+        Vector<Ref<Element>, 8> ancestors;
+        RefPtr current = dynamicDowncast<Element>(node);
+        if (!current)
+            current = node->parentElementInComposedTree();
+        while (current) {
+            if (CheckedPtr controller = current->spatialPortalController()) {
+                for (auto& ancestor : ancestors) {
+                    auto nodeID = ancestor->nodeIdentifier();
+                    if (controller->hostsPromotedChild(nodeID))
+                        return { controller, nodeID };
+                }
+                return { nullptr, std::nullopt };
+            }
+            ancestors.append(*current);
+            current = current->parentElementInComposedTree();
+        }
+        return { nullptr, std::nullopt };
+    };
+
+    CheckedPtr<SpatialPortalController> newController;
+    std::optional<NodeIdentifier> selectedChildNodeID;
+    if (selection.isRange() || (selection.isCaret() && selection.isContentEditable())) {
+        RefPtr anchorNode = selection.start().anchorNode();
+        if (!anchorNode)
+            anchorNode = selection.anchor().anchorNode();
+        std::tie(newController, selectedChildNodeID) = findPortalAndPromotedChild(anchorNode.get());
+        if (newController && selection.isRange()) {
+            auto [endController, endChildNodeID] = findPortalAndPromotedChild(selection.end().anchorNode());
+            if (endController != newController || endChildNodeID != selectedChildNodeID)
+                selectedChildNodeID = std::nullopt;
+        }
+    }
+
+    if (activePortal.get() != newController.get()) {
+        if (CheckedPtr previousController = activePortal)
+            previousController->setSelectedPromotedChild(std::nullopt);
+        activePortal = newController.get();
+    }
+
+    if (newController)
+        newController->setSelectedPromotedChild(selectedChildNodeID);
+#else
+    UNUSED_PARAM(selection);
+    UNUSED_PARAM(activePortal);
+#endif
+}
+
+void SpatialPortalController::updateSelectionOcclusionState()
+{
+    RefPtr player = m_modelPlayer;
+    if (!player)
+        return;
+
+    bool hasHostedSelectedChild = m_selectedPromotedChild && hostsPromotedChild(*m_selectedPromotedChild);
+    bool hasPotentialOccluders = !m_hostedModels.isEmpty() || promotedChildRoots().size() > 1;
+    player->setSelectedPortalPromotedChild((hasHostedSelectedChild && hasPotentialOccluders) ? m_selectedPromotedChild : std::nullopt);
 }
 
 void SpatialPortalController::promotedChildDidPaint()
@@ -785,7 +928,7 @@ std::optional<TransformationMatrix> SpatialPortalController::anchoredPromotedChi
     return projection;
 }
 
-bool SpatialPortalController::canHostPromotedChild(RenderLayerModelObject& renderer)
+bool SpatialPortalController::canHostPromotedChild(const RenderLayerModelObject& renderer)
 {
     if (renderer.isTransparent() || renderer.hasMask() || renderer.hasClip() || renderer.hasClipPath() || renderer.hasFilter() || renderer.hasBackdropFilter() || renderer.hasBlendMode() || renderer.hasReflection())
         return false;
@@ -809,7 +952,7 @@ static bool canFlattenThroughGraphicsLayer(const GraphicsLayer& layer)
     return !layer.masksToBounds() && !layer.maskLayer() && layer.opacity() == 1 && layer.filters().isEmpty() && layer.backdropFilters().isEmpty() && layer.boundsOrigin().isZero();
 }
 
-static TransformationMatrix transformInParentGraphicsLayer(const GraphicsLayer& layer, const TransformationMatrix* customTransform)
+static TransformationMatrix transformInParentGraphicsLayer(const GraphicsLayer& layer, const TransformationMatrix* customTransform, bool ignoresParentPerspective)
 {
     TransformationMatrix transform { layer.position().x(), layer.position().y() };
 
@@ -822,7 +965,7 @@ static TransformationMatrix transformInParentGraphicsLayer(const GraphicsLayer& 
         transform.translate3d(-anchorPoint.x(), -anchorPoint.y(), -anchorPoint.z());
     }
 
-    if (RefPtr parent = layer.parent(); parent && parent->hasNonIdentityChildrenTransform()) {
+    if (RefPtr parent = layer.parent(); parent && !ignoresParentPerspective && parent->hasNonIdentityChildrenTransform()) {
         FloatPoint3D parentAnchorPoint = parent->anchorPoint();
         parentAnchorPoint.scale(parent->size().width(), parent->size().height(), 1);
         transform.translateRight3d(-parentAnchorPoint.x(), -parentAnchorPoint.y(), -parentAnchorPoint.z());
@@ -850,6 +993,15 @@ std::optional<TransformationMatrix> SpatialPortalController::transformForHostedL
     CheckedPtr nextCompositedAncestor = layer.ancestorCompositingLayer();
     TransformationMatrix layerToPromotedChild;
 
+    RefPtr<GraphicsLayer> outermostFlatteningLayer;
+    for (RefPtr current = graphicsLayer->parent(); current; current = current->parent()) {
+        if (!current->preserves3D())
+            outermostFlatteningLayer = current;
+        if (current == promotedChildGraphicsLayer)
+            break;
+    }
+    bool parentIsInSpatialContext = !outermostFlatteningLayer;
+
     while (graphicsLayer != promotedChildGraphicsLayer) {
         RefPtr parent = graphicsLayer->parent();
         if (!parent)
@@ -862,9 +1014,11 @@ std::optional<TransformationMatrix> SpatialPortalController::transformForHostedL
                 *isAnimating = true;
         }
 
-        layerToPromotedChild = transformInParentGraphicsLayer(*graphicsLayer, animatedTransform ? &*animatedTransform : nullptr) * layerToPromotedChild;
+        layerToPromotedChild = transformInParentGraphicsLayer(*graphicsLayer, animatedTransform ? &*animatedTransform : nullptr, parentIsInSpatialContext) * layerToPromotedChild;
         if (!parent->preserves3D())
             layerToPromotedChild.flatten();
+        if (parent == outermostFlatteningLayer)
+            parentIsInSpatialContext = true;
 
         owner = nullptr;
         if (nextCompositedAncestor && nextCompositedAncestor->backing() && parent == nextCompositedAncestor->backing()->graphicsLayer()) {
@@ -946,6 +1100,7 @@ bool SpatialPortalController::refreshPromotedChildTransforms()
     if (didChange) {
         if (RefPtr player = m_modelPlayer)
             player->setPortalPromotedChildren(m_promotedChildren);
+        notifySelectionProjectionChanged();
     }
 
     return isAnimating;
@@ -1159,11 +1314,52 @@ void SpatialPortalController::handleGestureEvent(Event& event)
 
     m_interactionGesture.handleEvent(*element, *player, event, [&](FloatPoint) {
         RefPtr target = dynamicDowncast<Element>(event.target());
-        if (target == element)
-            return true;
+        if (target != element) {
+            RefPtr model = dynamicDowncast<HTMLModelElement>(target);
+            if (!model || model->lastRegisteredPortalController() != this)
+                return false;
+        }
 
-        RefPtr model = dynamicDowncast<HTMLModelElement>(target);
-        return model && model->lastRegisteredPortalController() == this;
+#if ENABLE(TOUCH_EVENTS)
+        auto isTouchNearActiveSelectionHandle = [&] {
+            RefPtr touchEvent = dynamicDowncast<TouchEvent>(event);
+            if (!touchEvent)
+                return false;
+
+            RefPtr frame = element->document().frame();
+            if (!frame)
+                return false;
+
+            const auto& selection = frame->selection().selection();
+            RefPtr anchorNode = selection.start().anchorNode();
+            if (!anchorNode || !element->isShadowIncludingInclusiveAncestorOf(anchorNode.get()))
+                return false;
+
+            FloatPoint touchPoint(touchEvent->absoluteLocation());
+            auto isTouchNearCaretBounds = [&](const IntRect& caretBounds, float padding) {
+                if (caretBounds.isEmpty())
+                    return false;
+                FloatRect hitArea(caretBounds);
+                hitArea.inflate(padding);
+                return hitArea.contains(touchPoint);
+            };
+
+            static constexpr float selectionHandleHitTestPadding = 44;
+            static constexpr float caretHandleHitTestPadding = 32;
+            if (selection.isRange()) {
+                return isTouchNearCaretBounds(selection.visibleStart().absoluteCaretBounds(), selectionHandleHitTestPadding)
+                    || isTouchNearCaretBounds(selection.visibleEnd().absoluteCaretBounds(), selectionHandleHitTestPadding);
+            }
+            if (selection.isCaret() && selection.isContentEditable())
+                return isTouchNearCaretBounds(frame->selection().absoluteCaretBounds(), caretHandleHitTestPadding);
+            return false;
+        };
+
+        if (isTouchNearActiveSelectionHandle())
+            return false;
+#endif
+
+        return true;
     });
 }
 
@@ -1328,9 +1524,11 @@ LayoutSize SpatialPortalController::portalContentSize() const
     return { };
 }
 
-void SpatialPortalController::configureGraphicsLayer(GraphicsLayer& graphicsLayer, const Color& backgroundColor)
+void SpatialPortalController::configureGraphicsLayer(GraphicsLayer& graphicsLayer, const Color& backgroundColor, GraphicsLayer* selectionLayer, GraphicsLayer* selectionMaskLayer)
 {
     if (!hasPortalContent()) {
+        if (selectionLayer)
+            selectionLayer->setMaskLayer(nullptr);
         graphicsLayer.removeModelContents();
         return;
     }
@@ -1352,6 +1550,8 @@ void SpatialPortalController::configureGraphicsLayer(GraphicsLayer& graphicsLaye
         .presentationMode = m_presentationMode,
 #endif
     });
+    player->configurePortalSelectionLayers(selectionLayer, selectionMaskLayer);
+    updateSelectionOcclusionState();
 }
 
 void SpatialPortalController::sizeMayHaveChanged()
@@ -1665,7 +1865,11 @@ void SpatialPortalController::modelDidUpdatePortalTransform(ModelPlayer& player,
     if (&player != m_modelPlayer)
         return;
 
+    if (m_resolvedPortalTransform == transform)
+        return;
+
     m_resolvedPortalTransform = transform;
+    notifySelectionProjectionChanged();
 }
 
 // Mirrors HTMLModelElement::logWarning().

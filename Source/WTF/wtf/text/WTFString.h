@@ -55,8 +55,6 @@ WTF_EXPORT_PRIVATE float charactersToFloat(std::span<const char16_t>, size_t& pa
 
 template<bool isSpecialCharacter(char16_t), typename CharacterType, std::size_t Extent> NODELETE bool containsOnly(std::span<const CharacterType, Extent>);
 
-enum class TrailingZerosPolicy : bool { Keep, Truncate };
-
 class String final {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(String);
 public:
@@ -126,8 +124,6 @@ public:
 
     unsigned sizeInBytes() const { return m_impl ? m_impl->length() * (is8Bit() ? sizeof(Latin1Character) : sizeof(char16_t)) : 0; }
 
-    WTF_EXPORT_PRIVATE ASCIICString ascii() const;
-    WTF_EXPORT_PRIVATE Latin1CString latin1() const;
 
     char16_t codeUnitAt(unsigned index) const;
     char16_t operator[](unsigned index) const { return codeUnitAt(index); }
@@ -237,8 +233,6 @@ public:
 
     [[nodiscard]] WTF_EXPORT_PRIVATE String isolatedCopy() const &;
     [[nodiscard]] WTF_EXPORT_PRIVATE String isolatedCopy() &&;
-
-    NODELETE WTF_EXPORT_PRIVATE bool isSafeToSendToAnotherThread() const;
 
     // Prevent Strings from being implicitly convertable to bool as it will be ambiguous on any platform that
     // allows implicit conversion to another pointer type (e.g., Mac allows implicit conversion to NSString *).

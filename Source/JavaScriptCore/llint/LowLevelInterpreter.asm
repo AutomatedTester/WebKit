@@ -2307,7 +2307,6 @@ slowPathOp(throw_static_error)
 slowPathOp(typeof)
 slowPathOp(unreachable)
 slowPathOp(new_promise)
-slowPathOp(new_generator)
 slowPathOp(new_async_function_generator)
 
 macro llintSlowPathOp(opcodeName)
@@ -2322,10 +2321,6 @@ llintSlowPathOp(has_private_brand)
 llintSlowPathOp(del_by_id)
 llintSlowPathOp(del_by_val)
 llintSlowPathOp(create_lexical_environment)
-# FIXME: Suspension points with one or two live locals are a few percent slower here than the
-# op_put_to_scope / op_get_from_scope sequences they replace. Add a fast path for inline bit vectors.
-llintSlowPathOp(save_generator_locals)
-llintSlowPathOp(restore_generator_locals)
 llintSlowPathOp(create_direct_arguments)
 llintSlowPathOp(create_scoped_arguments)
 llintSlowPathOp(create_cloned_arguments)
@@ -2662,11 +2657,6 @@ end)
 
 
 llintOp(op_yield, OpYield, macro (unused, unused, unused)
-    notSupported()
-end)
-
-
-llintOp(op_create_generator_frame_environment, OpYield, macro (unused, unused, unused)
     notSupported()
 end)
 

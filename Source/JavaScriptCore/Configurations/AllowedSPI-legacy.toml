@@ -1,9 +1,14 @@
 # Longstanding SPI used by JavaScriptCore before we started auditing SPI use.
 # NEVER add to this list, only remove!
+#
+# Declarations cannot be added to this file without regenerating this guard
+# filter, which you should never do.
+no-new-additions-guard = '''
+AQ0G30Z3lhRRWx7MhtQj8fC3Fgdc3bSMfACcCUyuqmqrPYv69JUIN03k5apQygF3Nx/cwBhOXA==
+'''
 
 [[legacy]]
 selectors = [
-    { name = "_web_looksLikeIPAddress", class = "?" },
     { name = "matchedLanguagesFromAvailableLanguages:forPreferredLanguages:", class = "?" },
     { name = "minimizedLanguagesFromLanguages:", class = "?" },
 ]
@@ -17,7 +22,6 @@ symbols = [
     "SecTaskCopyValueForEntitlement",
     "SecTaskCreateFromSelf",
     "SecTaskCreateWithAuditToken",
-    "_CFProcessPath",
     "_CFXPCCreateCFObjectFromXPCMessage",
     "_CFXPCCreateXPCMessageWithCFObject",
     "_dyld_get_image_uuid",

@@ -73,7 +73,7 @@ class Git(mocks.Subprocess):
         try:
             self.executable = local.Git.executable()
         except (OSError, AssertionError):
-            self.executable = '/usr/bin/git'
+            self.executable = os.path.realpath('/usr/bin/git')
 
         with open(datafile or os.path.join(os.path.dirname(os.path.dirname(__file__)), 'git-repo.json')) as file:
             self.commits = json.load(file)
@@ -543,6 +543,10 @@ nothing to commit, working tree clean
                 cwd=self.path,
                 generator=lambda *args, **kwargs: self.pull(autostash=True),
             ), mocks.Subprocess.Route(
+                self.executable, 'rebase', '--fork-point', '--autostash', re.compile(r'refs/remotes/.+'),
+                cwd=self.path,
+                generator=lambda *args, **kwargs: self.pull(autostash=True),
+            ), mocks.Subprocess.Route(
                 self.executable, 'config', LIST_OPTION,
                 cwd=self.path,
                 generator=lambda *args, **kwargs:
@@ -997,6 +1001,17 @@ nothing to commit, working tree clean
             return mocks.ProcessCompletion(returncode=0, stdout='Updated 1 path from the index')
 
         commit = self.find(source)
+        if create and not force and source != something:
+            if not commit or something in self.commits:
+                return False
+            self.commits[something] = (self.commits[source][:] if source in self.commits else [])
+            self.commits[something].append(Commit.from_json(Commit.Encoder().default(commit)))
+            self.head = self.commits[something][-1]
+            setattr(self.head, 'bridge_commit', True)
+            self.head.branch = something
+            self.detached = False
+            return True
+
         if commit and source in self.commits:
             self.commits[something] = self.commits[source]
 

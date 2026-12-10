@@ -90,6 +90,7 @@
 #include "SecurityOrigin.h"
 #include "ServiceWorkerGlobalScope.h"
 #include "Settings.h"
+#include "WebAnimation.h"
 #include "WebConsoleAgent.h"
 #include "WebDebuggerAgent.h"
 #include "WebGLRenderingContextBase.h"
@@ -98,6 +99,7 @@
 #include "WorkerOrWorkletGlobalScope.h"
 #include <JavaScriptCore/ConsoleMessage.h>
 #include <JavaScriptCore/ConsoleTypes.h>
+#include <JavaScriptCore/IdentifiersFactory.h>
 #include <JavaScriptCore/InspectorDebuggerAgent.h>
 #include <JavaScriptCore/ScriptArguments.h>
 #include <JavaScriptCore/ScriptCallStack.h>
@@ -341,7 +343,7 @@ void InspectorInstrumentation::didRemoveDOMAttrImpl(InstrumentingAgents& instrum
 void InspectorInstrumentation::willInvalidateStyleAttrImpl(InstrumentingAgents& instrumentingAgents, Element& element)
 {
     if (CheckedPtr pageDOMDebuggerAgent = instrumentingAgents.enabledPageDOMDebuggerAgent())
-        pageDOMDebuggerAgent->willInvalidateStyleAttr(element);
+        pageDOMDebuggerAgent->willModifyDOMAttr(element);
     if (RefPtr frame = element.document().frame()) {
         if (CheckedPtr frameDOMDebuggerAgent = frame->inspectorController().instrumentingAgents().enabledFrameDOMDebuggerAgent())
             frameDOMDebuggerAgent->willModifyDOMAttr(element);
@@ -987,6 +989,13 @@ void InspectorInstrumentation::didLoadResourceFromMemoryCacheImpl(InstrumentingA
         networkProxy->didLoadResourceFromMemoryCache(loader, *cachedResource, url);
 }
 
+static String networkRequestId(InstrumentingAgents& instrumentingAgents, ResourceLoaderIdentifier identifier)
+{
+    if (CheckedPtr networkAgent = instrumentingAgents.enabledNetworkAgent())
+        return networkAgent->requestIdentifier(identifier);
+    return IdentifiersFactory::requestId(identifier.toUInt64());
+}
+
 void InspectorInstrumentation::didReceiveResourceResponseImpl(InstrumentingAgents& instrumentingAgents, ResourceLoaderIdentifier identifier, DocumentLoader* loader, const ResourceResponse& response, ResourceLoader* resourceLoader)
 {
     if (!instrumentingAgents.developerExtrasEnabled()) [[likely]]
@@ -997,7 +1006,7 @@ void InspectorInstrumentation::didReceiveResourceResponseImpl(InstrumentingAgent
     if (CheckedPtr networkProxy = instrumentingAgents.enabledNetworkProxy())
         networkProxy->didReceiveResponse(identifier, loader, response, resourceLoader);
     if (CheckedPtr consoleAgent = instrumentingAgents.webConsoleAgent())
-        consoleAgent->didReceiveResponse(identifier, response); // This should come AFTER resource notification, front-end relies on this.
+        consoleAgent->didReceiveResponse(networkRequestId(instrumentingAgents, identifier), response); // This should come AFTER resource notification, front-end relies on this.
 }
 
 void InspectorInstrumentation::didReceiveThreadableLoaderResponseImpl(InstrumentingAgents& instrumentingAgents, DocumentThreadableLoader& documentThreadableLoader, ResourceLoaderIdentifier identifier)
@@ -1022,17 +1031,25 @@ void InspectorInstrumentation::didFinishLoadingImpl(InstrumentingAgents& instrum
         networkProxy->didFinishLoading(identifier, loader, networkLoadMetrics, resourceLoader);
 }
 
-void InspectorInstrumentation::didFailLoadingImpl(InstrumentingAgents& instrumentingAgents, ResourceLoaderIdentifier identifier, DocumentLoader* loader, const ResourceError& error)
+void InspectorInstrumentation::didFailLoadingImpl(InstrumentingAgents& instrumentingAgents, ResourceLoaderIdentifier identifier, DocumentLoader* loader, const ResourceError& error, LoadWillContinueInAnotherProcess loadWillContinueInAnotherProcess)
 {
     if (!instrumentingAgents.developerExtrasEnabled()) [[likely]]
         return;
 
+    // The network agent forgets the request when it fails.
+    auto requestId = networkRequestId(instrumentingAgents, identifier);
     if (CheckedPtr networkAgent = instrumentingAgents.enabledNetworkAgent())
-        networkAgent->didFailLoading(identifier, loader, error);
+        networkAgent->didFailLoading(identifier, loader, error, loadWillContinueInAnotherProcess);
     if (CheckedPtr networkProxy = instrumentingAgents.enabledNetworkProxy())
-        networkProxy->didFailLoading(identifier, loader, error);
+        networkProxy->didFailLoading(identifier, loader, error, loadWillContinueInAnotherProcess);
     if (CheckedPtr consoleAgent = instrumentingAgents.webConsoleAgent())
-        consoleAgent->didFailLoading(identifier, error); // This should come AFTER resource notification, front-end relies on this.
+        consoleAgent->didFailLoading(requestId, error); // This should come AFTER resource notification, front-end relies on this.
+}
+
+void InspectorInstrumentation::didReceiveMainResourceErrorImpl(InstrumentingAgents& instrumentingAgents, LocalFrame& frame)
+{
+    if (CheckedPtr pageRuntimeAgent = instrumentingAgents.enabledPageRuntimeAgent())
+        pageRuntimeAgent->didReceiveMainResourceError(frame);
 }
 
 void InspectorInstrumentation::willLoadXHRSynchronouslyImpl(InstrumentingAgents& instrumentingAgents)
@@ -1067,20 +1084,29 @@ void InspectorInstrumentation::didReceiveScriptResponseImpl(InstrumentingAgents&
 
 void InspectorInstrumentation::domContentLoadedEventFiredImpl(InstrumentingAgents& instrumentingAgents, LocalFrame& frame)
 {
-    if (!frame.isMainFrame())
-        return;
-
-    if (CheckedPtr pageAgent = instrumentingAgents.enabledPageAgent())
-        pageAgent->domContentEventFired();
+    // Only one provider may report the event, as for didCommitLoad. The proxy supersedes the
+    // in-process agent because it also covers frames hosted in other processes.
+    if (CheckedPtr pageProxy = instrumentingAgents.enabledPageProxy())
+        pageProxy->domContentEventFired(frame);
+    else if (CheckedPtr pageAgent = instrumentingAgents.enabledPageAgent())
+        pageAgent->domContentEventFired(frame);
 }
 
 void InspectorInstrumentation::loadEventFiredImpl(InstrumentingAgents& instrumentingAgents, LocalFrame* frame)
 {
-    if (!frame || !frame->isMainFrame())
+    if (!frame)
         return;
 
+    if (CheckedPtr pageProxy = instrumentingAgents.enabledPageProxy())
+        pageProxy->loadEventFired(*frame);
+    else if (CheckedPtr pageAgent = instrumentingAgents.enabledPageAgent())
+        pageAgent->loadEventFired(*frame);
+}
+
+void InspectorInstrumentation::frameAttachedImpl(InstrumentingAgents& instrumentingAgents, LocalFrame& frame)
+{
     if (CheckedPtr pageAgent = instrumentingAgents.enabledPageAgent())
-        pageAgent->loadEventFired();
+        pageAgent->frameAttached(frame);
 }
 
 void InspectorInstrumentation::frameDetachedFromParentImpl(InstrumentingAgents& instrumentingAgents, LocalFrame& frame)
@@ -1092,6 +1118,14 @@ void InspectorInstrumentation::frameDetachedFromParentImpl(InstrumentingAgents& 
     // UIProcess ProxyingPageAgent, so frames hosted in non-main processes are reported too.
     if (CheckedPtr pageProxy = instrumentingAgents.enabledPageProxy())
         pageProxy->frameDetached(frame);
+}
+
+void InspectorInstrumentation::didNavigateWithinPageImpl(InstrumentingAgents& instrumentingAgents, LocalFrame& frame)
+{
+    if (CheckedPtr pageProxy = instrumentingAgents.enabledPageProxy())
+        pageProxy->navigatedWithinDocument(frame);
+    else if (CheckedPtr pageAgent = instrumentingAgents.enabledPageAgent())
+        pageAgent->navigatedWithinDocument(frame);
 }
 
 void InspectorInstrumentation::didCommitLoadImpl(InstrumentingAgents& instrumentingAgents, LocalFrame& frame, DocumentLoader* loader)
@@ -1501,12 +1535,8 @@ void InspectorInstrumentation::didDispatchDOMStorageEventImpl(InstrumentingAgent
         domStorageAgent->didDispatchDOMStorageEvent(key, oldValue, newValue, storageType, securityOrigin);
 }
 
-String InspectorInstrumentation::bootstrapScriptImpl(InstrumentingAgents& instrumentingAgents)
+String InspectorInstrumentation::workerBootstrapScriptImpl(InstrumentingAgents& instrumentingAgents)
 {
-    if (CheckedPtr pageAgent = instrumentingAgents.enabledPageAgent())
-        return pageAgent->bootstrapScript();
-    if (CheckedPtr pageProxy = instrumentingAgents.enabledPageProxy())
-        return pageProxy->bootstrapScriptToEvaluate(mainThreadNormalWorldSingleton());
     if (CheckedPtr workerAgent = instrumentingAgents.persistentWorkerAgent())
         return workerAgent->bootstrapScript();
     return { };
@@ -1836,10 +1866,20 @@ void InspectorInstrumentation::willDestroyWebAnimationImpl(InstrumentingAgents& 
 }
 
 #if ENABLE(RESOURCE_USAGE)
-void InspectorInstrumentation::didHandleMemoryPressureImpl(InstrumentingAgents& instrumentingAgents, Critical critical)
+void InspectorInstrumentation::didHandleMemoryPressureImpl(InstrumentingAgents& instrumentingAgents, Page& page, Critical critical)
 {
     if (CheckedPtr memoryAgent = instrumentingAgents.enabledMemoryAgent())
         memoryAgent->didHandleMemoryPressure(critical);
+
+    // Under Site Isolation, frames have their own Memory agents, also in processes without the page target. A
+    // frame's slot does not fall back to the page's agent, so each enabled agent reports once.
+    if (!page.settings().siteIsolationEnabled())
+        return;
+
+    page.forEachLocalFrame([&](LocalFrame& frame) {
+        if (CheckedPtr memoryAgent = frame.inspectorController().instrumentingAgents().enabledMemoryAgent())
+            memoryAgent->didHandleMemoryPressure(critical);
+    });
 }
 #endif
 
@@ -1987,6 +2027,17 @@ InstrumentingAgents* InspectorInstrumentation::instrumentingAgentsForFrameOrPage
 InstrumentingAgents* InspectorInstrumentation::instrumentingAgentsForWebSocket(Document* document)
 {
     return document ? instrumentingAgentsForFrameOrPage(*document) : nullptr;
+}
+
+// Resolves through the animation's context, like the other animation hooks, rather than through the target
+// element's document, so that every tracking hook for an animation reaches the same agent even after the
+// element moves to another document.
+InstrumentingAgents* InspectorInstrumentation::instrumentingAgentsForAnimationOf(KeyframeEffect& effect)
+{
+    RefPtr animation = effect.animation();
+    if (!animation)
+        return nullptr;
+    return instrumentingAgents(protect(animation->scriptExecutionContext()));
 }
 
 InstrumentingAgents& InspectorInstrumentation::instrumentingAgents(Page& page)

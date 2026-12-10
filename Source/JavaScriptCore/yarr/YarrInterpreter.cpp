@@ -42,7 +42,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace Yarr {
+namespace JSC::Yarr {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(BytecodePattern);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ByteDisjunction);
@@ -629,11 +629,17 @@ public:
                     // See ES 6.0, 21.2.2.8.2 for the definition of Canonicalize(). For non-Unicode
                     // patterns, Unicode values are never allowed to match against ASCII ones.
                     // For Unicode, we need to check all canonical equivalents of a character.
-                    if (isLegacyCompilation() && (isASCII(oldCh) || isASCII(ch))) {
+                    if (isEitherUnicodeCompilation()) {
+                        if (areUnicodeCanonicallyEquivalent(oldCh, ch))
+                            continue;
+                    } else if (isASCII(oldCh) || isASCII(ch)) {
                         if (toASCIIUpper(oldCh) == toASCIIUpper(ch))
                             continue;
-                    } else if (areCanonicallyEquivalent(oldCh, ch, isEitherUnicodeCompilation() ? CanonicalMode::Unicode : CanonicalMode::UCS2))
-                        continue;
+                    } else {
+                        ASSERT(U_IS_BMP(oldCh) && U_IS_BMP(ch));
+                        if (areUCS2CanonicallyEquivalent(static_cast<char16_t>(oldCh), static_cast<char16_t>(ch)))
+                            continue;
+                    }
                 }
             }
 
@@ -2220,7 +2226,7 @@ public:
     {
         // For case-insesitive compares, non-ascii characters that have different
         // upper & lower case representations are converted to a character class.
-        ASSERT(!flags.contains(Flags::IgnoreCase) || isASCIIAlpha(ch) || isCanonicallyUnique(ch, m_pattern.eitherUnicode() ? CanonicalMode::Unicode : CanonicalMode::UCS2));
+        ASSERT(!flags.contains(Flags::IgnoreCase) || isASCIIAlpha(ch) || (m_pattern.eitherUnicode() ? isUnicodeCanonicallyUnique(ch) : (U_IS_BMP(ch) && isUCS2CanonicallyUnique(static_cast<char16_t>(ch)))));
         if (flags.contains(Flags::IgnoreCase) && isASCIIAlpha(ch)) {
             auto lo = toASCIILower(static_cast<Latin1Character>(ch));
             auto hi = toASCIIUpper(static_cast<Latin1Character>(ch));
@@ -3076,7 +3082,6 @@ static_assert(sizeof(BackTrackInfoParenthesesOnce) == (YarrStackSpaceForBackTrac
 static_assert(sizeof(BackTrackInfoParenthesesTerminal) == (YarrStackSpaceForBackTrackInfoParenthesesTerminal * sizeof(uintptr_t)));
 static_assert(sizeof(Interpreter<char16_t>::BackTrackInfoParentheses) <= (YarrStackSpaceForBackTrackInfoParentheses * sizeof(uintptr_t)));
 
-
-} }
+}
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

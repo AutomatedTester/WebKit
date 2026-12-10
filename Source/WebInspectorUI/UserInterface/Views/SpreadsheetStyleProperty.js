@@ -283,7 +283,7 @@ WI.SpreadsheetStyleProperty = class SpreadsheetStyleProperty extends WI.Object
 
         if (this._property.overridden) {
             if (!this._jumpToEffectivePropertyButton && this._delegate && this._delegate.spreadsheetStylePropertySelectByProperty && WI.settings.experimentalEnableStylesJumpToEffective.value) {
-                console.assert(this._property.overridingProperty, `Overridden property is missing overridingProperty: ${this._property.formattedText}`);
+                console.assert(this._property.overridingProperty, this._property);
                 if (this._property.overridingProperty) {
                     this._jumpToEffectivePropertyButton = WI.createGoToArrowButton();
                     this._jumpToEffectivePropertyButton.classList.add("select-effective-property");
@@ -459,7 +459,7 @@ WI.SpreadsheetStyleProperty = class SpreadsheetStyleProperty extends WI.Object
             this._delegate.spreadsheetStylePropertyFocusMoved(this, {direction: null});
 
         if (changed) {
-            let target = WI.assumingMainTarget();
+            let target = this._property.ownerStyle.nodeStyles.node.owningTarget;
             WI.domUndoCoordinator.markUndoableState(target);
         }
     }
@@ -714,7 +714,7 @@ WI.SpreadsheetStyleProperty = class SpreadsheetStyleProperty extends WI.Object
             tokens = this._addColorTokens(tokens);
         }
 
-        if (this._property.isVariable || WI.CSSKeywordCompletions.isTimingFunctionAwareProperty(this._property.name)) {
+        if (this._property.isVariable || WI.CSSKeywordCompletions.isEasingAwareProperty(this._property.name)) {
             tokens = this._addTimingFunctionTokens(tokens, "cubic-bezier");
             tokens = this._addTimingFunctionTokens(tokens, "linear");
             tokens = this._addTimingFunctionTokens(tokens, "spring");
@@ -1188,14 +1188,6 @@ WI.SpreadsheetStyleProperty = class SpreadsheetStyleProperty extends WI.Object
                 if (ownerRule)
                     ownerStyleSheet = ownerRule.ownerStyleSheet;
             }
-            if (ownerStyleSheet) {
-                if (ownerStyleSheet.url)
-                    return absoluteURL(url, ownerStyleSheet.url);
-
-                let parentFrame = ownerStyleSheet.parentFrame;
-                if (parentFrame)
-                    return absoluteURL(url, parentFrame.url);
-            }
 
             let node = ownerStyle.node;
             if (!node) {
@@ -1208,6 +1200,11 @@ WI.SpreadsheetStyleProperty = class SpreadsheetStyleProperty extends WI.Object
                 if (nodeStyles)
                     node = nodeStyles.node;
             }
+
+            let baseURL = ownerStyleSheet?.baseURLForNode(node);
+            if (baseURL)
+                return absoluteURL(url, baseURL);
+
             if (node) {
                 let ownerDocument = node.ownerDocument;
                 if (ownerDocument)

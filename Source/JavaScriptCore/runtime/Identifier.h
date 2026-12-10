@@ -32,6 +32,11 @@ namespace JSC {
 
 class CallFrame;
 
+// Laid out like an Identifier, so a constant one can stand for an Identifier that names a static symbol.
+struct StaticSymbolIdentifier {
+    SymbolImpl::StaticSymbolImpl* m_pointer;
+};
+
 ALWAYS_INLINE bool isIndex(uint32_t index)
 {
     return index <= MAX_ARRAY_INDEX;
@@ -98,8 +103,6 @@ public:
 
     int length() const { return m_string.length(); }
 
-    ASCIICString ascii() const { return m_string.string().ascii(); }
-
     // There's 2 functions to construct Identifier from string, (1) fromString and (2) fromUid.
     // They have different meanings in keeping or discarding symbol-ness of strings.
     // (1): fromString
@@ -111,6 +114,7 @@ public:
     // fromUid keeps symbol-ness of provided StringImpl* while fromString discards it.
     // Use fromUid when constructing Identifier from StringImpl* which may represent symbols.
 
+    static Identifier fromString(ASCIILiteral);
     static Identifier fromString(VM&, ASCIILiteral);
     static Identifier fromString(VM&, std::span<const Latin1Character>);
     static Identifier fromString(VM&, std::span<const char16_t>);
@@ -123,6 +127,10 @@ public:
     NODELETE static Identifier fromUid(VM&, UniquedStringImpl* uid);
     static Identifier fromUid(const PrivateName&);
     static Identifier fromUid(SymbolImpl&);
+
+    // Static atoms and symbols are never destroyed, so these hand out a view without taking a reference.
+    static const Identifier& fromStaticAtom(const AtomString&);
+    static const Identifier& fromStaticSymbol(const StaticSymbolIdentifier&);
 
     static inline Identifier createLatin1(VM& vm, std::span<const char16_t> string); // Defined in IdentifierInlines.h
 
@@ -165,6 +173,10 @@ private:
         : m_string(WTF::move(impl))
     { }
 
+    explicit Identifier(Ref<AtomStringImpl>&& impl)
+        : m_string(WTF::move(impl))
+    { }
+
     Identifier(SymbolImpl& uid)
         : m_string(&uid)
     { }
@@ -177,12 +189,6 @@ private:
 
     static Ref<AtomStringImpl> add(VM&, StringImpl*);
     inline static Ref<AtomStringImpl> add(VM&, ASCIILiteral); // Defined in IdentifierInlines.h
-
-#ifndef NDEBUG
-    JS_EXPORT_PRIVATE static void checkCurrentAtomStringTable(VM&);
-#else
-    JS_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH static void checkCurrentAtomStringTable(VM&);
-#endif
 };
 
 template <> ALWAYS_INLINE constexpr bool Identifier::canUseSingleCharacterString(Latin1Character)
@@ -199,6 +205,19 @@ template <> ALWAYS_INLINE constexpr bool Identifier::canUseSingleCharacterString
 inline bool operator==(const Identifier& a, const Identifier& b)
 {
     return Identifier::equal(a, b);
+}
+
+ALWAYS_INLINE const Identifier& Identifier::fromStaticAtom(const AtomString& atom)
+{
+    static_assert(sizeof(Identifier) == sizeof(AtomString));
+    ASSERT(atom.isNull() || atom.impl()->isStatic());
+    SUPPRESS_MEMORY_UNSAFE_CAST return *reinterpret_cast<const Identifier*>(&atom);
+}
+
+ALWAYS_INLINE const Identifier& Identifier::fromStaticSymbol(const StaticSymbolIdentifier& symbol)
+{
+    static_assert(sizeof(Identifier) == sizeof(StaticSymbolIdentifier));
+    SUPPRESS_MEMORY_UNSAFE_CAST return *reinterpret_cast<const Identifier*>(&symbol);
 }
 
 inline bool Identifier::equal(const StringImpl* r, std::span<const Latin1Character> s)

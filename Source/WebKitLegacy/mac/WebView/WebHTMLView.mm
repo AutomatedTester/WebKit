@@ -80,7 +80,6 @@
 #import <WebCore/Chrome.h>
 #import <WebCore/ColorMac.h>
 #import <WebCore/CompositionHighlight.h>
-#import <WebCore/ConcreteObjectSize.h>
 #import <WebCore/ContainerNodeInlines.h>
 #import <WebCore/ContextMenu.h>
 #import <WebCore/ContextMenuController.h>
@@ -114,6 +113,7 @@
 #import <WebCore/HitTestResult.h>
 #import <WebCore/Image.h>
 #import <WebCore/ImageAdapter.h>
+#import <WebCore/ImageDrawDescriptor.h>
 #import <WebCore/KeyboardEvent.h>
 #import <WebCore/LegacyNSPasteboardTypes.h>
 #import <WebCore/LegacyWebArchive.h>
@@ -146,6 +146,7 @@
 #import <WebKitLegacy/DOMPrivate.h>
 #import <dlfcn.h>
 #import <limits>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cf/CFUtilitiesSPI.h>
 #import <pal/spi/cocoa/NSAttributedStringSPI.h>
 #import <pal/spi/cocoa/NSURLFileTypeMappingsSPI.h>
@@ -1029,7 +1030,7 @@ struct WebHTMLViewInterpretKeyEventsParameters {
 
 #if PLATFORM(MAC)
     NakedPtr<WebCore::CachedImage> promisedDragTIFFDataSource;
-    std::optional<WebCore::ConcreteObjectSize> promisedDragTIFFDataConcreteObjectSize;
+    std::optional<WebCore::ImageDrawDescriptor> promisedDragTIFFDataDescriptor;
 #endif
 
     SEL selectorForDoCommandBySelector;
@@ -1131,7 +1132,7 @@ NODELETE static NSControlStateValue kit(TriState state)
     dataSource = nil;
 #if PLATFORM(MAC)
     promisedDragTIFFDataSource = nullptr;
-    promisedDragTIFFDataConcreteObjectSize = std::nullopt;
+    promisedDragTIFFDataDescriptor = std::nullopt;
 #endif
 
     layerHostingView = nil;
@@ -1551,7 +1552,7 @@ NODELETE static NSControlStateValue kit(TriState state)
     WebDynamicScrollBarsView *scrollView = [[[webView mainFrame] frameView] _scrollView];
 
     NSPoint origin = [[self superview] bounds].origin;
-    if (!NSEqualPoints(_private->lastScrollPosition, origin) && ![scrollView inProgrammaticScroll]) {
+    if (!CGPointEqualToPoint(_private->lastScrollPosition, origin) && ![scrollView inProgrammaticScroll]) {
         if (RefPtr coreFrame = core([self _frame])) {
             if (RefPtr coreView = coreFrame->view()) {
                 _private->inScrollPositionChanged = YES;
@@ -2017,9 +2018,9 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     if ([type isEqualToString:WebCore::legacyRTFDPasteboardTypeSingleton()] && [[pasteboard types] containsObject:WebArchivePboardType]) {
         auto archive = adoptNS([[WebArchive alloc] initWithData:[pasteboard dataForType:WebArchivePboardType]]);
         [pasteboard _web_writePromisedRTFDFromArchive:archive.get() containsImage:[[pasteboard types] containsObject:WebCore::legacyTIFFPasteboardTypeSingleton()]];
-    } else if ([type isEqualToString:WebCore::legacyTIFFPasteboardTypeSingleton()] && _private->promisedDragTIFFDataSource && _private->promisedDragTIFFDataConcreteObjectSize) {
+    } else if ([type isEqualToString:WebCore::legacyTIFFPasteboardTypeSingleton()] && _private->promisedDragTIFFDataSource && _private->promisedDragTIFFDataDescriptor) {
         if (RefPtr image = protect(_private->promisedDragTIFFDataSource.get())->image())
-            [pasteboard setData:protect((__bridge NSData *)image->adapter().tiffRepresentation(WebCore::ImageDrawDescriptor { *_private->promisedDragTIFFDataConcreteObjectSize })) forType:WebCore::legacyTIFFPasteboardTypeSingleton()];
+            [pasteboard setData:protect((__bridge NSData *)image->adapter().tiffRepresentation(*_private->promisedDragTIFFDataDescriptor)) forType:WebCore::legacyTIFFPasteboardTypeSingleton()];
         [self clearPromisedDragTIFFDataSource];
     }
 }
@@ -2587,7 +2588,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     [[NSNotificationCenter defaultCenter] 
             addObserver:self selector:@selector(markedTextUpdate:) 
                    name:WebMarkedTextUpdatedNotification object:nil];
-    auto notificationName = adoptNS([[NSString alloc] initWithCString:kGSEventHardwareKeyboardAvailabilityChangedNotification encoding:NSUTF8StringEncoding]);
+    RetainPtr notificationName = adoptNS([[NSString alloc] initWithCString:PAL::kGSEventHardwareKeyboardAvailabilityChangedNotification encoding:NSUTF8StringEncoding]);
     auto notificationBehavior = static_cast<CFNotificationSuspensionBehavior>(CFNotificationSuspensionBehaviorCoalesce | _CFNotificationObserverIsObjC);
     CFNotificationCenterAddObserver(protect(CFNotificationCenterGetDarwinNotifyCenter()), (__bridge const void *)(self), hardwareKeyboardAvailabilityChangedCallback, (__bridge CFStringRef)notificationName.get(), nullptr, notificationBehavior);
 #endif
@@ -2606,7 +2607,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 
 #if PLATFORM(IOS_FAMILY)
     [[NSNotificationCenter defaultCenter] removeObserver:self name:WebMarkedTextUpdatedNotification object:nil];
-    auto notificationName = adoptNS([[NSString alloc] initWithCString:kGSEventHardwareKeyboardAvailabilityChangedNotification encoding:NSUTF8StringEncoding]);
+    RetainPtr notificationName = adoptNS([[NSString alloc] initWithCString:PAL::kGSEventHardwareKeyboardAvailabilityChangedNotification encoding:NSUTF8StringEncoding]);
     CFNotificationCenterRemoveObserver(protect(CFNotificationCenterGetDarwinNotifyCenter()), (__bridge const void *)(self), (__bridge CFStringRef)notificationName.get(), nullptr);
 #endif
 
@@ -3093,7 +3094,7 @@ IGNORE_WARNINGS_END
 #endif
     if (event && event.type == WebEventMouseDown
             && !_private->handlingMouseDownEvent
-            && NSPointInRect([event locationInWindow], [self convertRect:[self visibleRect] toView:nil]))
+            && CGRectContainsPoint([self convertRect:[self visibleRect] toView:nil], [event locationInWindow]))
         return NO;
     return YES;
 }
@@ -3250,7 +3251,7 @@ IGNORE_WARNINGS_END
         // WebView. It would be nice to have a single mechanism instead of two.
         [[self _pluginController] startAllPlugins];
 
-        _private->lastScrollPosition = NSZeroPoint;
+        _private->lastScrollPosition = CGPointZero;
 
 #if PLATFORM(MAC)
         if (!_private->flagsChangedEventMonitor) {
@@ -6091,7 +6092,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 #if PLATFORM(MAC)
 
-- (void)setPromisedDragTIFFDataSource:(NakedPtr<WebCore::CachedImage>)source concreteObjectSize:(WebCore::ConcreteObjectSize)concreteObjectSize
+- (void)setPromisedDragTIFFDataSource:(NakedPtr<WebCore::CachedImage>)source descriptor:(const WebCore::ImageDrawDescriptor&)descriptor
 {
     if (RefPtr cachedImage = source.get())
         cachedImage->addClient(promisedDataClientSingleton());
@@ -6099,7 +6100,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     if (RefPtr cachedImage = _private->promisedDragTIFFDataSource.get())
         cachedImage->removeClient(promisedDataClientSingleton());
     _private->promisedDragTIFFDataSource = source;
-    _private->promisedDragTIFFDataConcreteObjectSize = concreteObjectSize;
+    _private->promisedDragTIFFDataDescriptor = descriptor;
 }
 
 - (void)clearPromisedDragTIFFDataSource
@@ -6107,7 +6108,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     if (RefPtr cachedImage = _private->promisedDragTIFFDataSource.get())
         cachedImage->removeClient(promisedDataClientSingleton());
     _private->promisedDragTIFFDataSource = nullptr;
-    _private->promisedDragTIFFDataConcreteObjectSize = std::nullopt;
+    _private->promisedDragTIFFDataDescriptor = std::nullopt;
 }
 
 #endif
@@ -6323,7 +6324,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     WebFrame *frame = [self _frame];
 
     if (window) {
-        NSRect screenRect = { thePoint, NSZeroSize };
+        NSRect screenRect = { thePoint, CGSizeZero };
         thePoint = [window convertRectFromScreen:screenRect].origin;
     }
     thePoint = [self convertPoint:thePoint fromView:nil];
@@ -6356,7 +6357,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     DOMRange *range = [frame _convertNSRangeToDOMRange:theRange];
     if (!range) {
         LOG(TextInput, "firstRectForCharacterRange:(%zu, %zu) -> (0, 0, 0, 0)", theRange.location, theRange.length);
-        return NSZeroRect;
+        return CGRectZero;
     }
     
     ASSERT([range startContainer]);
@@ -6850,7 +6851,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 - (NSRect)selectionRect
 {
     if (![self _hasSelection])
-        return NSZeroRect;
+        return CGRectZero;
     return protect(core([self _frame])->selection())->selectionBounds();
 }
 
@@ -6971,7 +6972,7 @@ static CGImageRef selectionImage(WebCore::LocalFrame* frame, bool forceBlackText
 - (NSRect)selectionImageRect
 {
     if (![self _hasSelection])
-        return NSZeroRect;
+        return CGRectZero;
     return protect(core([self _frame])->selection())->selectionBounds();
 }
 

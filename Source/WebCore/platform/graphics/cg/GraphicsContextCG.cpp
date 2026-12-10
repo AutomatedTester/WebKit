@@ -43,6 +43,7 @@
 #include "Pattern.h"
 #include "ShadowBlur.h"
 #include "Timer.h"
+#include <pal/cocoa/SPIConstants.h>
 #include <pal/spi/cg/CoreGraphicsSPI.h>
 #include <pal/spi/cg/ImageIOSPI.h>
 #include <wtf/MathExtras.h>
@@ -52,7 +53,7 @@
 #include <wtf/ZippedRange.h>
 #include <wtf/text/TextStream.h>
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 #include <WebKitAdditions/AXCustomColorModeController.h>
 #endif
 
@@ -403,7 +404,7 @@ void GraphicsContextCG::drawNativeImage(const NativeImage& nativeImage, const Fl
     if (!image)
         return;
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE) && HAVE(CGSTYLE_COLORMATRIX_BLUR)
+#if ENABLE(ADAPTIVE_DARK_MODE) && HAVE(CGSTYLE_COLORMATRIX_BLUR)
     if (auto invertContent = options.invertContent(); invertContent == InvertContent::Yes || invertContent == InvertContent::Forced) {
         auto colorMatrix = [&] -> std::optional<GraphicsColorMatrix> {
             if (invertContent == InvertContent::Forced)
@@ -473,7 +474,7 @@ void GraphicsContextCG::drawNativeImage(const NativeImage& nativeImage, const Fl
         RetainPtr cdrStrengthNumber = adoptCF(CFNumberCreate(kCFAllocatorDefault, kCFNumberFloatType, &cdrStrength));
         RetainPtr averageLightLevelNumber = adoptCF(CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &averageLightLevel));
 
-        CFTypeRef toneMappingKeys[] = { kCGContentEDRStrength, kCGContentAverageLightLevel, kCGConstrainedDynamicRange };
+        CFTypeRef toneMappingKeys[] = { PAL::kCGContentEDRStrength, kCGContentAverageLightLevel, PAL::kCGConstrainedDynamicRange };
         CFTypeRef toneMappingValues[] = { edrStrengthNumber.get(), averageLightLevelNumber.get(), cdrStrengthNumber.get() };
 
         RetainPtr toneMappingOptions = adoptCF(CFDictionaryCreate(kCFAllocatorDefault, toneMappingKeys, toneMappingValues, sizeof(toneMappingKeys) / sizeof(toneMappingKeys[0]), &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
@@ -610,7 +611,7 @@ void GraphicsContextCG::drawPattern(const NativeImage& nativeImage, const FloatR
     if (!patternTransform.isInvertible())
         return;
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE) && HAVE(CGSTYLE_COLORMATRIX_BLUR)
+#if ENABLE(ADAPTIVE_DARK_MODE) && HAVE(CGSTYLE_COLORMATRIX_BLUR)
     // Tiles are never classified, so only an unconditional inversion applies to them.
     if (options.invertContent() == InvertContent::Forced) {
         GraphicsContextStateSaver stateSaver(*this);

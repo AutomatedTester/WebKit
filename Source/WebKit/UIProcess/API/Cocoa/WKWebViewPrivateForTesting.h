@@ -112,6 +112,17 @@ WK_CLASS_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA))
 
 @end
 
+#if !TARGET_OS_IPHONE
+WK_CLASS_AVAILABLE(macos(WK_MAC_TBA))
+@interface _WKTabCapturePickerForTesting : NSObject
+
+- (instancetype)init NS_UNAVAILABLE;
++ (instancetype)new NS_UNAVAILABLE;
+- (void)cancel;
+
+@end
+#endif // !TARGET_OS_IPHONE
+
 @interface WKWebView (WKTesting)
 
 @property (nonatomic, readonly) NSString *_caLayerTreeAsText;
@@ -163,14 +174,22 @@ WK_CLASS_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA))
 
 @property (nonatomic, readonly) CGRect _lastVideoPresentationSetupRectForTesting;
 
+@property (nonatomic, readonly, nullable) NSDictionary<NSString *, id> *_videoProjectionStateForTesting;
+
 @property (nonatomic, readonly) NSUInteger _textExtractionTextRecognitionCountForTesting;
 
 - (void)_setIndexOfGetDisplayMediaDeviceSelectedForTesting:(nullable NSNumber *)index;
 - (void)_setSystemCanPromptForGetDisplayMediaForTesting:(BOOL)canPrompt;
 - (void)_setTabPickedForGetDisplayMediaForTesting:(nullable WKWebView *)capturedWebView;
+@property (nonatomic, readonly, nullable) NSValue *_tabCaptureCursorLocationForTesting;
 
 // With @runsPreview, the camera preview and microphone meter are active exactly as they are in a real prompt.
 - (void)_setMediaCapturePermissionPromptHandlerForTesting:(nullable void (^)(_WKMediaCapturePermissionPromptForTesting *prompt))handler runsPreview:(BOOL)runsPreview WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA));
+
+#if !TARGET_OS_IPHONE
+// Shows the tab capture picker as if this web view's page had asked to share a tab.
+- (nullable _WKTabCapturePickerForTesting *)_showTabCapturePickerForTesting:(void (^)(WKWebView * _Nullable pickedWebView))completionHandler WK_API_AVAILABLE(macos(WK_MAC_TBA));
+#endif
 
 - (BOOL)_beginBackSwipeForTesting;
 - (BOOL)_completeBackSwipeForTesting;
@@ -201,6 +220,9 @@ WK_CLASS_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA))
 @property (nonatomic, readonly) NSString *_scrollingTreeIncludingNodeIDsAsText;
 @property (nonatomic, readonly) double _rubberbandHyperbolicCoefficientForTesting;
 
+@property (nonatomic, readonly) NSDictionary<NSNumber *, NSDictionary<NSString *, id> *> *_findMatchRectsByFrameForTesting;
+@property (nonatomic, readonly) NSDictionary<NSNumber *, NSNumber *> *_receivedFindOverlayDataCountsByFrameForTesting;
+
 @property (nonatomic, readonly) pid_t _networkProcessIdentifier;
 
 @property (nonatomic, readonly) uint64_t _webPageProxyIdentifierForTesting;
@@ -216,6 +238,7 @@ WK_CLASS_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA))
 @property (nonatomic, readonly, copy) NSString *_processAssertionTypeForTesting;
 - (NSString *)_processAssertionTypeForTestingInProcess:(pid_t)processIdentifier;
 @property (nonatomic, readonly) BOOL _hasDropNearSuspendedAssertionTimerForTesting;
+- (void)_forceWebProcessToTaskSuspendForTesting:(pid_t)processIdentifier;
 - (void)_setJetsamBoostEnabledForTesting:(BOOL)enabled;
 
 - (void)_doAfterProcessingAllPendingMouseEvents:(dispatch_block_t)action;
@@ -234,6 +257,7 @@ WK_CLASS_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA))
 
 - (void)_doAfterActivityStateUpdate:(void (^)(void))completionHandler;
 
+- (BOOL)_hasAudibleMediaActivityForTestingInProcess:(pid_t)processIdentifier;
 - (NSNumber *)_suspendMediaPlaybackCounter WK_API_AVAILABLE(macos(12.0), ios(15.0));
 
 - (void)_setPrivateClickMeasurementOverrideTimerForTesting:(BOOL)overrideTimer completionHandler:(void(^)(void))completionHandler WK_API_AVAILABLE(macos(12.0), ios(15.0));
@@ -268,6 +292,7 @@ WK_CLASS_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA))
 - (void)_setPrintProcessIdleTimeoutForTesting:(NSTimeInterval)timeout;
 - (void)_setAlwaysUsePrintProcessForRemoteSnapshottingForTesting:(BOOL)alwaysUse;
 - (void)_printProcessDrawingCountsForTesting:(void(^)(NSUInteger drawnInPrintProcess, NSUInteger drawnAfterPrintProcessFailed))completionHandler;
+@property (nonatomic, readonly, copy) NSString *_printProcessAssertionTypeForTesting;
 
 - (void)_setConnectedToHardwareConsoleForTesting:(BOOL)connected;
 

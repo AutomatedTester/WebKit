@@ -264,7 +264,6 @@ WebProcess/GPU/webrtc/SharedVideoFrame.cpp
 UIProcess/_WKWebViewPrintFormatter.mm @nonARC
 UIProcess/ApplicationStateTracker.mm @nonARC
 UIProcess/MemoryFootprintMonitor.cpp
-UIProcess/PerActivityStateCPUUsageSampler.cpp
 UIProcess/ViewGestureController.cpp
 UIProcess/ViewSnapshotStore.cpp
 UIProcess/WebMemoryPressureHandler.cpp
@@ -622,6 +621,7 @@ UIProcess/ios/WKCapturePreviewViewController.mm @nonARC
 UIProcess/ios/WKContentView+Find.mm @nonARC
 UIProcess/ios/WKContentView.mm @nonARC @no-unify
 UIProcess/ios/WKContentViewInteraction.mm @nonARC @no-unify
+UIProcess/ios/WKDragDropController.mm @nonARC
 UIProcess/ios/WKExtendedTextInputTraits.mm @nonARC
 UIProcess/ios/WKExtrinsicButton.mm @nonARC
 UIProcess/ios/WKFormInputSession.mm @nonARC
@@ -637,6 +637,7 @@ UIProcess/ios/WKPasswordView.mm @nonARC
 UIProcess/ios/WKPickerPresenter.mm @nonARC
 UIProcess/ios/WKPointerInteractionController.mm @nonARC
 UIProcess/ios/WKPortalVolumetricSceneController.mm @nonARC
+UIProcess/ios/WKQuickboardPresenter.mm @nonARC
 UIProcess/ios/WKScribbleController.mm @nonARC
 UIProcess/ios/WKScrollView.mm @nonARC
 UIProcess/ios/WKScrollViewTrackingTapGestureRecognizer.mm @nonARC
@@ -656,7 +657,8 @@ UIProcess/ios/WKWebGeolocationPolicyDeciderIOS.mm @nonARC
 
 UIProcess/Launcher/cocoa/ProcessLauncherCocoa.mm @nonARC
 
-UIProcess/mac/AppKitGestures/WKAppKitGestureController.mm @nonARC
+UIProcess/mac/AppKitGestures/AppKitGestureMomentumEventGenerator.mm @nonARC
+UIProcess/mac/AppKitGestures/WKAppKitGestureControllerCxxSupport.mm @nonARC @no-unify // Imports WKDeferringGestureRecognizer.h, whose PlatformEvent another file's using namespace WebCore makes ambiguous.
 UIProcess/mac/CapturePromptUtilities.mm
 UIProcess/mac/CorrectionPanel.mm @nonARC
 UIProcess/mac/DisplayLinkMac.cpp
@@ -677,7 +679,6 @@ UIProcess/mac/WKCapturePreviewPrompt.mm @nonARC
 UIProcess/mac/WKDocumentPictureInPictureWindowController.mm @nonARC
 UIProcess/mac/WKFullScreenWindowController.mm @nonARC
 UIProcess/mac/WKImmediateActionController.mm @nonARC
-UIProcess/mac/PositionInformationManager.cpp
 UIProcess/mac/WKPrintingView.mm @nonARC
 UIProcess/mac/WKQuickLookPreviewController.mm @nonARC
 UIProcess/mac/WKTextFinderClient.mm @nonARC

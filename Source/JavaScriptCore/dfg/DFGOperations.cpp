@@ -120,7 +120,7 @@ IGNORE_WARNINGS_BEGIN("frame-address")
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 template<bool strict, bool direct>
 ALWAYS_INLINE static void putByValCellInternal(JSGlobalObject* globalObject, VM& vm, JSCell* base, PropertyName propertyName, JSValue value)
@@ -447,7 +447,7 @@ JSC_DEFINE_JIT_OPERATION(operationCreateThis, JSCell*, (JSGlobalObject* globalOb
         OPERATION_RETURN(scope, result);
     }
 
-    JSValue proto = constructor->get(globalObject, vm.propertyNames->prototype);
+    JSValue proto = constructor->get(globalObject, Identifiers::prototypeAtom());
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
     if (proto.isObject())
         OPERATION_RETURN(scope, constructEmptyObject(globalObject, asObject(proto)));
@@ -487,7 +487,7 @@ JSC_DEFINE_JIT_OPERATION(operationNewRejectedPromise, JSCell*, (JSGlobalObject* 
     OPERATION_RETURN(scope, JSPromise::rejectedPromise(globalObject, JSValue::decode(encodedValue)));
 }
 
-JSC_DEFINE_JIT_OPERATION(operationCreateGenerator, JSCell*, (JSGlobalObject* globalObject, JSObject* constructor))
+JSC_DEFINE_JIT_OPERATION(operationCreateGenerator, JSCell*, (JSGlobalObject* globalObject, JSObject* constructor, uint32_t numberOfFrameSlots))
 {
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
@@ -495,10 +495,10 @@ JSC_DEFINE_JIT_OPERATION(operationCreateGenerator, JSCell*, (JSGlobalObject* glo
     auto scope = DECLARE_THROW_SCOPE(vm);
     Structure* structure = InternalFunction::createSubclassStructure(globalObject, constructor, globalObject->generatorStructure());
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
-    OPERATION_RETURN(scope, JSGenerator::create(vm, structure));
+    OPERATION_RETURN(scope, JSGenerator::create(vm, structure, numberOfFrameSlots));
 }
 
-JSC_DEFINE_JIT_OPERATION(operationCreateAsyncGenerator, JSCell*, (JSGlobalObject* globalObject, JSObject* constructor))
+JSC_DEFINE_JIT_OPERATION(operationCreateAsyncGenerator, JSCell*, (JSGlobalObject* globalObject, JSObject* constructor, uint32_t numberOfFrameSlots))
 {
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
@@ -506,7 +506,7 @@ JSC_DEFINE_JIT_OPERATION(operationCreateAsyncGenerator, JSCell*, (JSGlobalObject
     auto scope = DECLARE_THROW_SCOPE(vm);
     Structure* structure = InternalFunction::createSubclassStructure(globalObject, constructor, globalObject->asyncGeneratorStructure());
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
-    OPERATION_RETURN(scope, JSAsyncGenerator::create(vm, structure));
+    OPERATION_RETURN(scope, JSAsyncGenerator::create(vm, structure, numberOfFrameSlots));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationCallObjectConstructor, JSCell*, (JSGlobalObject* globalObject, EncodedJSValue encodedTarget))
@@ -870,7 +870,7 @@ ALWAYS_INLINE EncodedJSValue getByValCellInt(JSGlobalObject* globalObject, VM& v
         if (index == -1) [[likely]] {
             if (auto* array = dynamicDowncast<JSArray>(base); array && array->definitelyNegativeOneMiss()) [[likely]]
                 return JSValue::encode(jsUndefined());
-            return JSValue::encode(JSValue(base).get(globalObject, vm.propertyNames->negativeOneIdentifier));
+            return JSValue::encode(JSValue(base).get(globalObject, Identifiers::negativeOneAtom()));
         }
 
         // Go the slowest way possible because negative indices don't use indexed storage.
@@ -2560,6 +2560,18 @@ JSC_DEFINE_JIT_OPERATION(operationToNumberString, EncodedJSValue, (JSGlobalObjec
     OPERATION_RETURN(scope, JSValue::encode(jsNumber(jsToNumber(view))));
 }
 
+JSC_DEFINE_JIT_OPERATION(operationToNumberStringAfterInteger, EncodedJSValue, (JSGlobalObject* globalObject, JSString* string, unsigned integerLength, uint32_t integer))
+{
+    VM& vm = globalObject->vm();
+    CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
+    JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    auto view = string->view(globalObject);
+    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
+    OPERATION_RETURN(scope, JSValue::encode(jsNumber(jsToNumberAfterInteger(view->span8(), integerLength, integer))));
+}
+
 JSC_DEFINE_JIT_OPERATION(operationToNumeric, EncodedJSValue, (JSGlobalObject* globalObject, EncodedJSValue value))
 {
     VM& vm = globalObject->vm();
@@ -3414,7 +3426,7 @@ JSC_DEFINE_JIT_OPERATION(operationHasIndexedProperty, size_t, (JSGlobalObject* g
             // what?
             if (auto* array = dynamicDowncast<JSArray>(object); array && array->definitelyNegativeOneMiss()) [[likely]]
                 OPERATION_RETURN(scope, false);
-            OPERATION_RETURN(scope, object->hasProperty(globalObject, vm.propertyNames->negativeOneIdentifier));
+            OPERATION_RETURN(scope, object->hasProperty(globalObject, Identifiers::negativeOneAtom()));
         }
 
         // Go the slowest way possible because negative indices don't use indexed storage.
@@ -3435,7 +3447,7 @@ JSC_DEFINE_JIT_OPERATION(operationHasEnumerableIndexedProperty, size_t, (JSGloba
         if (subscript == -1) [[likely]] {
             if (auto* array = dynamicDowncast<JSArray>(baseCell); array && array->definitelyNegativeOneMiss()) [[likely]]
                 OPERATION_RETURN(scope, false);
-            OPERATION_RETURN(scope, object->hasProperty(globalObject, vm.propertyNames->negativeOneIdentifier));
+            OPERATION_RETURN(scope, object->hasProperty(globalObject, Identifiers::negativeOneAtom()));
         }
 
         // Go the slowest way possible because negative indices don't use indexed storage.
@@ -3936,22 +3948,6 @@ JSC_DEFINE_JIT_OPERATION(operationToLowerCase, JSString*, (JSGlobalObject* globa
     OPERATION_RETURN(scope, jsString(vm, WTF::move(lowercasedString)));
 }
 
-template<TrimKind trimKind>
-static ALWAYS_INLINE JSString* stringTrimImpl(JSGlobalObject* globalObject, JSString* string)
-{
-    VM& vm = globalObject->vm();
-    auto scope = DECLARE_THROW_SCOPE(vm);
-
-    auto view = string->view(globalObject);
-    RETURN_IF_EXCEPTION(scope, nullptr);
-
-    auto [left, right] = extractTrimOffsets<trimKind>(view);
-
-    if (!left && right == view->length())
-        return string;
-    RELEASE_AND_RETURN(scope, jsSubstring(globalObject, vm, string, left, right - left));
-}
-
 JSC_DEFINE_JIT_OPERATION(operationStringTrim, JSString*, (JSGlobalObject* globalObject, JSString* string))
 {
     VM& vm = globalObject->vm();
@@ -3959,7 +3955,7 @@ JSC_DEFINE_JIT_OPERATION(operationStringTrim, JSString*, (JSGlobalObject* global
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    OPERATION_RETURN(scope, stringTrimImpl<TrimKind::TrimBoth>(globalObject, string));
+    OPERATION_RETURN(scope, stringTrim<TrimKind::TrimBoth>(globalObject, string));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationStringTrimStart, JSString*, (JSGlobalObject* globalObject, JSString* string))
@@ -3969,7 +3965,7 @@ JSC_DEFINE_JIT_OPERATION(operationStringTrimStart, JSString*, (JSGlobalObject* g
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    OPERATION_RETURN(scope, stringTrimImpl<TrimKind::TrimStart>(globalObject, string));
+    OPERATION_RETURN(scope, stringTrim<TrimKind::TrimStart>(globalObject, string));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationStringTrimEnd, JSString*, (JSGlobalObject* globalObject, JSString* string))
@@ -3979,7 +3975,7 @@ JSC_DEFINE_JIT_OPERATION(operationStringTrimEnd, JSString*, (JSGlobalObject* glo
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    OPERATION_RETURN(scope, stringTrimImpl<TrimKind::TrimEnd>(globalObject, string));
+    OPERATION_RETURN(scope, stringTrim<TrimKind::TrimEnd>(globalObject, string));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationStringLocaleCompare, UCPUStrictInt32, (JSGlobalObject* globalObject, JSString* base, JSString* argument))
@@ -4452,7 +4448,7 @@ JSC_DEFINE_JIT_OPERATION(operationStringSplitRegExp, EncodedJSValue, (JSGlobalOb
     }
 
     // Slow path: the instance has an own @@split override. Look it up and call it.
-    JSValue splitter = separator->get(globalObject, vm.propertyNames->splitSymbol);
+    JSValue splitter = separator->get(globalObject, Identifiers::splitSymbol());
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     if (!splitter.isUndefinedOrNull()) {
         auto callData = JSC::getCallData(splitter);
@@ -4499,7 +4495,7 @@ JSC_DEFINE_JIT_OPERATION(operationStringMatchRegExp, EncodedJSValue, (JSGlobalOb
     if (regexp->isSymbolMatchFastAndNonObservable(globalObject)) [[likely]]
         OPERATION_RETURN(scope, JSValue::encode(regExpMatchFast(globalObject, regexp, thisString)));
 
-    JSValue matcher = regexp->get(globalObject, vm.propertyNames->matchSymbol);
+    JSValue matcher = regexp->get(globalObject, Identifiers::matchSymbol());
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     if (!matcher.isUndefinedOrNull()) {
         auto callData = JSC::getCallData(matcher);
@@ -4537,7 +4533,7 @@ JSC_DEFINE_JIT_OPERATION(operationStringSearchRegExp, EncodedJSValue, (JSGlobalO
     if (regexp->isSymbolSearchFastAndNonObservable(globalObject)) [[likely]]
         OPERATION_RETURN(scope, JSValue::encode(regExpSearchFast(globalObject, regexp, thisString)));
 
-    JSValue searcher = regexp->get(globalObject, vm.propertyNames->searchSymbol);
+    JSValue searcher = regexp->get(globalObject, Identifiers::searchSymbol());
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     if (!searcher.isUndefinedOrNull()) {
         auto callData = JSC::getCallData(searcher);
@@ -4784,10 +4780,10 @@ JSC_DEFINE_JIT_OPERATION(operationFunctionBind, JSBoundFunction*, (JSGlobalObjec
         // at the time of creation of JSBoundFunction.
         length = PNaN; // Defer computation.
     } else {
-        bool found = target->hasOwnProperty(globalObject, vm.propertyNames->length);
+        bool found = target->hasOwnProperty(globalObject, Identifiers::lengthAtom());
         OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
         if (found) {
-            JSValue lengthValue = target->get(globalObject, vm.propertyNames->length);
+            JSValue lengthValue = target->get(globalObject, Identifiers::lengthAtom());
             OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
             length = lengthValue.toIntegerOrInfinity(globalObject);
             OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
@@ -4796,7 +4792,7 @@ JSC_DEFINE_JIT_OPERATION(operationFunctionBind, JSBoundFunction*, (JSGlobalObjec
             else
                 length = 0;
         }
-        JSValue nameValue = target->get(globalObject, vm.propertyNames->name);
+        JSValue nameValue = target->get(globalObject, Identifiers::nameAtom());
         OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
         if (nameValue.isString())
             name = asString(nameValue);
@@ -7014,7 +7010,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationTriggerOSREntryNow, char*, (VM* vmPoi
 
 #endif // ENABLE(FTL_JIT)
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 IGNORE_WARNINGS_END
 

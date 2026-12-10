@@ -2532,6 +2532,804 @@ TEST_P(BufferStorageTestES3, BufferStorageGetParameter)
     glBindBuffer(GL_COPY_READ_BUFFER, 0);
 }
 
+// Tests that buffer updates take effect in the order in which they are issued: a draw issued
+// before an update of its buffer reads the old data, and a draw issued after the update reads the
+// new data, while none of them has been submitted yet.
+class BufferUpdateOrderTest : public ANGLETest<>
+{
+  protected:
+    static constexpr GLsizei kSize = 16;
+
+    // Two triangles each, covering the left and the right half of the viewport.
+    static constexpr std::array<GLfloat, 12> kLeftQuad = {-1, -1, 0, -1, 0, 1, -1, -1, 0, 1, -1, 1};
+    static constexpr std::array<GLfloat, 12> kRightQuad = {0, -1, 1, -1, 1, 1, 0, -1, 1, 1, 0, 1};
+    static constexpr std::array<GLfloat, 12> kEmptyQuad = {};
+    static constexpr std::array<GLfloat, 24> kLeftRightQuads = {
+        -1, -1, 0, -1, 0, 1, -1, -1, 0, 1, -1, 1, 0, -1, 1, -1, 1, 1, 0, -1, 1, 1, 0, 1};
+
+    // Resources for a draw to another framebuffer.
+    struct OtherFramebuffer
+    {
+        GLTexture texture;
+        GLFramebuffer framebuffer;
+        GLBuffer vertexBuffer;
+    };
+
+    BufferUpdateOrderTest()
+    {
+        setWindowWidth(kSize);
+        setWindowHeight(kSize);
+        setConfigRedBits(8);
+        setConfigGreenBits(8);
+        setConfigBlueBits(8);
+        setConfigAlphaBits(8);
+    }
+
+    void testSetUp() override
+    {
+        mProgram = CompileProgram(essl1_shaders::vs::Simple(), essl1_shaders::fs::UniformColor());
+        ASSERT_NE(mProgram, 0u);
+        mPositionLocation = glGetAttribLocation(mProgram, essl1_shaders::PositionAttrib());
+        ASSERT_NE(mPositionLocation, -1);
+        mColorLocation = glGetUniformLocation(mProgram, essl1_shaders::ColorUniform());
+        ASSERT_NE(mColorLocation, -1);
+
+        glUseProgram(mProgram);
+        glViewport(0, 0, kSize, kSize);
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        ASSERT_GL_NO_ERROR();
+    }
+
+    void testTearDown() override { glDeleteProgram(mProgram); }
+
+    void bindVertexBuffer(GLuint buffer, GLint positionLocation)
+    {
+        glBindBuffer(GL_ARRAY_BUFFER, buffer);
+        glVertexAttribPointer(positionLocation, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+        glEnableVertexAttribArray(positionLocation);
+    }
+
+    void bindVertexBuffer(GLuint buffer) { bindVertexBuffer(buffer, mPositionLocation); }
+
+    void setColor(const GLColor &color)
+    {
+        glUniform4fv(mColorLocation, 1, color.toNormalizedVector().data());
+    }
+
+    // Draws into another framebuffer with another vertex buffer, then binds the default
+    // framebuffer. The next draw to the default framebuffer is in a new render pass on the
+    // backends that use render passes. Changes the program, the color and the vertex buffer.
+    void drawToOtherFramebuffer(OtherFramebuffer *other)
+    {
+        glBindTexture(GL_TEXTURE_2D, other->texture);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                     nullptr);
+        glBindFramebuffer(GL_FRAMEBUFFER, other->framebuffer);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, other->texture,
+                               0);
+        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+        glBindBuffer(GL_ARRAY_BUFFER, other->vertexBuffer);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(kLeftQuad), kLeftQuad.data(), GL_STATIC_DRAW);
+        glUseProgram(mProgram);
+        bindVertexBuffer(other->vertexBuffer);
+        setColor(GLColor::green);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+
+    void expectHalves(const GLColor &left, const GLColor &right)
+    {
+        EXPECT_PIXEL_RECT_EQ(0, 0, kSize / 2, kSize, left);
+        EXPECT_PIXEL_RECT_EQ(kSize / 2, 0, kSize / 2, kSize, right);
+    }
+
+    void testVertexBufferSubDataBetweenDraws(bool inOtherRenderPass);
+    void testIndexBufferSubDataBetweenDraws(bool inOtherRenderPass);
+    enum class DataSize
+    {
+        Same,
+        Other,
+    };
+    void testVertexBufferDataBetweenDraws(bool inOtherRenderPass,
+                                          DataSize dataSize,
+                                          bool respecifyAttribute);
+    void testIndexBufferDataBetweenDraws(bool inOtherRenderPass, DataSize dataSize);
+    enum class UnalignedUpdate
+    {
+        BetweenDraws,
+        BetweenDrawsInOtherRenderPass,
+        AfterFinish,
+        TwoUpdatesBetweenDraws,
+    };
+    void testIndexBufferUnalignedSubData(UnalignedUpdate update);
+    void testIndexBufferUnalignedSubDataThreeDraws(size_t bufferSize);
+    void testVertexBufferUsedInSharedContextBetweenDrawAndSubData(bool onOtherThread);
+
+    GLuint mProgram         = 0;
+    GLint mPositionLocation = -1;
+    GLint mColorLocation    = -1;
+};
+
+void BufferUpdateOrderTest::testVertexBufferSubDataBetweenDraws(bool inOtherRenderPass)
+{
+    GLBuffer vertexBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kLeftQuad), kLeftQuad.data(), GL_DYNAMIC_DRAW);
+    bindVertexBuffer(vertexBuffer);
+    setColor(GLColor::blue);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+
+    OtherFramebuffer other;
+    if (inOtherRenderPass)
+    {
+        drawToOtherFramebuffer(&other);
+        bindVertexBuffer(vertexBuffer);
+    }
+
+    glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(kRightQuad), kRightQuad.data());
+    setColor(GLColor::red);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    ASSERT_GL_NO_ERROR();
+
+    expectHalves(GLColor::blue, GLColor::red);
+}
+
+void BufferUpdateOrderTest::testIndexBufferSubDataBetweenDraws(bool inOtherRenderPass)
+{
+    // The left half is vertices 0, 1, 2, 3, the right half is vertices 1, 4, 5, 2.
+    constexpr std::array<GLfloat, 12> kVertices     = {-1, -1, 0, -1, 0, 1, -1, 1, 1, -1, 1, 1};
+    constexpr std::array<GLushort, 6> kLeftIndices  = {0, 1, 2, 0, 2, 3};
+    constexpr std::array<GLushort, 6> kRightIndices = {1, 4, 5, 1, 5, 2};
+
+    GLBuffer vertexBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kVertices), kVertices.data(), GL_STATIC_DRAW);
+    bindVertexBuffer(vertexBuffer);
+
+    GLBuffer indexBuffer;
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(kLeftIndices), kLeftIndices.data(),
+                 GL_DYNAMIC_DRAW);
+    setColor(GLColor::blue);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+
+    OtherFramebuffer other;
+    if (inOtherRenderPass)
+    {
+        drawToOtherFramebuffer(&other);
+        bindVertexBuffer(vertexBuffer);
+    }
+
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, sizeof(kRightIndices), kRightIndices.data());
+    setColor(GLColor::red);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+    ASSERT_GL_NO_ERROR();
+
+    expectHalves(GLColor::blue, GLColor::red);
+}
+
+// Vertices for index buffer tests whose left and right halves have the same first and fourth
+// index: the left half is {1, 0, 3, 1, 3, 2} and the right half is {1, 4, 5, 1, 5, 2}, so that
+// changing the left half to the right half updates the indices 1 to 5, at byte offset 2 with size
+// 10, neither of which is a multiple of 4.
+constexpr std::array<GLfloat, 12> kUnalignedUpdateVertices         = {-1, -1, 0, -1, 0, 1,
+                                                                      -1, 1,  1, -1, 1, 1};
+constexpr std::array<GLushort, 6> kUnalignedUpdateLeftIndices      = {1, 0, 3, 1, 3, 2};
+constexpr std::array<GLushort, 5> kUnalignedUpdateRightIndices1To5 = {4, 5, 1, 5, 2};
+
+// Draws the left half with an index buffer, then updates the indices to the right half with
+// glBufferSubData at an offset and with a size that are not multiples of 4, and draws the right
+// half.
+void BufferUpdateOrderTest::testIndexBufferUnalignedSubData(UnalignedUpdate update)
+{
+    GLBuffer vertexBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kUnalignedUpdateVertices), kUnalignedUpdateVertices.data(),
+                 GL_STATIC_DRAW);
+    bindVertexBuffer(vertexBuffer);
+
+    GLBuffer indexBuffer;
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(kUnalignedUpdateLeftIndices),
+                 kUnalignedUpdateLeftIndices.data(), GL_DYNAMIC_DRAW);
+    setColor(GLColor::blue);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+
+    OtherFramebuffer other;
+    if (update == UnalignedUpdate::BetweenDrawsInOtherRenderPass)
+    {
+        drawToOtherFramebuffer(&other);
+        bindVertexBuffer(vertexBuffer);
+    }
+    else if (update == UnalignedUpdate::AfterFinish)
+    {
+        glFinish();
+    }
+
+    if (update == UnalignedUpdate::TwoUpdatesBetweenDraws)
+    {
+        // Indices 1 and 2 at offset 2 with size 4, then indices 3 to 5 at offset 6 with size 6.
+        glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 2, 2 * sizeof(GLushort),
+                        kUnalignedUpdateRightIndices1To5.data());
+        glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 6, 3 * sizeof(GLushort),
+                        &kUnalignedUpdateRightIndices1To5[2]);
+    }
+    else
+    {
+        glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 2, sizeof(kUnalignedUpdateRightIndices1To5),
+                        kUnalignedUpdateRightIndices1To5.data());
+    }
+    setColor(GLColor::red);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+    ASSERT_GL_NO_ERROR();
+
+    expectHalves(GLColor::blue, GLColor::red);
+}
+
+// Draws the left half, the right half and the left half again with an index buffer of bufferSize
+// bytes, with glBufferSubData of the indices at an offset and with a size that are not multiples
+// of 4 between the draws.
+void BufferUpdateOrderTest::testIndexBufferUnalignedSubDataThreeDraws(size_t bufferSize)
+{
+    constexpr std::array<GLushort, 5> kLeftIndices1To5 = {0, 3, 1, 3, 2};
+
+    GLBuffer vertexBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kUnalignedUpdateVertices), kUnalignedUpdateVertices.data(),
+                 GL_STATIC_DRAW);
+    bindVertexBuffer(vertexBuffer);
+
+    GLBuffer indexBuffer;
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, bufferSize, nullptr, GL_DYNAMIC_DRAW);
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, sizeof(kUnalignedUpdateLeftIndices),
+                    kUnalignedUpdateLeftIndices.data());
+    setColor(GLColor::blue);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 2, sizeof(kUnalignedUpdateRightIndices1To5),
+                    kUnalignedUpdateRightIndices1To5.data());
+    setColor(GLColor::green);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 2, sizeof(kLeftIndices1To5), kLeftIndices1To5.data());
+    setColor(GLColor::red);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+    ASSERT_GL_NO_ERROR();
+
+    expectHalves(GLColor::red, GLColor::green);
+}
+
+// Draws the left half with a vertex buffer, then specifies the data of the buffer again with
+// glBufferData and draws the right half with it. With DataSize::Other, the new data is larger: the
+// right half followed by the left half. With respecifyAttribute, the vertex attribute is specified
+// again after glBufferData.
+void BufferUpdateOrderTest::testVertexBufferDataBetweenDraws(bool inOtherRenderPass,
+                                                             DataSize dataSize,
+                                                             bool respecifyAttribute)
+{
+    constexpr std::array<GLfloat, 24> kRightLeftQuads = {0,  -1, 1, -1, 1, 1, 0,  -1, 1, 1, 0,  1,
+                                                         -1, -1, 0, -1, 0, 1, -1, -1, 0, 1, -1, 1};
+
+    GLBuffer vertexBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kLeftQuad), kLeftQuad.data(), GL_DYNAMIC_DRAW);
+    bindVertexBuffer(vertexBuffer);
+    setColor(GLColor::blue);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+
+    OtherFramebuffer other;
+    if (inOtherRenderPass)
+    {
+        drawToOtherFramebuffer(&other);
+        glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    }
+
+    if (dataSize == DataSize::Same)
+    {
+        glBufferData(GL_ARRAY_BUFFER, sizeof(kRightQuad), kRightQuad.data(), GL_DYNAMIC_DRAW);
+    }
+    else
+    {
+        glBufferData(GL_ARRAY_BUFFER, sizeof(kRightLeftQuads), kRightLeftQuads.data(),
+                     GL_DYNAMIC_DRAW);
+    }
+    if (respecifyAttribute || inOtherRenderPass)
+    {
+        bindVertexBuffer(vertexBuffer);
+    }
+    setColor(GLColor::red);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    ASSERT_GL_NO_ERROR();
+
+    expectHalves(GLColor::blue, GLColor::red);
+}
+
+// Draws the left half with an index buffer, then specifies the data of the index buffer again with
+// glBufferData and draws the right half with it. With DataSize::Other, the new data is larger: the
+// right half followed by the left half.
+void BufferUpdateOrderTest::testIndexBufferDataBetweenDraws(bool inOtherRenderPass,
+                                                            DataSize dataSize)
+{
+    // The left half is vertices 0, 1, 2, 3, the right half is vertices 1, 4, 5, 2.
+    constexpr std::array<GLfloat, 12> kVertices     = {-1, -1, 0, -1, 0, 1, -1, 1, 1, -1, 1, 1};
+    constexpr std::array<GLushort, 6> kLeftIndices  = {0, 1, 2, 0, 2, 3};
+    constexpr std::array<GLushort, 6> kRightIndices = {1, 4, 5, 1, 5, 2};
+    constexpr std::array<GLushort, 12> kRightLeftIndices = {1, 4, 5, 1, 5, 2, 0, 1, 2, 0, 2, 3};
+
+    GLBuffer vertexBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kVertices), kVertices.data(), GL_STATIC_DRAW);
+    bindVertexBuffer(vertexBuffer);
+
+    GLBuffer indexBuffer;
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(kLeftIndices), kLeftIndices.data(),
+                 GL_DYNAMIC_DRAW);
+    setColor(GLColor::blue);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+
+    OtherFramebuffer other;
+    if (inOtherRenderPass)
+    {
+        drawToOtherFramebuffer(&other);
+        bindVertexBuffer(vertexBuffer);
+    }
+
+    if (dataSize == DataSize::Same)
+    {
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(kRightIndices), kRightIndices.data(),
+                     GL_DYNAMIC_DRAW);
+    }
+    else
+    {
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(kRightLeftIndices), kRightLeftIndices.data(),
+                     GL_DYNAMIC_DRAW);
+    }
+    setColor(GLColor::red);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+    ASSERT_GL_NO_ERROR();
+
+    expectHalves(GLColor::blue, GLColor::red);
+}
+
+// Draws with a vertex buffer, then draws with the same buffer in a context that shares it, then
+// updates the buffer with glBufferSubData and draws again in the first context. The draw in the
+// shared context is on this thread, between eglMakeCurrent calls, or on another thread to a pbuffer
+// while the first context stays current on this thread.
+void BufferUpdateOrderTest::testVertexBufferUsedInSharedContextBetweenDrawAndSubData(
+    bool onOtherThread)
+{
+    EGLWindow *window  = getEGLWindow();
+    EGLDisplay display = window->getDisplay();
+    EGLSurface surface = window->getSurface();
+    EGLContext context = window->getContext();
+
+    EGLSurface sharedSurface = surface;
+    if (onOtherThread)
+    {
+        EGLint pbufferAttributes[] = {EGL_WIDTH, kSize, EGL_HEIGHT, kSize, EGL_NONE};
+        sharedSurface = eglCreatePbufferSurface(display, window->getConfig(), pbufferAttributes);
+        ASSERT_EGL_SUCCESS();
+        ASSERT_NE(sharedSurface, EGL_NO_SURFACE);
+    }
+    EGLContext sharedContext = window->createContext(context, nullptr);
+    ASSERT_EGL_SUCCESS();
+    ASSERT_NE(sharedContext, EGL_NO_CONTEXT);
+
+    GLBuffer vertexBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kLeftQuad), kLeftQuad.data(), GL_DYNAMIC_DRAW);
+    bindVertexBuffer(vertexBuffer);
+    setColor(GLColor::blue);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    ASSERT_GL_NO_ERROR();
+
+    // Draws to a framebuffer of the shared context, so that the draw does not change the default
+    // framebuffer of the first context.
+    auto drawInSharedContext = [&]() {
+        EXPECT_EGL_TRUE(eglMakeCurrent(display, sharedSurface, sharedSurface, sharedContext));
+        GLTexture texture;
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                     nullptr);
+        GLFramebuffer framebuffer;
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+        EXPECT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+        glUseProgram(mProgram);
+        glViewport(0, 0, kSize, kSize);
+        bindVertexBuffer(vertexBuffer);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+        EXPECT_GL_NO_ERROR();
+    };
+    if (onOtherThread)
+    {
+        std::thread thread([&]() {
+            drawInSharedContext();
+            EXPECT_EGL_TRUE(
+                eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT));
+        });
+        thread.join();
+    }
+    else
+    {
+        drawInSharedContext();
+        ASSERT_EGL_TRUE(eglMakeCurrent(display, surface, surface, context));
+    }
+
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(kRightQuad), kRightQuad.data());
+    setColor(GLColor::red);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    ASSERT_GL_NO_ERROR();
+
+    expectHalves(GLColor::blue, GLColor::red);
+
+    EXPECT_EGL_TRUE(eglDestroyContext(display, sharedContext));
+    if (onOtherThread)
+    {
+        EXPECT_EGL_TRUE(eglDestroySurface(display, sharedSurface));
+    }
+}
+
+// Tests glBufferSubData of a vertex buffer between two draws to the same framebuffer.
+TEST_P(BufferUpdateOrderTest, VertexBufferSubDataBetweenDraws)
+{
+    testVertexBufferSubDataBetweenDraws(false);
+}
+
+// Tests glBufferSubData of a vertex buffer between two draws to the same framebuffer, with a draw
+// to another framebuffer before the update.
+TEST_P(BufferUpdateOrderTest, VertexBufferSubDataBetweenDrawsInOtherRenderPass)
+{
+    testVertexBufferSubDataBetweenDraws(true);
+}
+
+// Tests glBufferSubData of a part of a vertex buffer between two draws. The rest of the buffer
+// keeps its data.
+TEST_P(BufferUpdateOrderTest, VertexBufferPartialSubDataBetweenDraws)
+{
+    GLBuffer vertexBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kLeftRightQuads), kLeftRightQuads.data(), GL_DYNAMIC_DRAW);
+    bindVertexBuffer(vertexBuffer);
+    setColor(GLColor::blue);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+
+    // Replace the left quad with an empty one, then draw both quads.
+    glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(kEmptyQuad), kEmptyQuad.data());
+    setColor(GLColor::red);
+    glDrawArrays(GL_TRIANGLES, 0, 12);
+    ASSERT_GL_NO_ERROR();
+
+    expectHalves(GLColor::blue, GLColor::red);
+}
+
+// Tests two glBufferSubData calls of a vertex buffer between two draws. The second draw reads the
+// data of the second update.
+TEST_P(BufferUpdateOrderTest, VertexBufferSubDataTwiceBetweenDraws)
+{
+    GLBuffer vertexBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kLeftQuad), kLeftQuad.data(), GL_DYNAMIC_DRAW);
+    bindVertexBuffer(vertexBuffer);
+    setColor(GLColor::blue);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+
+    glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(kEmptyQuad), kEmptyQuad.data());
+    glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(kRightQuad), kRightQuad.data());
+    setColor(GLColor::red);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    ASSERT_GL_NO_ERROR();
+
+    expectHalves(GLColor::blue, GLColor::red);
+}
+
+// Tests glBufferSubData of an index buffer between two draws to the same framebuffer.
+TEST_P(BufferUpdateOrderTest, IndexBufferSubDataBetweenDraws)
+{
+    testIndexBufferSubDataBetweenDraws(false);
+}
+
+// Tests glBufferSubData of an index buffer between two draws to the same framebuffer, with a draw
+// to another framebuffer before the update.
+TEST_P(BufferUpdateOrderTest, IndexBufferSubDataBetweenDrawsInOtherRenderPass)
+{
+    testIndexBufferSubDataBetweenDraws(true);
+}
+
+// Tests glBufferSubData of an index buffer at an offset and with a size that are not multiples of
+// 4 between two draws to the same framebuffer.
+TEST_P(BufferUpdateOrderTest, IndexBufferUnalignedSubDataBetweenDraws)
+{
+    testIndexBufferUnalignedSubData(UnalignedUpdate::BetweenDraws);
+}
+
+// Tests glBufferSubData of an index buffer at an offset and with a size that are not multiples of
+// 4 between two draws to the same framebuffer, with a draw to another framebuffer before the
+// update.
+TEST_P(BufferUpdateOrderTest, IndexBufferUnalignedSubDataBetweenDrawsInOtherRenderPass)
+{
+    testIndexBufferUnalignedSubData(UnalignedUpdate::BetweenDrawsInOtherRenderPass);
+}
+
+// Tests glBufferSubData of an index buffer at an offset and with a size that are not multiples of
+// 4 after glFinish, when no command that is not submitted uses the buffer.
+TEST_P(BufferUpdateOrderTest, IndexBufferUnalignedSubDataAfterFinish)
+{
+    testIndexBufferUnalignedSubData(UnalignedUpdate::AfterFinish);
+}
+
+// Tests two glBufferSubData calls of an index buffer at offsets and with sizes that are not
+// multiples of 4 between two draws to the same framebuffer.
+TEST_P(BufferUpdateOrderTest, IndexBufferTwoUnalignedSubDataBetweenDraws)
+{
+    testIndexBufferUnalignedSubData(UnalignedUpdate::TwoUpdatesBetweenDraws);
+}
+
+// Tests glBufferSubData at offsets and with sizes that are not multiples of 4 of an index buffer
+// specified with glBufferData without data.
+TEST_P(BufferUpdateOrderTest, IndexBufferUnalignedSubDataAfterDataWithoutData)
+{
+    GLBuffer vertexBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kUnalignedUpdateVertices), kUnalignedUpdateVertices.data(),
+                 GL_STATIC_DRAW);
+    bindVertexBuffer(vertexBuffer);
+
+    // Index 0 at offset 0 with size 2, then indices 1 to 5 at offset 2 with size 10.
+    constexpr GLushort kIndex0 = 1;
+    GLBuffer indexBuffer;
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(kUnalignedUpdateLeftIndices), nullptr,
+                 GL_DYNAMIC_DRAW);
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, sizeof(kIndex0), &kIndex0);
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 2, sizeof(kUnalignedUpdateRightIndices1To5),
+                    kUnalignedUpdateRightIndices1To5.data());
+    setColor(GLColor::red);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+    ASSERT_GL_NO_ERROR();
+
+    expectHalves(GLColor::black, GLColor::red);
+}
+
+// Tests glBufferSubData of an index buffer at an offset and with a size that are not multiples of
+// 4 between three draws to the same framebuffer.
+TEST_P(BufferUpdateOrderTest, IndexBufferUnalignedSubDataThreeDraws)
+{
+    testIndexBufferUnalignedSubDataThreeDraws(sizeof(kUnalignedUpdateLeftIndices));
+}
+
+// Tests glBufferSubData of a large index buffer at an offset and with a size that are not
+// multiples of 4 between three draws to the same framebuffer.
+TEST_P(BufferUpdateOrderTest, IndexBufferUnalignedSubDataThreeDrawsInLargeBuffer)
+{
+    testIndexBufferUnalignedSubDataThreeDraws(128 * 1024);
+}
+
+// Tests glBufferSubData of an index buffer at an offset and with a size that are not multiples of
+// 4 after glBufferData specified the buffer again, with draws before and after it.
+TEST_P(BufferUpdateOrderTest, IndexBufferUnalignedSubDataAfterBufferData)
+{
+    GLBuffer vertexBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kUnalignedUpdateVertices), kUnalignedUpdateVertices.data(),
+                 GL_STATIC_DRAW);
+    bindVertexBuffer(vertexBuffer);
+
+    GLBuffer indexBuffer;
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(kUnalignedUpdateLeftIndices),
+                 kUnalignedUpdateLeftIndices.data(), GL_DYNAMIC_DRAW);
+    setColor(GLColor::blue);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 2, sizeof(kUnalignedUpdateRightIndices1To5),
+                    kUnalignedUpdateRightIndices1To5.data());
+    setColor(GLColor::green);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+
+    // All indices 0: nothing is drawn.
+    constexpr std::array<GLushort, 6> kZeroIndices = {};
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(kZeroIndices), kZeroIndices.data(),
+                 GL_DYNAMIC_DRAW);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+
+    // Indices 1 and 2 at offset 2 with size 4. The indices are then {0, 4, 5, 0, 0, 0}: the
+    // triangle (-1, -1), (1, -1), (1, 1), which also covers the bottom of the left half. Indices 0
+    // and 3 from the contents before glBufferData would draw (0, -1), (1, -1), (1, 1) instead.
+    constexpr std::array<GLushort, 2> kIndices1To2 = {4, 5};
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 2, sizeof(kIndices1To2), kIndices1To2.data());
+    setColor(GLColor::red);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+    ASSERT_GL_NO_ERROR();
+
+    EXPECT_PIXEL_COLOR_EQ(kSize / 4, 1, GLColor::red);
+    EXPECT_PIXEL_COLOR_EQ(kSize / 4, kSize - 2, GLColor::blue);
+}
+
+// Tests glBufferData of a vertex buffer, with data of the same size, between two draws to the same
+// framebuffer.
+TEST_P(BufferUpdateOrderTest, VertexBufferDataBetweenDraws)
+{
+    testVertexBufferDataBetweenDraws(false, DataSize::Same, false);
+}
+
+// Tests glBufferData of a vertex buffer, with data of the same size, between two draws to the same
+// framebuffer, with the vertex attribute specified again after glBufferData.
+TEST_P(BufferUpdateOrderTest, VertexBufferDataBetweenDrawsRespecifyAttribute)
+{
+    testVertexBufferDataBetweenDraws(false, DataSize::Same, true);
+}
+
+// Tests glBufferData of a vertex buffer, with data of another size, between two draws to the same
+// framebuffer.
+TEST_P(BufferUpdateOrderTest, VertexBufferDataOtherSizeBetweenDraws)
+{
+    testVertexBufferDataBetweenDraws(false, DataSize::Other, false);
+}
+
+// Tests glBufferData of a vertex buffer, with data of another size, between two draws to the same
+// framebuffer, with the vertex attribute specified again after glBufferData.
+TEST_P(BufferUpdateOrderTest, VertexBufferDataOtherSizeBetweenDrawsRespecifyAttribute)
+{
+    testVertexBufferDataBetweenDraws(false, DataSize::Other, true);
+}
+
+// Tests glBufferData of a vertex buffer, with data of the same size, between two draws to the same
+// framebuffer, with a draw to another framebuffer before the update.
+TEST_P(BufferUpdateOrderTest, VertexBufferDataBetweenDrawsInOtherRenderPass)
+{
+    testVertexBufferDataBetweenDraws(true, DataSize::Same, true);
+}
+
+// Tests glBufferData of a vertex buffer, with data of another size, between two draws to the same
+// framebuffer, with a draw to another framebuffer before the update.
+TEST_P(BufferUpdateOrderTest, VertexBufferDataOtherSizeBetweenDrawsInOtherRenderPass)
+{
+    testVertexBufferDataBetweenDraws(true, DataSize::Other, true);
+}
+
+// Tests glBufferData of an index buffer, with data of the same size, between two draws to the same
+// framebuffer.
+TEST_P(BufferUpdateOrderTest, IndexBufferDataBetweenDraws)
+{
+    testIndexBufferDataBetweenDraws(false, DataSize::Same);
+}
+
+// Tests glBufferData of an index buffer, with data of another size, between two draws to the same
+// framebuffer.
+TEST_P(BufferUpdateOrderTest, IndexBufferDataOtherSizeBetweenDraws)
+{
+    testIndexBufferDataBetweenDraws(false, DataSize::Other);
+}
+
+// Tests glBufferData of an index buffer, with data of the same size, between two draws to the same
+// framebuffer, with a draw to another framebuffer before the update.
+TEST_P(BufferUpdateOrderTest, IndexBufferDataBetweenDrawsInOtherRenderPass)
+{
+    testIndexBufferDataBetweenDraws(true, DataSize::Same);
+}
+
+// Tests glBufferData of an index buffer, with data of another size, between two draws to the same
+// framebuffer, with a draw to another framebuffer before the update.
+TEST_P(BufferUpdateOrderTest, IndexBufferDataOtherSizeBetweenDrawsInOtherRenderPass)
+{
+    testIndexBufferDataBetweenDraws(true, DataSize::Other);
+}
+
+// Tests glBufferSubData of a vertex buffer between two draws, with a draw that uses the buffer in a
+// shared context, made current on the same thread, between the first draw and the update.
+TEST_P(BufferUpdateOrderTest, VertexBufferUsedInSharedContextBetweenDrawAndSubData)
+{
+    testVertexBufferUsedInSharedContextBetweenDrawAndSubData(false);
+}
+
+// Tests glBufferSubData of a vertex buffer between two draws, with a draw that uses the buffer in a
+// shared context, current on another thread, between the first draw and the update.
+TEST_P(BufferUpdateOrderTest, VertexBufferUsedInSharedContextOnOtherThreadBetweenDrawAndSubData)
+{
+    testVertexBufferUsedInSharedContextBetweenDrawAndSubData(true);
+}
+
+class BufferUpdateOrderTestES3 : public BufferUpdateOrderTest
+{};
+
+// Tests glBufferSubData of a uniform buffer between two draws to the same framebuffer.
+TEST_P(BufferUpdateOrderTestES3, UniformBufferSubDataBetweenDraws)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+uniform Block
+{
+    vec4 color;
+};
+out vec4 fragColor;
+void main()
+{
+    fragColor = color;
+})";
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    glUseProgram(program);
+    GLint positionLocation = glGetAttribLocation(program, essl3_shaders::PositionAttrib());
+    ASSERT_NE(positionLocation, -1);
+    GLuint blockIndex = glGetUniformBlockIndex(program, "Block");
+    ASSERT_NE(blockIndex, GL_INVALID_INDEX);
+    glUniformBlockBinding(program, blockIndex, 0);
+
+    GLBuffer vertexBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kLeftRightQuads), kLeftRightQuads.data(), GL_STATIC_DRAW);
+    bindVertexBuffer(vertexBuffer, positionLocation);
+
+    const angle::Vector4 kBlue = GLColor::blue.toNormalizedVector();
+    const angle::Vector4 kRed  = GLColor::red.toNormalizedVector();
+    GLBuffer uniformBuffer;
+    glBindBuffer(GL_UNIFORM_BUFFER, uniformBuffer);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(kBlue), kBlue.data(), GL_DYNAMIC_DRAW);
+    glBindBufferBase(GL_UNIFORM_BUFFER, 0, uniformBuffer);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+
+    glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(kRed), kRed.data());
+    glDrawArrays(GL_TRIANGLES, 6, 6);
+    ASSERT_GL_NO_ERROR();
+
+    expectHalves(GLColor::blue, GLColor::red);
+}
+
+// Tests glCopyBufferSubData to a vertex buffer between two draws to the same framebuffer.
+TEST_P(BufferUpdateOrderTestES3, CopyBufferSubDataBetweenDraws)
+{
+    GLBuffer vertexBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kLeftQuad), kLeftQuad.data(), GL_DYNAMIC_DRAW);
+    bindVertexBuffer(vertexBuffer);
+    setColor(GLColor::blue);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+
+    GLBuffer sourceBuffer;
+    glBindBuffer(GL_COPY_READ_BUFFER, sourceBuffer);
+    glBufferData(GL_COPY_READ_BUFFER, sizeof(kRightQuad), kRightQuad.data(), GL_STATIC_DRAW);
+    glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_ARRAY_BUFFER, 0, 0, sizeof(kRightQuad));
+    setColor(GLColor::red);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    ASSERT_GL_NO_ERROR();
+
+    expectHalves(GLColor::blue, GLColor::red);
+}
+
+// Tests glBufferSubData of the source of a glCopyBufferSubData after the copy. The copy reads the
+// data from before the update.
+TEST_P(BufferUpdateOrderTestES3, CopyBufferSubDataThenBufferSubDataOfSource)
+{
+    GLBuffer sourceBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, sourceBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kRightQuad), kRightQuad.data(), GL_DYNAMIC_DRAW);
+
+    GLBuffer vertexBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kEmptyQuad), kEmptyQuad.data(), GL_DYNAMIC_DRAW);
+    bindVertexBuffer(vertexBuffer);
+    setColor(GLColor::blue);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+
+    glBindBuffer(GL_COPY_READ_BUFFER, sourceBuffer);
+    glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_ARRAY_BUFFER, 0, 0, sizeof(kRightQuad));
+    glBufferSubData(GL_COPY_READ_BUFFER, 0, sizeof(kLeftQuad), kLeftQuad.data());
+    setColor(GLColor::red);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+
+    bindVertexBuffer(sourceBuffer);
+    setColor(GLColor::green);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    ASSERT_GL_NO_ERROR();
+
+    expectHalves(GLColor::green, GLColor::red);
+}
+
 class BufferDataTest1gbLimit : public BufferDataTest
 {};
 
@@ -2582,6 +3380,11 @@ ANGLE_INSTANTIATE_TEST_ES3(IndexedBufferCopyTest);
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(BufferStorageTestES3Threaded);
 ANGLE_INSTANTIATE_TEST_ES3(BufferStorageTestES3Threaded);
+
+ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(BufferUpdateOrderTest, ES3_WEBGPU());
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(BufferUpdateOrderTestES3);
+ANGLE_INSTANTIATE_TEST_ES3_AND(BufferUpdateOrderTestES3, ES3_WEBGPU());
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(BufferDataTest1gbLimit);
 ANGLE_INSTANTIATE_TEST(BufferDataTest1gbLimit,

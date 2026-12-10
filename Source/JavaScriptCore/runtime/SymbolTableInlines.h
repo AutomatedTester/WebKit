@@ -41,6 +41,11 @@ inline void SymbolTable::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionScope 
     m_singleton.reconcileWeakReferencesAtGCEnd(vm, collectionScope);
 }
 
+inline bool SymbolTable::hasDeadWeakReferenceAtGCEnd(VM& vm)
+{
+    return m_singleton.hasDeadWeakReferenceAtGCEnd(vm);
+}
+
 inline void SymbolTable::notifyCreation(VM& vm, JSScope* scope, const char* reason)
 {
     m_singleton.notifyWrite(vm, this, scope, reason);
@@ -52,7 +57,7 @@ inline void SymbolTable::notifyCreation(VM& vm, JSScope* scope, const char* reas
         if (m_propagateCloneInvalidationToOriginal == PropagateCloneInvalidationToOriginal::Yes) {
             if (auto* origin = m_clonedFrom.get()) {
                 if (!origin->m_singleton.hasBeenInvalidated())
-                    origin->m_singleton.invalidate(vm, StringFireDetail("Singleton invalidated in clone"));
+                    origin->m_singleton.invalidate(vm, SingletonInvalidationFireDetail("Singleton invalidated in clone"));
             }
         }
     }

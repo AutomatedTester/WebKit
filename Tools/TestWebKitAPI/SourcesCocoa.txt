@@ -184,9 +184,7 @@ Tests/WebKit/WKWebView/GetResourceData.mm @nonARC
 Tests/WebKit/WKWebView/GetUserMedia.mm @nonARC @no-unify
 Tests/WebKit/WKWebView/GetUserMediaReprompt.mm @nonARC
 Tests/WebKit/WKWebView/HistoryDelegate.mm @nonARC
-Tests/WebKit/WKWebView/HSTS.mm @nonARC
 Tests/WebKit/WKWebView/IDBCheckpointWAL.mm @nonARC
-Tests/WebKit/WKWebView/IDBDeleteRecovery.mm @nonARC
 Tests/WebKit/WKWebView/IDBIndexUpgradeToV2.mm @nonARC
 Tests/WebKit/WKWebView/IDBObjectStoreInfoUpgradeToV2.mm @nonARC
 Tests/WebKit/WKWebView/IPCTestingAPI.mm @nonARC
@@ -194,7 +192,6 @@ Tests/WebKit/WKWebView/IconLoadingDelegate.mm @nonARC
 Tests/WebKit/WKWebView/ImageAnalysisTests.mm @nonARC
 Tests/WebKit/WKWebView/InAppBrowserPrivacy.mm @nonARC
 Tests/WebKit/WKWebView/IndexedDBDatabaseProcessKill.mm @nonARC
-Tests/WebKit/WKWebView/IndexedDBFileName.mm @nonARC
 Tests/WebKit/WKWebView/IndexedDBInPageCache.mm @nonARC
 Tests/WebKit/WKWebView/IndexedDBMultiProcess.mm @nonARC
 Tests/WebKit/WKWebView/IndexedDBPersistence.mm @nonARC
@@ -281,6 +278,7 @@ Tests/WebKit/WKWebView/ProcessPreWarming.mm @nonARC
 Tests/WebKit/WKWebView/ProcessSuspendMediaBuffering.mm @nonARC
 Tests/WebKit/WKWebView/ProcessSuspension.mm @nonARC
 Tests/WebKit/WKWebView/ProcessSwapOnNavigation.mm @nonARC
+Tests/WebKit/WKWebView/ProjectedVideoSubstitution.mm @nonARC
 Tests/WebKit/WKWebView/ProvisionalURLNotChange.mm @nonARC
 Tests/WebKit/WKWebView/Proxy.mm @nonARC
 Tests/WebKit/WKWebView/PushAPI.mm @nonARC
@@ -334,6 +332,7 @@ Tests/WebKit/WKWebView/SystemColors.mm @nonARC
 Tests/WebKit/WKWebView/SystemPreview.mm @nonARC
 Tests/WebKit/WKWebView/TLSDeprecation.mm @nonARC
 Tests/WebKit/WKWebView/TabCapture.mm @nonARC
+Tests/WebKit/WKWebView/TabCapturePicker.mm @nonARC
 Tests/WebKit/WKWebView/TabOutOfWebView.mm @nonARC
 Tests/WebKit/WKWebView/TestAwakener.mm @nonARC
 Tests/WebKit/WKWebView/SOAuthorizationTests.mm @nonARC

@@ -106,26 +106,30 @@ bool StringView::endsWithIgnoringASCIICase(StringView suffix) const
     return ::WTF::endsWithIgnoringASCIICase(*this, suffix);
 }
 
-template<typename CharacterType> static ASCIICString asciiForCharacters(std::span<const CharacterType> characters)
+ASCIICString makeASCIICString(StringView string)
 {
-    // Printable ASCII characters 32..127 and the null character are
-    // preserved, characters outside of this range are converted to '?'.
-
-    std::span<char> characterBuffer;
-    auto result = ASCIICString::newUninitialized(characters.size(), characterBuffer);
-
-    size_t characterBufferIndex = 0;
-    for (auto character : characters)
-        characterBuffer[characterBufferIndex++] = character && (character < 0x20 || character > 0x7f) ? '?' : static_cast<char>(character);
-
+    ASSERT(string.containsOnlyASCII());
+    std::span<char> characters;
+    auto result = ASCIICString::newUninitialized(string.length(), characters);
+    if (string.is8Bit())
+        memcpySpan(characters, byteCast<char>(string.span8()));
+    else
+        StringImpl::copyCharacters(byteCast<Latin1Character>(characters), string.span16());
     return result;
 }
 
-ASCIICString StringView::ascii() const
+Latin1CString makeLatin1CString(StringView string)
 {
-    if (is8Bit())
-        return asciiForCharacters(span8());
-    return asciiForCharacters(span16());
+    if (string.isEmpty())
+        return Latin1CString { ""_span8 };
+
+    if (string.is8Bit())
+        return Latin1CString { string.span8() };
+
+    std::span<Latin1Character> characterBuffer;
+    auto result = Latin1CString::newUninitialized(string.length(), characterBuffer);
+    StringImpl::copyCharacters(characterBuffer, string.span16());
+    return result;
 }
 
 std::expected<UTF8CString, UTF8ConversionError> tryMakeUTF8CString(StringView string, ConversionMode mode)
@@ -203,14 +207,25 @@ std::expected<void, UTF8ConversionError> tryConvertToUTF8(std::span<const char16
 
 Vector<uint8_t> utf8Bytes(StringView string)
 {
+    auto bytes = tryUTF8Bytes(string);
+    RELEASE_ASSERT(bytes);
+    return WTF::move(*bytes);
+}
+
+std::expected<Vector<uint8_t>, UTF8ConversionError> tryUTF8Bytes(StringView string)
+{
     if (string.is8Bit()) {
-        Vector<uint8_t> bytes(Unicode::lengthUTF8(string.span8()));
+        size_t utf8Length = Unicode::lengthUTF8(string.span8());
+        if (!isValidCapacityForVector<uint8_t>(utf8Length)) [[unlikely]]
+            return makeUnexpected(UTF8ConversionError::OutOfMemory);
+        Vector<uint8_t> bytes(utf8Length);
         Unicode::convertIntoBuffer(string.span8(), byteCast<char8_t>(bytes.mutableSpan()));
         return bytes;
     }
     Vector<uint8_t> bytes;
     auto result = convertUTF16ToUTF8(string.span16(), bytes, ConversionMode::Lenient);
-    RELEASE_ASSERT(result);
+    if (!result)
+        return makeUnexpected(result.error());
     return bytes;
 }
 
@@ -519,6 +534,14 @@ String normalizedNFC(const String& string)
     if (result.underlyingString.isNull())
         return string;
     return result.underlyingString;
+}
+
+RefPtr<StringImpl> Detail::normalizedNFC(StringImpl* string)
+{
+    auto result = normalizedNFC(StringView { string });
+    if (result.underlyingString.isNull())
+        return string;
+    return result.underlyingString.releaseImpl();
 }
 
 size_t utf8Length(StringView string)

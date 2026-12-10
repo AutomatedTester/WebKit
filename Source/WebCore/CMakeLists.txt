@@ -971,6 +971,9 @@ set(WebCore_NON_SVG_IDL_FILES
     animation/AnimationPlaybackEvent.idl
     animation/AnimationPlaybackEventInit.idl
     animation/AnimationTimeline.idl
+    animation/AnimationTrigger.idl
+    animation/AnimationTriggerBehavior.idl
+    animation/AnimationTriggerOptions.idl
     animation/CSSAnimation.idl
     animation/CSSAnimationEvent.idl
     animation/CSSTransition.idl
@@ -1296,6 +1299,7 @@ set(WebCore_NON_SVG_IDL_FILES
     fileapi/FileReader.idl
     fileapi/FileReaderSync.idl
 
+    html/CameraMovedEvent.idl
     html/CaptionDisplaySettingsOptions.idl
     html/DOMFormData.idl
     html/DOMTokenList.idl
@@ -3127,7 +3131,7 @@ add_custom_command(
        ${WebCore_DERIVED_SOURCES_DIR}/InternalSettingsGenerated.idl
     MAIN_DEPENDENCY ${WEBCORE_DIR}/page/Settings.yaml
     DEPENDS ${WEBCORE_DIR}/Scripts/GenerateSettings.rb ${SETTINGS_TEMPLATES} WTF_CopyPreferences ${WTF_WEB_PREFERENCES} ${WEBKITADDITIONS_HEADERS_DEPENDENCIES}
-    COMMAND ${Ruby_EXECUTABLE} ${WEBCORE_DIR}/Scripts/GenerateSettings.rb --outputDir ${WebCore_DERIVED_SOURCES_DIR} --template "$<JOIN:${SETTINGS_TEMPLATES},;--template;>" ${WTF_WEB_PREFERENCES} ${WEBCORE_DIR}/page/Settings.yaml
+    COMMAND ${Ruby_EXECUTABLE} ${WEBCORE_DIR}/Scripts/GenerateSettings.rb --write-if-changed --outputDir ${WebCore_DERIVED_SOURCES_DIR} --template "$<JOIN:${SETTINGS_TEMPLATES},;--template;>" ${WTF_WEB_PREFERENCES} ${WEBCORE_DIR}/page/Settings.yaml
     COMMAND_EXPAND_LISTS
     VERBATIM)
 list(APPEND WebCore_SOURCES ${WebCore_DERIVED_SOURCES_DIR}/Settings.h)
@@ -3279,6 +3283,11 @@ list(APPEND WebCore_SOURCES
     ${WebCore_DERIVED_SOURCES_DIR}/WebCoreJSBuiltinInternals.cpp)
 
 
+# The DOM names that WebCore's Swift uses. For each, make_names.pl also generates a Swift table of its names.
+if (SWIFT_REQUIRED AND APPLE)
+    set(WebCore_SWIFT_DOM_NAMES HTML)
+endif ()
+
 GENERATE_DOM_NAMES(HTML ${WEBCORE_DIR}/html/HTMLAttributeNames.in ${WEBCORE_DIR}/html/HTMLTagNames.in)
 list(APPEND WebCore_SOURCES ${WebCore_DERIVED_SOURCES_DIR}/HTMLNames.cpp ${WebCore_DERIVED_SOURCES_DIR}/HTMLElementFactory.cpp ${WebCore_DERIVED_SOURCES_DIR}/JSHTMLElementWrapperFactory.cpp)
 
@@ -3412,9 +3421,19 @@ endif ()
 
 if (SWIFT_REQUIRED AND APPLE)
     # FIXME: Remove SwiftStub.swift once WebCore has real Swift sources.
-    target_sources(WebCore PRIVATE ${WEBCORE_DIR}/SwiftStub.swift)
+    set_source_files_properties(${WebCore_DERIVED_SOURCES_DIR}/HTMLNames.swift PROPERTIES GENERATED TRUE)
+    target_sources(WebCore PRIVATE
+        ${WEBCORE_DIR}/SwiftStub.swift
+        ${WebCore_DERIVED_SOURCES_DIR}/HTMLNames.swift
+    )
 
     webkit_target_add_swift_options(WebCore
+        # WTF's Swift module, which shadows the wtf Clang module.
+        "-I$<TARGET_PROPERTY:WTF,BINARY_DIR>"
+        # -Xcc paths precede PAL's header map, as in WebKit's PlatformCocoa.cmake. Clang does not map a header found
+        # through a header map to its module, so a WebCore header's #include <pal/...> is skipped once PAL's module is
+        # loaded, and the declaration stays hidden.
+        "-Xcc -I${PAL_FRAMEWORK_HEADERS_DIR}"
         "-library-level spi"
     )
 

@@ -110,6 +110,14 @@ using NodeOrString = Variant<Ref<Node>, String>;
 const int initialNodeVectorSize = 11; // Covers 99.5%. See webkit.org/b/80706
 typedef Vector<Ref<Node>, initialNodeVectorSize> NodeVector;
 
+// FIXME: The Windows Swift 6.3 toolchain hits a clang assertion (CurPool == nullptr) while importing
+// the members of Node as a reference type.
+#if OS(WINDOWS)
+#define WEBCORE_NODE_SWIFT_REFERENCE
+#else
+#define WEBCORE_NODE_SWIFT_REFERENCE SWIFT_SHARED_REFERENCE(.ref, .deref) SWIFT_RETURNED_AS_UNRETAINED_BY_DEFAULT
+#endif
+
 class Node : public EventTarget, public CanMakeCheckedPtr<Node> {
     WTF_MAKE_PREFERABLY_COMPACT_TZONE_ALLOCATED(Node);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(Node);
@@ -258,8 +266,8 @@ public:
     bool hasShadowRootContainingSlots() const { return hasEventTargetFlag(EventTargetFlag::HasShadowRootContainingSlots); }
     void setHasShadowRootContainingSlots(bool flag) { setEventTargetFlag(EventTargetFlag::HasShadowRootContainingSlots, flag); }
 
-    bool needsSVGRendererUpdate() const { return hasStateFlag(StateFlag::NeedsSVGRendererUpdate); }
-    void setNeedsSVGRendererUpdate(bool flag) { setStateFlag(StateFlag::NeedsSVGRendererUpdate, flag); }
+    bool needsRendererStateUpdate() const { return hasStateFlag(StateFlag::NeedsRendererStateUpdate); }
+    void setNeedsRendererStateUpdate(bool flag) { setStateFlag(StateFlag::NeedsRendererStateUpdate, flag); }
 
     // If this node is in a shadow tree, returns its shadow host. Otherwise, returns null.
     NODELETE WEBCORE_EXPORT Element* shadowHost() const;
@@ -601,8 +609,8 @@ public:
     // https://dom.spec.whatwg.org/#eventtarget-activation-behavior
     virtual bool hasActivationBehavior() const;
 
-    ALWAYS_INLINE void ref() const;
-    ALWAYS_INLINE void deref() const;
+    SWIFT_UNSAFE ALWAYS_INLINE void ref() const;
+    SWIFT_UNSAFE ALWAYS_INLINE void deref() const;
     ALWAYS_INLINE bool hasOneRef() const;
     ALWAYS_INLINE unsigned refCount() const;
     void applyRefDuringDestructionCheck() const;
@@ -686,7 +694,7 @@ protected:
         IsInCustomElementReactionQueue = 1 << 13,
         UsesEffectiveTextDirection = 1 << 14,
         EffectiveTextDirectionIsRTL = 1 << 15,
-        NeedsSVGRendererUpdate = 1 << 16,
+        NeedsRendererStateUpdate = 1 << 16,
         NeedsUpdateQueryContainerDependentStyle = 1 << 17,
         EverHadSmoothScroll = 1 << 18,
 #if ENABLE(FULLSCREEN_API)
@@ -871,7 +879,7 @@ private:
     CheckedPtr<Node> m_next;
     CheckedPtr<RenderObject> m_renderer;
     CompactUniquePtrTuple<NodeRareData, uint16_t> m_rareDataWithBitfields;
-};
+} WEBCORE_NODE_SWIFT_REFERENCE;
 
 NODELETE bool connectedInSameTreeScope(const Node*, const Node*);
 

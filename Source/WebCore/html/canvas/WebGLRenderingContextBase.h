@@ -163,7 +163,7 @@ class OffscreenCanvas;
 
 template<typename> class ExceptionOr;
 
-struct SizedImage;
+struct DrawableImage;
 
 using WebGLCanvas = Variant<
       Ref<HTMLCanvasElement>
@@ -478,7 +478,7 @@ public:
 
     RefPtr<GraphicsLayerContentsDisplayDelegate> layerContentsDisplayDelegate() override;
 #if ENABLE(OFFSCREEN_CANVAS) && USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)
-    bool commitToPlaceholder(PlaceholderRenderingContextSource&) final;
+    bool commitToPlaceholder(PlaceholderRenderingContextSource&, const std::optional<IntRect>&) final;
     bool hasDisplayBuffersForPlaceholder() const final { return true; }
 #endif
 
@@ -637,7 +637,7 @@ protected:
     // Adds a compressed texture format.
     void addCompressedTextureFormat(GCGLenum);
 
-    RefPtr<NativeImage> drawImageIntoBuffer(const SizedImage&, int width, int height, int deviceScaleFactor, ASCIILiteral functionName);
+    RefPtr<NativeImage> drawImageIntoBuffer(const DrawableImage&, int width, int height, int deviceScaleFactor, ASCIILiteral functionName);
 
 #if ENABLE(VIDEO)
     RefPtr<NativeImage> videoFrameToNativeImage(HTMLVideoElement&, ASCIILiteral functionName);

@@ -28,6 +28,7 @@
 
 #include "DrawingArea.h"
 #include "FindIndicator.h"
+#include "FindOverlayPainter.h"
 #include "MessageSenderInlines.h"
 #include "PluginView.h"
 #include "WKPage.h"
@@ -46,7 +47,6 @@
 #include <WebCore/FrameDestructionObserverInlines.h>
 #include <WebCore/FrameSelection.h>
 #include <WebCore/GeometryUtilities.h>
-#include <WebCore/GraphicsContext.h>
 #include <WebCore/HTMLMediaElement.h>
 #include <WebCore/ImageAnalysisQueue.h>
 #include <WebCore/ImageBuffer.h>
@@ -55,7 +55,6 @@
 #include <WebCore/LocalFrameView.h>
 #include <WebCore/Page.h>
 #include <WebCore/PageOverlayController.h>
-#include <WebCore/PathUtilities.h>
 #include <WebCore/PlatformMouseEvent.h>
 #include <WebCore/PluginDocument.h>
 #include <WebCore/Range.h>
@@ -65,6 +64,13 @@
 #include <wtf/Borrow.h>
 #include <wtf/Forward.h>
 #include <wtf/TZoneMallocInlines.h>
+
+#if PLATFORM(MAC)
+#include "RemoteLayerTreeTransaction.h"
+#include <WebCore/GraphicsLayer.h>
+#include <WebCore/RenderLayerCompositor.h>
+#include <WebCore/RenderView.h>
+#endif
 
 namespace WebKit {
 using namespace WebCore;
@@ -211,6 +217,8 @@ PluginView* FindController::mainFramePlugIn()
 
 void FindController::countStringMatches(const String& string, OptionSet<FindOptions> options, unsigned maxMatchCount, CompletionHandler<void(uint32_t)>&& completionHandler)
 {
+    m_lastFindDidRequestOverlay = options.contains(FindOptions::ShowOverlay);
+
     if (maxMatchCount == std::numeric_limits<unsigned>::max())
         --maxMatchCount;
 
@@ -258,7 +266,7 @@ uint32_t FindController::replaceMatches(const Vector<uint32_t>& matchIndices, co
 
     Vector<SimpleRange> rangesToReplace(ReserveCapacityTag { }, std::min<uint32_t>(maximumNumberOfMatchesToReplace, matchIndices.size()));
     Borrow borrowedFindMatches = m_findMatches;
-    for (auto index : matchIndices) {
+    for (auto index : borrow(matchIndices)) {
         if (index < m_findMatches.size())
             rangesToReplace.append(borrowedFindMatches[index]);
         if (rangesToReplace.size() >= maximumNumberOfMatchesToReplace)
@@ -450,6 +458,10 @@ void FindController::updateFindUIAfterFindingAllMatches(bool found, const String
 
 void FindController::updateFindPageOverlay(bool shouldShowOverlay)
 {
+#if PLATFORM(MAC)
+    m_matchRectsNeedUpdate = true;
+#endif
+
     if (!shouldShowOverlay) {
         if (RefPtr findPageOverlay = m_findPageOverlay.get())
             m_webPage->corePage()->pageOverlayController().uninstallPageOverlay(*findPageOverlay, PageOverlay::FadeMode::Fade);
@@ -496,6 +508,7 @@ void FindController::findStringIncludingImages(const String& string, OptionSet<F
 
 void FindController::findString(const String& string, OptionSet<FindOptions> options, unsigned maxMatchCount, CompletionHandler<void(std::optional<FrameIdentifier>, Vector<IntRect>&&, uint32_t, int32_t, bool)>&& completionHandler)
 {
+    m_lastFindDidRequestOverlay = options.contains(FindOptions::ShowOverlay);
     findString(string, options, maxMatchCount, ShouldReuseLastFoundRange::No, WTF::move(completionHandler));
 }
 
@@ -728,6 +741,7 @@ void FindController::findStringMatches(const String& string, OptionSet<FindOptio
 
 void FindController::scheduleFindUIUpdateAfterFindingAllMatches(bool found, const String& string, OptionSet<FindOptions> options, unsigned maxMatchCount, bool shouldUpdateFindIndicator)
 {
+    m_lastFindDidRequestOverlay = options.contains(FindOptions::ShowOverlay);
     RefPtr webPage { m_webPage.get() };
     protect(webPage->drawingArea())->dispatchAfterEnsuringUpdatedScrollPosition([webPage, found, string, options, maxMatchCount, shouldUpdateFindIndicator] {
         webPage->findController().updateFindUIAfterFindingAllMatches(found, string, options, maxMatchCount, shouldUpdateFindIndicator);
@@ -794,6 +808,7 @@ void FindController::hideFindUI()
     m_findMatches.clear();
     m_lastFoundRange = std::nullopt;
     m_previousFindString = { };
+    m_lastFindDidRequestOverlay = false;
 #if ENABLE(VIDEO)
     protect(protect(m_webPage.get())->corePage())->clearFindCaptionTracks();
 #endif
@@ -891,42 +906,9 @@ void FindController::didMoveToPage(PageOverlay&, Page*)
 {
 }
 
-constexpr float shadowOffsetX = 0;
-constexpr float shadowOffsetY = 0;
-constexpr float shadowBlurRadius = 1;
-constexpr unsigned findIndicatorRadius = 3;
 void FindController::drawRect(PageOverlay&, GraphicsContext& graphicsContext, const IntRect& dirtyRect)
 {
-    constexpr int borderWidth = 1;
-
-    constexpr auto overlayBackgroundColor = SRGBA<uint8_t> { 26, 26, 26, 64 };
-    constexpr auto shadowColor = Color::black.colorWithAlphaByte(128);
-
-    IntRect borderInflatedDirtyRect = dirtyRect;
-    borderInflatedDirtyRect.inflate(borderWidth);
-    Vector<FloatRect> rects = rectsForTextMatchesInRect(borderInflatedDirtyRect);
-
-    // Draw the background.
-    graphicsContext.fillRect(dirtyRect, overlayBackgroundColor);
-
-    const Vector whiteFramePaths = PathUtilities::pathsWithShrinkWrappedRects(rects, findIndicatorRadius);
-
-    GraphicsContextStateSaver stateSaver(graphicsContext);
-
-    // Draw white frames around the holes.
-    // We double the thickness because half of the stroke will be erased when we clear the holes.
-    graphicsContext.setDropShadow({ { shadowOffsetX, shadowOffsetY }, shadowBlurRadius, shadowColor, ShadowRadiusMode::Default });
-    graphicsContext.setStrokeColor(Color::white);
-    graphicsContext.setStrokeThickness(borderWidth * 2);
-    for (auto& path : whiteFramePaths)
-        graphicsContext.strokePath(path);
-
-    graphicsContext.clearDropShadow();
-
-    // Clear out the holes.
-    graphicsContext.setCompositeOperation(CompositeOperator::Clear);
-    for (auto& path : whiteFramePaths)
-        graphicsContext.fillPath(path);
+    paintFindOverlay(graphicsContext, dirtyRect, rectsForTextMatchesInRect(findOverlayMatchSearchRect(dirtyRect)));
 
     if (!m_findIndicator->isShowing())
         return;
@@ -963,8 +945,205 @@ bool FindController::mouseEvent(PageOverlay&, const PlatformMouseEvent& mouseEve
 
 void FindController::didInvalidateFindRects()
 {
+#if PLATFORM(MAC)
+    m_matchRectsNeedUpdate = true;
+#endif
     if (RefPtr findPageOverlay = m_findPageOverlay.get())
         findPageOverlay->setNeedsDisplay();
 }
+
+#if PLATFORM(MAC)
+
+bool FindController::shouldSendMatchRects() const
+{
+    if (!m_lastFindDidRequestOverlay)
+        return false;
+    RefPtr webPage { m_webPage };
+    RefPtr drawingArea { webPage ? webPage->drawingArea() : nullptr };
+    return drawingArea && drawingArea->usesUIProcessFindOverlay();
+}
+
+// Converted like the subframe match rects in matchRectsInRootContentsLayer(), so layout rounds both the same way.
+static IntPoint viewOriginInRootContents(LocalFrameView& rootView, FrameView& frameView)
+{
+    return rootView.rootViewToContents(frameView.convertToRootView(IntRect { { }, { 1, 1 } })).location();
+}
+
+// Scrolling, moving or clipping a subframe moves or clips its match rects without invalidating its marker rects, so updateMatchRectsIfNeeded() also recomputes a root's rects when these values change.
+auto FindController::matchRectsFrameStates(LocalFrame& rootFrame) -> Vector<MatchRectsFrameState>
+{
+    Vector<MatchRectsFrameState> frameStates;
+    RefPtr rootView { rootFrame.view() };
+    for (Ref frame : inclusiveDescendantFrames<LocalFrame>(rootFrame)) {
+        if (&frame->rootFrame() != &rootFrame)
+            continue;
+        RefPtr document { frame->document() };
+        RefPtr frameView { frame->view() };
+        bool isSubframeWithView { frame.ptr() != &rootFrame && frameView };
+        frameStates.append({
+            frame->frameID(),
+            document ? std::optional { document->identifier() } : std::nullopt,
+            isSubframeWithView ? frameView->scrollPosition() : IntPoint { },
+            isSubframeWithView && rootView ? viewOriginInRootContents(*rootView, *frameView) : IntPoint { },
+            isSubframeWithView ? frameView->windowToContents(frameView->windowClipRect()) : IntRect { },
+        });
+    }
+    return frameStates;
+}
+
+static std::optional<PlatformLayerIdentifier> rootContentsLayerID(LocalFrame& rootFrame)
+{
+    CheckedPtr renderView { rootFrame.contentRenderer() };
+    if (!renderView)
+        return std::nullopt;
+    RefPtr rootContentsLayer { renderView->compositor().rootContentsLayer() };
+    if (!rootContentsLayer)
+        return std::nullopt;
+    return rootContentsLayer->primaryLayerID();
+}
+
+static Vector<FloatRect> matchRectsInRootContentsLayer(LocalFrame& rootFrame)
+{
+    Vector<FloatRect> matchRects;
+    RefPtr rootView { rootFrame.view() };
+    if (!rootView)
+        return matchRects;
+
+    for (Ref frame : inclusiveDescendantFrames<LocalFrame>(rootFrame)) {
+        if (&frame->rootFrame() != &rootFrame)
+            continue;
+        RefPtr document { frame->document() };
+        CheckedPtr markers { document ? document->markersIfExists() : nullptr };
+        RefPtr frameView { frame->view() };
+        if (!markers || !frameView)
+            continue;
+
+        bool isRootFrame { frame.ptr() == &rootFrame };
+        for (FloatRect rect : markers->renderedRectsForMarkers(DocumentMarkerType::TextMatch, isRootFrame ? DocumentMarkerController::ShouldClipToFrame::No : DocumentMarkerController::ShouldClipToFrame::Yes)) {
+            if (!isRootFrame)
+                rect = rootView->rootViewToContents(frameView->contentsToRootView(inContentsSpace(enclosingIntRect(rect)))).raw();
+            else if (!rootFrame.isMainFrame())
+                rect = enclosingIntRect(rect);
+            rect.moveBy(rootView->scrollOrigin());
+            if (!rect.isEmpty() && std::isfinite(rect.x()) && std::isfinite(rect.y()) && std::isfinite(rect.width()) && std::isfinite(rect.height()))
+                matchRects.append(rect);
+        }
+    }
+    std::ranges::sort(matchRects, { }, [](const FloatRect& rect) {
+        return std::tuple { rect.y(), rect.x(), rect.height(), rect.width() };
+    });
+    return matchRects;
+}
+
+static void removeMatchRectsFarthestFrom(const FloatRect& visibleRect, Vector<FloatRect>& matchRects, size_t maximumCount)
+{
+    auto distanceToVisibleRect { [&visibleRect](const FloatRect& rect) {
+        float horizontalDistance { std::max({ visibleRect.x() - rect.maxX(), rect.x() - visibleRect.maxX(), 0.f }) };
+        float verticalDistance { std::max({ visibleRect.y() - rect.maxY(), rect.y() - visibleRect.maxY(), 0.f }) };
+        return horizontalDistance * horizontalDistance + verticalDistance * verticalDistance;
+    } };
+    Vector<std::pair<float, size_t>> distancesAndIndices { matchRects.size(), [&](size_t index) {
+        return std::pair { distanceToVisibleRect(matchRects[index]), index };
+    } };
+    std::ranges::sort(distancesAndIndices);
+    distancesAndIndices.shrink(maximumCount);
+    std::ranges::sort(distancesAndIndices, { }, &std::pair<float, size_t>::second);
+    matchRects = distancesAndIndices.map([&](const auto& distanceAndIndex) {
+        return matchRects[distanceAndIndex.second];
+    });
+}
+
+void FindController::updateMatchRectsIfNeeded()
+{
+    bool shouldSend { shouldSendMatchRects() };
+    if (!shouldSend && m_matchRectsByRoot.isEmpty())
+        return;
+
+    RefPtr webPage { m_webPage };
+    RefPtr page { webPage ? webPage->corePage() : nullptr };
+    if (!page)
+        return;
+
+    auto rootFrames { copyToVectorOf<Ref<LocalFrame>>(page->rootFrames()) };
+    HashSet<FrameIdentifier> rootFrameIDs;
+    for (Ref rootFrame : rootFrames)
+        rootFrameIDs.add(rootFrame->frameID());
+
+    m_matchRectsByRoot.removeIf([&](auto& entry) {
+        return !rootFrameIDs.contains(entry.key);
+    });
+
+    bool needsUpdate { std::exchange(m_matchRectsNeedUpdate, false) };
+    if (!shouldSend) {
+        m_matchRectsByRoot.removeIf([](auto& entry) {
+            return !entry.value.rootContentsLayerIDWithSentRects;
+        });
+        clearMatchRects();
+        return;
+    }
+
+    constexpr auto maximumMatchRectCount { RemoteLayerTreeTransaction::FindOverlayData::maximumMatchRectCount };
+    for (Ref rootFrame : rootFrames) {
+        RefPtr rootView { rootFrame->view() };
+        auto frameStates { matchRectsFrameStates(rootFrame) };
+        auto addResult { m_matchRectsByRoot.add(rootFrame->frameID(), RootMatchRects { }) };
+        auto& rootMatchRects { addResult.iterator->value };
+        auto& visibleContentRectUsedForTruncation { rootMatchRects.visibleContentRectUsedForTruncation };
+        bool truncationIsCurrent { !visibleContentRectUsedForTruncation || (rootView && rootView->visibleContentRect() == *visibleContentRectUsedForTruncation) };
+        if (!needsUpdate && !addResult.isNewEntry && rootMatchRects.frameStatesUsedForRects == frameStates && truncationIsCurrent)
+            continue;
+
+        auto rects { matchRectsInRootContentsLayer(rootFrame) };
+        visibleContentRectUsedForTruncation = std::nullopt;
+        if (rootView && rects.size() > maximumMatchRectCount) {
+            visibleContentRectUsedForTruncation = rootView->visibleContentRect();
+            FloatRect visibleRect { *visibleContentRectUsedForTruncation };
+            visibleRect.moveBy(rootView->scrollOrigin());
+            removeMatchRectsFarthestFrom(visibleRect, rects, maximumMatchRectCount);
+        }
+        if (rects != rootMatchRects.rects) {
+            rootMatchRects.rects = WTF::move(rects);
+            rootMatchRects.needsSend = true;
+        }
+        rootMatchRects.frameStatesUsedForRects = WTF::move(frameStates);
+    }
+}
+
+void FindController::clearMatchRects()
+{
+    m_matchRectsNeedUpdate = true;
+    for (auto& rootMatchRects : m_matchRectsByRoot.values()) {
+        if (rootMatchRects.rects.isEmpty())
+            continue;
+        rootMatchRects.rects = { };
+        rootMatchRects.needsSend = true;
+    }
+}
+
+void FindController::willCommitLayerTree(RemoteLayerTreeTransaction& transaction, LocalFrame& rootFrame)
+{
+    auto iterator { m_matchRectsByRoot.find(rootFrame.frameID()) };
+    if (iterator == m_matchRectsByRoot.end())
+        return;
+
+    auto& rootMatchRects { iterator->value };
+    auto layerID { rootContentsLayerID(rootFrame) };
+    if (!rootMatchRects.rects.isEmpty() && layerID) {
+        if (!rootMatchRects.needsSend && rootMatchRects.rootContentsLayerIDWithSentRects == *layerID)
+            return;
+        transaction.setFindOverlayData({ *layerID, rootMatchRects.rects });
+        rootMatchRects.rootContentsLayerIDWithSentRects = *layerID;
+        rootMatchRects.needsSend = false;
+        return;
+    }
+
+    if (!rootMatchRects.rootContentsLayerIDWithSentRects)
+        return;
+    transaction.setFindOverlayData({ layerID.value_or(*rootMatchRects.rootContentsLayerIDWithSentRects), { } });
+    rootMatchRects.rootContentsLayerIDWithSentRects = std::nullopt;
+    rootMatchRects.needsSend = !rootMatchRects.rects.isEmpty();
+}
+
+#endif // PLATFORM(MAC)
 
 } // namespace WebKit

@@ -35,11 +35,13 @@
 #import "UIKitSPI.h"
 #import <WebCore/UIViewControllerUtilities.h>
 #import <algorithm>
+#import <pal/cocoa/SPIConstants.h>
 #import <wtf/BlockObjCExceptions.h>
 #import <wtf/ObjCRuntimeExtras.h>
 #import <wtf/TZoneMallocInlines.h>
 #import <wtf/cocoa/Entitlements.h>
 #import <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/spi/cocoa/SecuritySPI.h>
 #import <wtf/text/TextStream.h>
 
@@ -147,9 +149,32 @@ static void updateApplicationBackgroundState()
     ProcessAndUIAssertion::setProcessStateMonitorEnabled(isApplicationInBackground);
 }
 
+// Matches _UIApplicationIsExtension().
+static bool isApplicationExtension()
+{
+    static bool isExtension = [] {
+        RetainPtr bundle = [NSBundle mainBundle];
+        if ([[bundle bundleURL].pathExtension isEqualToString:@"appex"])
+            return true;
+
+        RetainPtr<NSDictionary> infoDictionary = [bundle infoDictionary];
+        RetainPtr<id> extensionDictionary = [infoDictionary objectForKey:@"NSExtension"];
+        if (!extensionDictionary)
+            return !![infoDictionary objectForKey:@"PlugInKit"];
+
+#if PLATFORM(WATCHOS)
+        // WatchKit apps may have an NSExtension dictionary but are not app extensions.
+        if (RetainPtr extensionInfo = dynamic_objc_cast<NSDictionary>(extensionDictionary.get()); [[extensionInfo objectForKey:@"NSExtensionPointIdentifier"] isEqual:@"com.apple.watchkit"])
+            return false;
+#endif
+        return true;
+    }();
+    return isExtension;
+}
+
 ApplicationType applicationType(UIWindow *window)
 {
-    if (_UIApplicationIsExtension())
+    if (isApplicationExtension())
         return ApplicationType::Extension;
 
     if (WTF::processHasEntitlement("com.apple.UIKit.vends-view-services"_s) && window._isHostedInAnotherProcess)
@@ -272,8 +297,23 @@ void ApplicationStateTracker::setWindow(UIWindow *window)
     updateApplicationBackgroundState();
 }
 
-void ApplicationStateTracker::setScene(UIScene *scene)
+static RetainPtr<UIScene> sceneForLifecycleTracking(UIScene *scene)
 {
+#if HAVE(UIKIT_KEYBOARD_INPUT_SCENE)
+    // In-process input views may be hosted in a keyboard-owned scene, which
+    // doesn't post lifecycle notifications. Follow the activation state of the scene
+    // the keyboard is being presented on behalf of instead.
+    if (RetainPtr keyboardInputScene = dynamic_objc_cast<_UIKeyboardInputScene>(scene)) {
+        if (RetainPtr targetScene = [keyboardInputScene _targetScene])
+            return targetScene;
+    }
+#endif
+    return scene;
+}
+
+void ApplicationStateTracker::setScene(UIScene *windowScene)
+{
+    RetainPtr scene = sceneForLifecycleTracking(windowScene);
     if (m_scene.get() == scene) {
         setIsInBackground(shouldBeInBackground());
         return;
@@ -292,7 +332,7 @@ void ApplicationStateTracker::setScene(UIScene *scene)
     if (!m_scene)
         return;
 
-    RELEASE_LOG(ViewState, "%p - ApplicationStateTracker: add observers for scene", this);
+    RELEASE_LOG(ViewState, "%p - ApplicationStateTracker: add observers for scene (isTargetSceneOfKeyboardInputScene=%d)", this, scene != windowScene);
 
     NSNotificationCenter *notificationCenter = [NSNotificationCenter defaultCenter];
     m_didEnterBackgroundObserver = [notificationCenter addObserverForName:UISceneDidEnterBackgroundNotification object:scene queue:nil usingBlock:[weakThis = WeakPtr { *this }](NSNotification *notification) {
@@ -311,14 +351,14 @@ void ApplicationStateTracker::setScene(UIScene *scene)
         protectedThis->updateIsInBackground(SceneState::Foreground);
     }];
 
-    m_willBeginSnapshotSequenceObserver = [notificationCenter addObserverForName:_UISceneWillBeginSystemSnapshotSequence object:scene queue:nil usingBlock:[weakThis = WeakPtr { *this }](NSNotification *notification) {
+    m_willBeginSnapshotSequenceObserver = [notificationCenter addObserverForName:PAL::_UISceneWillBeginSystemSnapshotSequence object:scene queue:nil usingBlock:[weakThis = WeakPtr { *this }](NSNotification *notification) {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return;
         protectedThis->willBeginSnapshotSequence();
     }];
 
-    m_didCompleteSnapshotSequenceObserver = [notificationCenter addObserverForName:_UISceneDidCompleteSystemSnapshotSequence object:scene queue:nil usingBlock:[weakThis = WeakPtr { *this }](NSNotification *notification) {
+    m_didCompleteSnapshotSequenceObserver = [notificationCenter addObserverForName:PAL::_UISceneDidCompleteSystemSnapshotSequence object:scene queue:nil usingBlock:[weakThis = WeakPtr { *this }](NSNotification *notification) {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return;
@@ -352,21 +392,21 @@ void ApplicationStateTracker::setViewController(UIViewController *serviceViewCon
 
     setIsInBackground(isInBackground);
 
-    RELEASE_LOG(ProcessSuspension, "%{public}s has PID %d, host application PID=%d, isInBackground=%d", _UIApplicationIsExtension() ? "Extension" : "ViewService", getpid(), applicationPID, m_isInBackground);
+    RELEASE_LOG(ProcessSuspension, "%{public}s has PID %d, host application PID=%d, isInBackground=%d", isApplicationExtension() ? "Extension" : "ViewService", getpid(), applicationPID, m_isInBackground);
 
     NSNotificationCenter *notificationCenter = [NSNotificationCenter defaultCenter];
     m_didEnterBackgroundObserver = [notificationCenter addObserverForName:viewServiceBackgroundNotificationName object:serviceViewController queue:nil usingBlock:[weakThis = WeakPtr { *this }, applicationPID](NSNotification *) {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return;
-        RELEASE_LOG(ProcessSuspension, "%{public}s has PID %d, host application PID=%d, didEnterBackground", _UIApplicationIsExtension() ? "Extension" : "ViewService", getpid(), applicationPID);
+        RELEASE_LOG(ProcessSuspension, "%{public}s has PID %d, host application PID=%d, didEnterBackground", isApplicationExtension() ? "Extension" : "ViewService", getpid(), applicationPID);
         protectedThis->applicationDidEnterBackground();
     }];
     m_willEnterForegroundObserver = [notificationCenter addObserverForName:viewServiceForegroundNotificationName object:serviceViewController queue:nil usingBlock:[weakThis = WeakPtr { *this }, applicationPID](NSNotification *) {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return;
-        RELEASE_LOG(ProcessSuspension, "%{public}s has PID %d, host application PID=%d, willEnterForeground", _UIApplicationIsExtension() ? "Extension" : "ViewService", getpid(), applicationPID);
+        RELEASE_LOG(ProcessSuspension, "%{public}s has PID %d, host application PID=%d, willEnterForeground", isApplicationExtension() ? "Extension" : "ViewService", getpid(), applicationPID);
         protectedThis->applicationWillEnterForeground();
     }];
 }

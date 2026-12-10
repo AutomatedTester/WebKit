@@ -596,7 +596,7 @@ void JIT::emit_op_get_length(const JSInstruction* currentInstruction)
     auto bytecode = currentInstruction->as<OpGetLength>();
     VirtualRegister resultVReg = bytecode.m_dst;
     VirtualRegister baseVReg = bytecode.m_base;
-    const Identifier* ident = &vm().propertyNames->length;
+    const Identifier* ident = &Identifiers::lengthAtom();
 
     using BaselineJITRegisters::GetById::baseGPR;
     using BaselineJITRegisters::GetById::resultGPR;
@@ -1873,7 +1873,7 @@ void JIT::emit_op_enumerator_next(const JSInstruction* currentInstruction)
     GPRReg baseGPR = regT2;
 
     // This is the most common mode set we tend to see, so special case it if we profile it in the LLInt.
-    if (bytecode.metadata(m_profiledCodeBlock).m_enumeratorMetadata == JSPropertyNameEnumerator::OwnStructureMode) {
+    if (bytecode.metadata(m_profiledCodeBlock).m_enumeratorMetadata & JSPropertyNameEnumerator::OwnStructureMode) {
         GPRReg enumeratorGPR = regT3;
         GPRReg scratch1GPR = regT4;
         emitGetVirtualRegister(enumerator, enumeratorGPR);

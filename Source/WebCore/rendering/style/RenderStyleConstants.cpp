@@ -98,7 +98,7 @@ TextStream& operator<<(TextStream& ts, AnimationPlayState playState)
     return ts;
 }
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 TextStream& operator<<(TextStream& ts, AppleColorFilterOverride colorFilterOverride)
 {
     switch (colorFilterOverride) {
@@ -563,6 +563,15 @@ TextStream& operator<<(TextStream& ts, FieldSizing sizing)
     switch (sizing) {
     case FieldSizing::Fixed: ts << "fixed"_s; break;
     case FieldSizing::Content: ts << "content"_s; break;
+    }
+    return ts;
+}
+
+TextStream& operator<<(TextStream& ts, DisplayVisibility visibility)
+{
+    switch (visibility) {
+    case DisplayVisibility::Normal: ts << "normal"_s; break;
+    case DisplayVisibility::None: ts << "none"_s; break;
     }
     return ts;
 }

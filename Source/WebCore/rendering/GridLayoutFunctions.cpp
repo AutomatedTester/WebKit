@@ -27,6 +27,7 @@
 #include "GridLayoutFunctions.h"
 
 #include "AncestorSubgridIterator.h"
+#include "GridTrackSizingAlgorithm.h"
 #include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
 #include "RenderChildIterator.h"
@@ -34,6 +35,7 @@
 #include "RenderStyleConstants.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleGridTrackSizingDirection.h"
+#include <wtf/Borrow.h>
 
 namespace WebCore::GridLayoutFunctions {
 
@@ -53,10 +55,10 @@ static bool gridItemHasMargin(const RenderBox& gridItem, Style::GridTrackSizingD
         return !edge.isKnownZero() && !edge.isAuto();
     };
 
-    auto& itemStyle = gridItem.style();
+    CheckedRef itemStyle = gridItem.style();
     if (direction == Style::GridTrackSizingDirection::Columns)
-        return hasMarginEdge(itemStyle.marginStart()) || hasMarginEdge(itemStyle.marginEnd());
-    return hasMarginEdge(itemStyle.marginBefore()) || hasMarginEdge(itemStyle.marginAfter());
+        return hasMarginEdge(itemStyle->marginStart()) || hasMarginEdge(itemStyle->marginEnd());
+    return hasMarginEdge(itemStyle->marginBefore()) || hasMarginEdge(itemStyle->marginAfter());
 }
 
 LayoutUnit computeMarginLogicalSizeForGridItem(const RenderGrid& grid, Style::GridTrackSizingDirection direction, const RenderBox& gridItem)
@@ -151,8 +153,8 @@ bool isGridItemInlineSizeDependentOnBlockConstraints(const RenderBox& gridItem, 
     if (isOrthogonalGridItem(parentGrid, gridItem))
         return true;
 
-    auto& gridItemStyle = gridItem.style();
-    if (gridItem.isRenderFlexibleBox() && gridItemStyle.isColumnFlexDirection() && gridItemStyle.flexWrap().isMultiline())
+    CheckedRef gridItemStyle = gridItem.style();
+    if (gridItem.isRenderFlexibleBox() && gridItemStyle->isColumnFlexDirection() && gridItemStyle->flexWrap().isMultiline())
         return true;
 
     if (gridItem.isRenderMultiColumnFlow())
@@ -165,14 +167,14 @@ bool isGridItemInlineSizeDependentOnBlockConstraints(const RenderBox& gridItem, 
     if (gridItemAlignSelf != ItemPosition::Stretch)
         return false;
 
-    auto hasAspectRatioAndInlineSizeDependsOnBlockSize = [](auto& renderer) {
-        auto& rendererStyle = renderer.style();
-        bool rendererHasAspectRatio = renderer.hasIntrinsicAspectRatio() || rendererStyle.aspectRatio().hasRatio();
+    auto hasAspectRatioAndInlineSizeDependsOnBlockSize = [](const RenderBox& renderer) {
+        CheckedRef rendererStyle = renderer.style();
+        bool rendererHasAspectRatio = renderer.hasIntrinsicAspectRatio() || rendererStyle->aspectRatio().hasRatio();
 
-        return rendererHasAspectRatio && rendererStyle.logicalWidth().isAuto() && !rendererStyle.logicalHeight().isSizingKeywordOrAuto();
+        return rendererHasAspectRatio && rendererStyle->logicalWidth().isAuto() && !rendererStyle->logicalHeight().isSizingKeywordOrAuto();
     };
 
-    for (auto& gridItemChild : childrenOfType<RenderBox>(gridItem)) {
+    for (CheckedRef gridItemChild : childrenOfType<RenderBox>(gridItem)) {
         if (hasAspectRatioAndInlineSizeDependsOnBlockSize(gridItemChild))
             return true;
     }
@@ -411,6 +413,15 @@ const Style::GridTrackSize& rawGridTrackSize(const Style::ComputedStyle& renderS
     }
 
     return trackStyles[untranslatedIndex - autoRepeatTracksCount];
+}
+
+LayoutUnit usedSizeOfTracks(const Vector<UniqueRef<GridTrack>>& gridTracks, const GridSpan& tracks)
+{
+    Borrow borrowedGridTracks = gridTracks;
+    auto tracksToSum = borrowedGridTracks->subspan(tracks.startLine(), tracks.integerSpan());
+    return std::accumulate(tracksToSum.begin(), tracksToSum.end(), 0_lu, [](LayoutUnit usedSize, auto& track) {
+        return usedSize + track->baseSize();
+    });
 }
 
 } // namespace WebCore::GridLayoutFunctions

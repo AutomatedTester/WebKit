@@ -409,6 +409,18 @@ enum class WebCore::IndexedDB::RequestType : uint8_t {
     double initialVelocity()
 };
 
+#if ENABLE(COORDINATED_TOUCH_EVENTS)
+header: <WebCore/TouchAction.h>
+[OptionSet] enum class WebCore::TouchAction : uint8_t {
+    Auto,
+    None,
+    Manipulation,
+    PanX,
+    PanY,
+    PinchZoom
+};
+#endif
+
 header: <WebCore/ResourceLoadStatistics.h>
 [OptionSet] enum class WebCore::NavigatorAPIsAccessed : uint64_t {
     AppVersion,
@@ -1347,6 +1359,20 @@ header: <WebCore/AttachmentAssociatedElement.h>
     Source,
 };
 
+header: <WebCore/AttachmentIcon.h>
+[CustomHeader] struct WebCore::AttachmentIconRequest {
+    String identifier;
+    String contentType;
+    String fileExtension;
+    String title;
+    WebCore::FloatSize size;
+};
+
+struct WebCore::AttachmentIcon {
+    RefPtr<WebCore::NativeImage> icon;
+    WebCore::FloatSize size;
+};
+
 #endif // ENABLE(ATTACHMENT_ELEMENT)
 
 header: <WebCore/FileChooser.h>
@@ -1455,6 +1481,9 @@ class WebCore::BlobPart {
     ExtendedLinearSRGB,
     ExtendedProPhotoRGB,
     ExtendedRec2020,
+    ExtendedRec2100HLG,
+    ExtendedRec2100Linear,
+    ExtendedRec2100PQ,
     ExtendedSRGB,
     HSL,
     HWB,
@@ -1554,9 +1583,8 @@ header: <WebCore/NetworkLoadInformation.h>
 
 [Nested] enum class WebCore::NetworkTransactionInformation::Type : bool
 
-class WebCore::ContentType {
-    String raw();
-    bool typeWasInferredFromExtension();
+[CreateUsing=parse] class WebCore::MIMEType {
+    String serialize();
 }
 
 struct WebCore::DateTimeChooserParameters {
@@ -2781,13 +2809,6 @@ header: <WebCore/ModalContainerTypes.h>
     MediaIsMainContent,
 };
 
-header: <WebCore/ActivityState.h>
-enum class WebCore::ActivityStateForCPUSampling : uint8_t {
-    NonVisible,
-    VisibleNonActive,
-    VisibleAndActive
-};
-
 header: <WebCore/FocusDirection.h>
 enum class WebCore::FocusDirection : uint8_t {
     None,
@@ -3621,7 +3642,7 @@ header: <WebCore/ImageTypes.h>
     float headroom;
 };
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 [AdditionalEncoder=StreamConnectionEncoder] enum class WebCore::InvertContent : uint8_t {
     FromResource,
     No,
@@ -3635,7 +3656,7 @@ header: <WebCore/ImageTypes.h>
     WebCore::BlendMode blendMode();
     WebCore::ImageOrientation::Orientation orientation().orientation();
     WebCore::InterpolationQuality interpolationQuality();
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     WebCore::InvertContent invertContent();
 #endif
     WebCore::DrawsHDRContent drawsHDRContent();
@@ -5712,6 +5733,24 @@ struct WebCore::LinkDecorationFilteringData {
     String linkDecoration;
 };
 
+header: <WebCore/LinkComponentHidingData.h>
+enum class WebCore::LinkComponent : uint8_t {
+    Query,
+    Path,
+    Subdomain,
+    Fragment
+};
+
+struct WebCore::LinkComponentHidingData {
+    WebCore::LinkComponent component;
+    String queryParameter;
+    unsigned index;
+    std::optional<WebCore::RegistrableDomain> domain;
+    String subdomain;
+    String path;
+    String pattern;
+};
+
 header: <WebCore/InspectorFrontendClient.h>
 [CustomHeader] enum class WebCore::InspectorFrontendClientAppearance : uint8_t {
     System,
@@ -5990,6 +6029,7 @@ header: <WebCore/Filter.h>
 [CustomHeader, AdditionalEncoder=StreamConnectionEncoder] struct WebCore::FilterGeometry {
     WebCore::FloatRect referenceBox;
     WebCore::FloatRect filterRegion;
+    WebCore::FloatPoint userSpaceOffset;
     WebCore::FloatSize scale;
 }
 
@@ -6248,6 +6288,7 @@ struct WebCore::SerializedScriptValueInternals {
     [NotSerialized] std::unique_ptr<Vector<RefPtr<JSC::SharedArrayBufferContents>>> wasmMemoryHandlesArray;
 #endif
     [NotSerialized] Vector<WebCore::URLKeepingBlobAlive> blobHandles;
+    [NotSerialized] Vector<AtomString> sharedStrings;
     [NotSerialized] uint64_t memoryCost;
 };
 

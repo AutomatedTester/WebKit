@@ -106,6 +106,10 @@ private:
     // The contents of the mapped range, which persistentMappedRange() fetches once per mapping and
     // unmap() writes back, so that its spans stay valid until unmap().
     std::optional<Vector<uint8_t>> m_persistentMappedRange;
+    std::optional<Vector<uint8_t>> m_mappedData;
+    // Whether the buffer is mapped at creation and nothing has read or written its mapped range in
+    // the GPU Process yet, so that the range is zero.
+    bool m_mappedAtCreationRangeIsZero { false };
 };
 
 } // namespace WebKit::WebGPU

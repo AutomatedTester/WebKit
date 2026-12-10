@@ -73,7 +73,8 @@ std::unique_ptr<webrtc::VideoDecoderFactory> LibWebRTCProviderCocoa::createDecod
             .supportsVP9Profile0 = isSupportingVP9Profile0() || isSupportingVP9Profile2(),
             .supportsVP9Profile2 = isSupportingVP9Profile2(),
             .supportsAV1 = isSupportingAV1(),
-            .supportsHWVP9 = isSupportingVP9HardwareDecoder()
+            .supportsHWVP9 = isSupportingVP9HardwareDecoder(),
+            .supportsHWAV1 = isSupportingAV1HardwareDecoder()
         });
     }
 
@@ -94,7 +95,7 @@ std::unique_ptr<webrtc::VideoEncoderFactory> LibWebRTCProviderCocoa::createEncod
 
 std::optional<PlatformMediaCapabilitiesInfo> LibWebRTCProviderCocoa::computeVPParameters(const PlatformMediaCapabilitiesVideoConfiguration& configuration)
 {
-    return WebCore::computeVPParameters(configuration, isSupportingVP9HardwareDecoder());
+    return WebCore::computeVPParameters(configuration, isSupportingVP9HardwareDecoder(), VPConfigurationChromaSubsampling::Subsampling_420_Colocated);
 }
 
 bool LibWebRTCProviderCocoa::isVPSoftwareDecoderSmooth(const PlatformMediaCapabilitiesVideoConfiguration& configuration)

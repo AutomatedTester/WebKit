@@ -1008,7 +1008,7 @@ public:
     const FixedContainerEdges& fixedContainerEdges() const LIFETIME_BOUND { return m_fixedContainerEdgesAndElements.first; }
     NODELETE Element* lastFixedContainer(BoxSide) const;
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     void invalidateColorsSampledFromPaintedContent();
 #endif
 
@@ -1061,7 +1061,7 @@ public:
     NODELETE void allowSynchronousLoads();
     NODELETE bool areSynchronousLoadsAllowed();
 
-    void mainFrameLoadStarted(const URL&, FrameLoadType);
+    void mainFrameLoadStarted(FrameLoadType);
 
     void setLastSpatialNavigationCandidateCount(unsigned count) { m_lastSpatialNavigationCandidatesCount = count; }
     unsigned lastSpatialNavigationCandidateCount() const { return m_lastSpatialNavigationCandidatesCount; }
@@ -1285,7 +1285,7 @@ public:
 
     WEBCORE_EXPORT URL applyLinkDecorationFiltering(const URL&, LinkDecorationFilteringTrigger) const;
     String applyLinkDecorationFiltering(const String&, LinkDecorationFilteringTrigger) const;
-    URL allowedQueryParametersForAdvancedPrivacyProtections(const URL&) const;
+    URL adjustedLinkComponentsParametersForAdvancedPrivacyProtections(const URL&) const;
 
     LoadSchedulingMode loadSchedulingMode() const { return m_loadSchedulingMode; }
     void setLoadSchedulingMode(LoadSchedulingMode);
@@ -1521,11 +1521,7 @@ private:
 
     void updateValidationMessages();
 
-    struct Navigation {
-        RegistrableDomain domain;
-        FrameLoadType type;
-    };
-    void logNavigation(const Navigation&);
+    void logNavigation(FrameLoadType);
 
     static void firstTimeInitialization();
 
@@ -1830,7 +1826,7 @@ private:
 
     WeakHashSet<CanvasRenderingContext> m_gpuCanvasesRequestingPacing;
 
-    std::optional<Navigation> m_navigationToLogWhenVisible;
+    std::optional<FrameLoadType> m_navigationToLogWhenVisible;
 
     const UniqueRef<PerformanceLogging> m_performanceLogging;
 #if ENABLE(WHEEL_EVENT_LATCHING)

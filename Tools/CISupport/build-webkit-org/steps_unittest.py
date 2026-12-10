@@ -401,6 +401,60 @@ class TestInstallWpeDependencies(BuildStepMixinAdditions, unittest.TestCase):
         return self.run_step()
 
 
+class TestInstallAndroidDependencies(BuildStepMixinAdditions, unittest.TestCase):
+    def setUp(self):
+        self.longMessage = True
+        return self.setup_test_build_step()
+
+    def tearDown(self):
+        return self.tear_down_test_build_step()
+
+    def test_success(self):
+        self.setup_step(InstallAndroidDependencies())
+        self.setProperty('architecture', 'arm64')
+        self.assertEqual(InstallAndroidDependencies.haltOnFailure, True)
+        self.expectRemoteCommands(
+            ExpectShell(
+                workdir='wkdir',
+                timeout=3600,
+                log_environ=False,
+                command=['python3', 'Tools/Scripts/update-webkit-android-libs', '--architecture=arm64'],
+            ).exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='updated android dependencies')
+        return self.run_step()
+
+    def test_failure(self):
+        self.setup_step(InstallAndroidDependencies())
+        self.setProperty('architecture', 'x86_64')
+        self.assertEqual(InstallAndroidDependencies.haltOnFailure, True)
+        self.expectRemoteCommands(
+            ExpectShell(
+                workdir='wkdir',
+                timeout=3600,
+                log_environ=False,
+                command=['python3', 'Tools/Scripts/update-webkit-android-libs', '--architecture=x86_64'],
+            ).exit(2)
+            .log('stdio', stdout='Unexpected error.'),
+        )
+        self.expect_outcome(result=FAILURE, state_string='updated android dependencies (failure)')
+        return self.run_step()
+
+    def test_custom_timeout_specified_in_factory(self):
+        self.setup_step(InstallAndroidDependencies(timeout=2 * 60 * 60))
+        self.setProperty('architecture', 'arm64')
+        self.expectRemoteCommands(
+            ExpectShell(
+                workdir='wkdir',
+                timeout=7200,
+                log_environ=False,
+                command=['python3', 'Tools/Scripts/update-webkit-android-libs', '--architecture=arm64'],
+            ).exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='updated android dependencies')
+        return self.run_step()
+
+
 class TestCompileWebKit(BuildStepMixinAdditions, unittest.TestCase):
     def setUp(self):
         self.longMessage = True
@@ -539,6 +593,23 @@ class TestCompileWebKit(BuildStepMixinAdditions, unittest.TestCase):
                 timeout=3600,
                 log_environ=False,
                 command=['perl', 'Tools/Scripts/build-webkit', '--no-fatal-warnings', '--release', '--wpe'],
+            ).exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='compiled')
+        return self.run_step()
+
+    def test_success_wpe_android(self):
+        self.setup_step(CompileWebKit())
+        self.setProperty('platform', 'wpe')
+        self.setProperty('fullPlatform', 'wpe-android')
+        self.setProperty('configuration', 'release')
+        self.setProperty('additionalArguments', ['--android', '--asserts'])
+        self.expectRemoteCommands(
+            ExpectShell(
+                workdir='wkdir',
+                timeout=3600,
+                log_environ=False,
+                command=['perl', 'Tools/Scripts/build-webkit', '--no-fatal-warnings', '--release', '--android', '--asserts', '--wpe'],
             ).exit(0),
         )
         self.expect_outcome(result=SUCCESS, state_string='compiled')
@@ -1105,6 +1176,28 @@ Failed to upload test results to https://results.webkit.org (1 failed), exiting 
                 log_environ=False,
                 command=['/bin/bash', '--posix', '-o', 'pipefail', '-c',
                          f'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --builder-name WPE-Linux-64-bit-Release-Tests-GPU --build-number 103 --buildbot-worker wpe103 --buildbot-master {CURRENT_HOSTNAME} --exit-after-n-crashes-or-timeouts 50 --exit-after-n-failures 500 --release --wpe --report {RESULTS_WEBKIT_URL} --results-directory layout-test-results --debug-rwt-logging --enable-core-dumps-nolimit --gl-rendering-backend=gpu 2>&1 | python3 Tools/Scripts/filter-test-logs layout'],
+                env={'RESULTS_SERVER_API_KEY': 'test-api-key'}
+            ).exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='layout-tests')
+        return self.run_step()
+
+    def test_wpe_skia_gpu_parameters(self):
+        self.configureStep()
+        self.setProperty('fullPlatform', 'wpe')
+        self.setProperty('platform', 'wpe')
+        self.setProperty('configuration', 'release')
+        self.setProperty('buildername', 'WPE-Linux-64-bit-Release-Tests-Skia-GPU')
+        self.setProperty('buildnumber', '103')
+        self.setProperty('workername', 'wpe103')
+        self.setProperty('additionalArguments', ['--gl-rendering-backend=gpu', '--skia-rendering-backend=gpu'])
+        self.expectRemoteCommands(
+            ExpectShell(
+                workdir='wkdir',
+                timeout=10800,
+                log_environ=False,
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c',
+                         f'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --builder-name WPE-Linux-64-bit-Release-Tests-Skia-GPU --build-number 103 --buildbot-worker wpe103 --buildbot-master {CURRENT_HOSTNAME} --exit-after-n-crashes-or-timeouts 50 --exit-after-n-failures 500 --release --wpe --report {RESULTS_WEBKIT_URL} --results-directory layout-test-results --debug-rwt-logging --enable-core-dumps-nolimit --gl-rendering-backend=gpu --skia-rendering-backend=gpu 2>&1 | python3 Tools/Scripts/filter-test-logs layout'],
                 env={'RESULTS_SERVER_API_KEY': 'test-api-key'}
             ).exit(0),
         )

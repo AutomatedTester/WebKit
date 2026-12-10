@@ -106,7 +106,10 @@ ALL_PORTS_PATHS = (
 # posix/, unix/ and generic/ aren't listed: they hold portable code that Apple, Windows or PlayStation
 # also build.
 DIRECTORY_PORTS = {
-    **{name: APPLE_PORTS for name in (b'mac', b'ios', b'cocoa', b'Cocoa')},
+    **{name: APPLE_PORTS for name in (
+        b'mac', b'ios', b'cocoa', b'Cocoa', b'watchos', b'visionos', b'darwin', b'cf', b'cg', b'ca', b'cv', b'coretext',
+        b'coreimage', b'avfoundation', b'commoncrypto',
+    )},
     **{name: NON_APPLE_PORTS for name in (
         b'gtk', b'wpe', b'WPEPlatform', b'glib', b'gstreamer', b'soup', b'atspi', b'linux', b'wayland', b'gbm',
         b'drm', b'manette', b'x11', b'skia', b'texmap', b'coordinated', b'CoordinatedGraphics', b'nicosia', b'cairo',
@@ -216,6 +219,8 @@ NO_BUILD_INPUTS = [
     re.compile(rb'^Tools/(CodeCoverage|CopyPermalink|CSSTestSuiteHarness|EWSTools|GCHeapInspector|IonGraph|mangleme|ReducedFTL|Tracing|VisualStudio|WebEditingTester|WebKitBot)/', re.IGNORECASE),
     # Standalone library, only tested by the Services and WebKitPy queues.
     re.compile(rb'^Tools/Scripts/libraries/resultsdbpy/', re.IGNORECASE),
+    # Safer C++ analyzer results, only read by analyze-safer-cpp and the Safer-CPP queues.
+    re.compile(rb'^Source/(?:WebCore/PAL|[^/]+)/SaferCPPExpectations/', re.IGNORECASE),
     re.compile(rb'^(?!Source/).*\.md$', re.IGNORECASE),
 ]
 
@@ -403,6 +408,11 @@ WEBDRIVER_TESTS = Relevance(include=[
     re.compile(rb'Source/WebKit/UIProcess/Automation/', re.IGNORECASE),
     re.compile(rb'Source/WebKit/WebProcess/Automation/', re.IGNORECASE),
     re.compile(rb'Source/WebKit/Shared/Automation/', re.IGNORECASE),
+    # Automation code outside those directories: the Cocoa API that MiniBrowser drives, the clients behind
+    # it, and the script that turns the atoms into sources.
+    re.compile(rb'^Source/WebKit/(.*/)?[^/]*automation[^/]*$', re.IGNORECASE),
+    # The protocol generator writes the Automation and WebDriver BiDi dispatchers and protocol objects.
+    re.compile(rb'^Source/JavaScriptCore/inspector/scripts/(codegen/|generate-inspector-protocol-bindings\.py$)', re.IGNORECASE),
     re.compile(rb'Source/WebCore/automation/', re.IGNORECASE),
     re.compile(rb'Source/WebCore/Modules/webdriver/', re.IGNORECASE),
     re.compile(rb'Tools/MiniBrowser/mac/', re.IGNORECASE),

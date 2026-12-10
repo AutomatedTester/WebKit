@@ -29,7 +29,7 @@
 
 #include "MacroAssembler.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class JITCompiler;
 class SpeculativeJIT;
@@ -52,13 +52,13 @@ private:
 public:
     bool operator!() const { return m_index == std::numeric_limits<unsigned>::max(); }
     
-    void fill(JITCompiler&, const MacroAssembler::JumpList&);
-    void fill(SpeculativeJIT*, const MacroAssembler::JumpList&);
+    void fill(JITCompiler&, const MacroAssembler::JumpList&) const;
+    void fill(SpeculativeJIT*, const MacroAssembler::JumpList&) const;
     
 private:
     unsigned m_index;
 };
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

@@ -1055,7 +1055,7 @@ enum class ContentVisibility : uint8_t {
     Hidden,
 };
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 enum class AppleColorFilterOverride : uint8_t {
     None,
     Preserve,
@@ -1085,6 +1085,11 @@ enum class BlockStepRound : uint8_t {
 enum class FieldSizing : bool {
     Fixed,
     Content
+};
+
+enum class DisplayVisibility : bool {
+    Normal,
+    None
 };
 
 enum class BaselineSource : uint8_t {
@@ -1200,7 +1205,7 @@ enum class UsesSVGZoomRulesForLength : bool { No, Yes };
 WTF::TextStream& operator<<(WTF::TextStream&, AnimationDirection);
 WTF::TextStream& operator<<(WTF::TextStream&, AnimationFillMode);
 WTF::TextStream& operator<<(WTF::TextStream&, AnimationPlayState);
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 WTF::TextStream& operator<<(WTF::TextStream&, AppleColorFilterOverride);
 #endif
 WTF::TextStream& operator<<(WTF::TextStream&, AspectRatioType);
@@ -1319,6 +1324,7 @@ WTF::TextStream& operator<<(WTF::TextStream&, MathShift);
 WTF::TextStream& operator<<(WTF::TextStream&, MathStyle);
 WTF::TextStream& operator<<(WTF::TextStream&, ContainIntrinsicSizeType);
 WTF::TextStream& operator<<(WTF::TextStream&, FieldSizing);
+WTF::TextStream& operator<<(WTF::TextStream&, DisplayVisibility);
 WTF::TextStream& operator<<(WTF::TextStream&, BaselineSource);
 WTF::TextStream& operator<<(WTF::TextStream&, OverflowContinue);
 

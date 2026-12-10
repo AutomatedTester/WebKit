@@ -39,7 +39,6 @@
 #import "CDMSessionAVFoundationObjC.h"
 #import "CVUtilities.h"
 #import "ColorSpaceCG.h"
-#import "ContentTypeUtilities.h"
 #import "Cookie.h"
 #import "FloatConversion.h"
 #import "FourCC.h"
@@ -50,6 +49,7 @@
 #import "InbandMetadataTextTrackPrivateAVF.h"
 #import "InbandTextTrackPrivateAVFObjC.h"
 #import "Logging.h"
+#import "MIMETypeUtilities.h"
 #import "MediaPlaybackTargetCocoa.h"
 #import "MediaPlaybackTargetMock.h"
 #import "MediaSelectionGroupAVFObjC.h"
@@ -100,6 +100,7 @@
 #import <objc/runtime.h>
 #import <pal/avfoundation/MediaTimeAVFoundation.h>
 #import <pal/avfoundation/OutputContext.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cocoa/AVFoundationSPI.h>
 #import <pal/spi/cocoa/QuartzCoreSPI.h>
 #import <wtf/BlockObjCExceptions.h>
@@ -110,6 +111,7 @@
 #import <wtf/ListHashSet.h>
 #import <wtf/NativePromise.h>
 #import <wtf/NeverDestroyed.h>
+#import <wtf/ObjCRuntimeExtras.h>
 #import <wtf/RuntimeApplicationChecks.h>
 #import <wtf/darwin/DispatchOSObject.h>
 #import <wtf/TZoneMallocInlines.h>
@@ -169,20 +171,6 @@ NODELETE static void setPlayerScreenReserved(AVPlayer *, bool) { }
 
 SOFT_LINK_FRAMEWORK(MediaToolbox)
 SOFT_LINK_OPTIONAL(MediaToolbox, MTEnableCaption2015Behavior, Boolean, (), ())
-
-#if PLATFORM(IOS_FAMILY)
-
-#if HAVE(MEDIAEXPERIENCE_AVSYSTEMCONTROLLER)
-SOFT_LINK_PRIVATE_FRAMEWORK(MediaExperience)
-SOFT_LINK_CONSTANT(MediaExperience, AVController_RouteDescriptionKey_RouteCurrentlyPicked, NSString *)
-SOFT_LINK_CONSTANT(MediaExperience, AVController_RouteDescriptionKey_RouteName, NSString *)
-SOFT_LINK_CONSTANT(MediaExperience, AVController_RouteDescriptionKey_AVAudioRouteName, NSString *)
-#define AVController_RouteDescriptionKey_RouteCurrentlyPicked getAVController_RouteDescriptionKey_RouteCurrentlyPickedSingleton()
-#define AVController_RouteDescriptionKey_RouteName getAVController_RouteDescriptionKey_RouteNameSingleton()
-#define AVController_RouteDescriptionKey_AVAudioRouteName getAVController_RouteDescriptionKey_AVAudioRouteNameSingleton()
-#endif // HAVE(MEDIAEXPERIENCE_AVSYSTEMCONTROLLER)
-
-#endif // PLATFORM(IOS_FAMILY)
 
 using namespace WebCore;
 
@@ -2075,14 +2063,17 @@ MediaPlayer::SupportsType MediaPlayerPrivateAVFoundationObjC::supportsTypeAndCod
         return MediaPlayer::SupportsType::IsNotSupported;
 #endif
 
-    if (!contentTypeMeetsContainerAndCodecTypeRequirements(parameters.type, parameters.allowedMediaContainerTypes, parameters.allowedMediaCodecTypes))
+    if (!parameters.type)
         return MediaPlayer::SupportsType::IsNotSupported;
 
-    auto supported = AVAssetMIMETypeCache::singleton().canDecodeType(parameters.type.raw());
+    if (!mimeTypeMeetsContainerAndCodecTypeRequirements(*parameters.type, parameters.allowedMediaContainerTypes, parameters.allowedMediaCodecTypes))
+        return MediaPlayer::SupportsType::IsNotSupported;
+
+    auto supported = AVAssetMIMETypeCache::singleton().canDecodeType(parameters.type->serialize());
     if (supported != MediaPlayer::SupportsType::IsSupported)
         return supported;
 
-    if (!contentTypeMeetsHardwareDecodeRequirements(parameters.type, parameters.contentTypesRequiringHardwareSupport))
+    if (!mimeTypeMeetsHardwareDecodeRequirements(*parameters.type, parameters.contentTypesRequiringHardwareSupport))
         return MediaPlayer::SupportsType::IsNotSupported;
 
     return MediaPlayer::SupportsType::IsSupported;
@@ -3440,12 +3431,12 @@ static RetainPtr<NSString> externalDeviceDisplayNameForPlayer(AVPlayer *player)
     RetainPtr<NSString> displayName = nil;
     // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
     for (SUPPRESS_UNRETAINED_LOCAL NSDictionary *pickableRoute in (__bridge NSArray *)pickableRoutes.get()) {
-        if (![pickableRoute[AVController_RouteDescriptionKey_RouteCurrentlyPicked] boolValue])
+        if (![pickableRoute[PAL::AVController_RouteDescriptionKey_RouteCurrentlyPicked] boolValue])
             continue;
 
-        displayName = pickableRoute[AVController_RouteDescriptionKey_RouteName];
+        displayName = pickableRoute[PAL::AVController_RouteDescriptionKey_RouteName];
 
-        NSString *routeName = pickableRoute[AVController_RouteDescriptionKey_AVAudioRouteName];
+        NSString *routeName = pickableRoute[PAL::AVController_RouteDescriptionKey_AVAudioRouteName];
         if (![routeName isEqualToString:@"Speaker"] && ![routeName isEqualToString:@"HDMIOutput"])
             break;
 
@@ -3459,7 +3450,7 @@ static RetainPtr<NSString> externalDeviceDisplayNameForPlayer(AVPlayer *player)
             if (otherRoute == pickableRoute)
                 continue;
 
-            if ([otherRoute[AVController_RouteDescriptionKey_RouteName] rangeOfString:displayName.get()].location != NSNotFound) {
+            if ([otherRoute[PAL::AVController_RouteDescriptionKey_RouteName] rangeOfString:displayName.get()].location != NSNotFound) {
                 includeLocalizedDeviceModelName = YES;
                 break;
             }
@@ -4533,7 +4524,7 @@ NSArray* playerKVOPropertiesSingleton()
             else if ([keyPath isEqualToString:@"hasEnabledVideo"])
                 player.hasEnabledVideoDidChange([newValue boolValue]);
             else if ([keyPath isEqualToString:@"presentationSize"])
-                player.presentationSizeDidChange(FloatSize([newValue sizeValue]));
+                player.presentationSizeDidChange(FloatSize(nsValueAs<CGSize>(dynamic_objc_cast<NSValue>(newValue))));
             else if ([keyPath isEqualToString:@"duration"])
                 player.durationDidChange(PAL::toMediaTime([newValue CMTimeValue]));
             else if ([keyPath isEqualToString:@"canPlayFastReverse"])

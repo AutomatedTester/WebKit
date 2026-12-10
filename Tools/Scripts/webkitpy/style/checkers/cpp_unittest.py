@@ -7254,19 +7254,24 @@ class WebKitStyleTest(CppStyleTestBase):
             'foo.cpp')
 
         self.assert_lint(
-            'LOG(Network, "Loading %s", url.string().ascii().data());',
-            "Pass 'makeUTF8CString(string)' instead of 'string.ascii().data()' to 'LOG()'. It converts typed strings itself, and ASCII conversion loses non-ASCII characters."
+            'LOG(Network, "Loading %s", makeASCIICString(url.string()).data());',
+            "Pass 'makeASCIICString(string)' instead of 'makeASCIICString(string).data()' to 'LOG()'. It converts typed strings itself."
             "  [runtime/log_string_conversion] [4]",
             'foo.cpp')
 
         self.assert_lint(
-            'SAFE_PRINTF("Loading %s", url.string().latin1().data());',
-            "Pass 'makeUTF8CString(string)' instead of 'string.latin1().data()' to 'SAFE_PRINTF()'. It converts typed strings itself, and a Latin-1 pointer loses non-ASCII characters."
+            'SAFE_PRINTF("Loading %s", makeLatin1CString(url.string()).data());',
+            "Pass 'makeUTF8CString(string)' instead of 'makeLatin1CString(string).data()' to 'SAFE_PRINTF()'. It converts typed strings itself, and a Latin-1 pointer loses non-ASCII characters."
             "  [runtime/log_string_conversion] [4]",
             'foo.cpp')
 
         self.assert_lint(
             'RELEASE_LOG(Network, "Loading %s", makeUTF8CString(url.string()));',
+            '',
+            'foo.cpp')
+
+        self.assert_lint(
+            'RELEASE_LOG(Network, "Loading %s", makeASCIICString(url.string()));',
             '',
             'foo.cpp')
 
@@ -7781,16 +7786,6 @@ class WebKitStyleTest(CppStyleTestBase):
             'foo.mm')
 
     def test_safer_cpp(self):
-        self.assert_lint(
-            'template<> struct IsDeprecatedWeakRefSmartPointerException<WebCore::TimerAlignment> : std::true_type { };',
-            'Do not add IsDeprecatedWeakRefSmartPointerException.  [safercpp/weak_ref_exception] [4]',
-            'foo.cpp')
-
-        self.assert_lint(
-            'IsDeprecatedWeakRefSmartPointerException should be removed',
-            '',
-            'foo.cpp')
-
         self.assert_lint(
             'template<> struct IsDeprecatedTimerSmartPointerException<WebCore::TimerAlignment> : std::true_type { };',
             'Do not add IsDeprecatedTimerSmartPointerException.  [safercpp/timer_exception] [4]',

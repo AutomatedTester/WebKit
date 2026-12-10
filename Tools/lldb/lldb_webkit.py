@@ -733,6 +733,9 @@ class WebCoreColorProvider:
             'ExtendedLinearSRGB',
             'ExtendedProPhotoRGB',
             'ExtendedRec2020',
+            'ExtendedRec2100HLG',
+            'ExtendedRec2100Linear',
+            'ExtendedRec2100PQ',
             'ExtendedSRGB',
             'HSL',
             'HWB',
@@ -1388,7 +1391,8 @@ class WTFHashTableProvider:
 
     def metadataWithIndex(self, index):
         table_pointer = self.valobj.GetChildMemberWithName('m_table')
-        if not table_pointer.GetValueAsUnsigned():
+        # 1 is the sentinel for a borrowed empty table.
+        if table_pointer.GetValueAsUnsigned() <= 1:
             return 0
 
         unsigned_type = self.valobj.GetTarget().GetBasicType(lldb.eBasicTypeUnsignedInt)

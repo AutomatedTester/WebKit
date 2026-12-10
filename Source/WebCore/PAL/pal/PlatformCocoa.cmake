@@ -37,6 +37,7 @@ list(APPEND PAL_PUBLIC_HEADERS
     cocoa/PassKitSoftLink.h
     cocoa/QuartzCoreSoftLink.h
     cocoa/RevealSoftLink.h
+    cocoa/SPIConstants.h
     cocoa/ScreenTimeSoftLink.h
     cocoa/SpeechSoftLink.h
     cocoa/TranslationUIServicesSoftLink.h
@@ -120,10 +121,8 @@ list(APPEND PAL_PUBLIC_HEADERS
     spi/cocoa/NSCalendarDateSPI.h
     spi/cocoa/NSExtensionSPI.h
     spi/cocoa/NSFileManagerSPI.h
-    spi/cocoa/NSFileSizeFormatterSPI.h
     spi/cocoa/NSKeyedUnarchiverSPI.h
     spi/cocoa/NSProgressSPI.h
-    spi/cocoa/NSStringSPI.h
     spi/cocoa/NSTouchBarSPI.h
     spi/cocoa/NSURLConnectionSPI.h
     spi/cocoa/NSURLDownloadSPI.h

@@ -752,7 +752,7 @@ struct WKWebsiteData {
     auto completionHandlerCopy = makeBlockPtr(completionHandler);
     WebKit::WebsiteDataStore::fetchAllDataStoreIdentifiers([completionHandlerCopy](auto&& identifiers) {
         auto result = adoptNS([[NSMutableArray alloc] initWithCapacity:identifiers.size()]);
-        for (auto identifier : identifiers)
+        for (auto identifier : borrow(identifiers))
             [result addObject:identifier.createNSUUID().get()];
 
         completionHandlerCopy(result.get());
@@ -1127,6 +1127,11 @@ struct WKWebsiteData {
     protect(*_websiteDataStore)->setLinkDecorationFilteringDataForTesting(makeVector<String>(queryParameters), makeBlockPtr(completionHandler));
 }
 
+- (void)_setLinkComponentHidingDataForTesting:(NSString *)json completionHandler:(void (^)(void))completionHandler
+{
+    protect(*_websiteDataStore)->setLinkComponentHidingDataForTesting(json, makeBlockPtr(completionHandler));
+}
+
 - (void)_setPrivateTokenIPCForTesting:(bool)enabled
 {
     protect(*_websiteDataStore)->setPrivateTokenIPCForTesting(enabled);
@@ -1328,7 +1333,39 @@ struct WKWebsiteData {
     });
 }
 
--(void)_processWebCorePersistentNotificationClick:(const WebCore::NotificationData&)constNotificationData completionHandler:(void(^)(bool))completionHandler
+- (void)_processPendingWebPushWorkWithCompletionHandler:(void(^)(void))completionHandler
+{
+    RELEASE_LOG(Push, "Getting pending notification clicks");
+
+    protect(protect(*_websiteDataStore)->networkProcess())->getPendingNotificationClicks(_websiteDataStore->sessionID(), [protectedSelf = retainPtr(self), completionHandler = makeBlockPtr(completionHandler)](Vector<WebCore::NotificationData>&& notifications) mutable {
+        RELEASE_LOG(Push, "Processing %zu pending notification clicks", notifications.size());
+
+        Ref aggregator = CallbackAggregator::create([protectedSelf, completionHandler = WTF::move(completionHandler)] {
+            [protectedSelf _processPendingPushMessagesWithCompletionHandler:completionHandler.get()];
+        });
+
+        for (auto& notificationData : borrow(notifications))
+            [protectedSelf _processWebCorePersistentNotificationClick:notificationData completionHandler:makeBlockPtr([aggregator](bool) { }).get()];
+    });
+}
+
+- (void)_processPendingPushMessagesWithCompletionHandler:(void(^)(void))completionHandler
+{
+#if ENABLE(WEB_PUSH_NOTIFICATIONS)
+    if (protect(*_websiteDataStore)->builtInNotificationsEnabled()) {
+        [self _handleNextPushMessageWithCompletionHandler:completionHandler];
+        return;
+    }
+#endif
+
+    [self _getPendingPushMessages:makeBlockPtr([protectedSelf = retainPtr(self), completionHandler = makeBlockPtr(completionHandler)](NSArray<NSDictionary *> *messages) mutable {
+        Ref aggregator = CallbackAggregator::create(WTF::move(completionHandler));
+        for (NSDictionary *message in messages)
+            [protectedSelf _processPushMessage:message completionHandler:makeBlockPtr([aggregator](bool) { }).get()];
+    }).get()];
+}
+
+- (void)_processWebCorePersistentNotificationClick:(const WebCore::NotificationData&)constNotificationData completionHandler:(void(^)(bool))completionHandler
 {
     WebCore::NotificationData notificationData = constNotificationData;
 

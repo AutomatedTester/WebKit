@@ -33,7 +33,7 @@
 #include "CurlMultipartHandleClient.h"
 #include "CurlResponse.h"
 #include "HTTPParsers.h"
-#include "ParsedContentType.h"
+#include "MIMEType.h"
 #include "SharedBuffer.h"
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -51,18 +51,18 @@ static std::optional<Latin1CString> extractBoundary(const CurlResponse& response
         if (!header.startsWithIgnoringASCIICase("content-type:"_s))
             continue;
 
-        auto contentType = ParsedContentType::create(header.substring(contentTypeLength));
-        if (!contentType)
+        auto mimeType = MIMEType::parse(header.substring(contentTypeLength));
+        if (!mimeType)
             return std::nullopt;
 
-        if (!equalLettersIgnoringASCIICase(contentType->mimeType(), "multipart/x-mixed-replace"_s))
+        if (mimeType->essence() != "multipart/x-mixed-replace"_s)
             return std::nullopt;
 
-        auto boundary = contentType->parameterValueForName("boundary"_s);
+        auto boundary = mimeType->parameter("boundary"_s);
         if (boundary.isEmpty())
             return std::nullopt;
 
-        return makeString("--"_s, boundary).latin1();
+        return makeLatin1CString(makeString("--"_s, boundary));
     }
 
     return std::nullopt;

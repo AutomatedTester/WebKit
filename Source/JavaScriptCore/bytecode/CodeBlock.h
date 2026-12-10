@@ -80,7 +80,7 @@ struct StringJumpTable;
 enum class AccessType : int8_t;
 enum class CompilationResult : uint8_t;
 enum class JITType : uint8_t;
-enum ReoptimizationMode { DontCountReoptimization, CountReoptimization };
+enum ReoptimizationMode : uint8_t { DontCountReoptimization, CountReoptimization };
 
 #if ENABLE(JIT)
 namespace DFG {
@@ -248,6 +248,10 @@ public:
     static size_t estimatedSize(JSCell*, VM&);
     static void destroy(JSCell*);
     void reconcileWeakReferencesAtGCEnd(VM&, CollectionScope);
+    // Runs on GC helper threads once marking has finished, with the world stopped and compiler threads suspended. Other
+    // CodeBlocks run it at the same time, so it must not write state they share except atomically. Must be followed by
+    // reconcileWeakReferencesAtGCEnd() in the same collection, which consumes its results.
+    void reconcileOwnDataAtGCEnd();
 
     void notifyLexicalBindingUpdate();
 
@@ -655,6 +659,11 @@ public:
 
 #if ENABLE(JIT)
     NODELETE unsigned numberOfDFGCompiles();
+    void noteUncountedReoptimization()
+    {
+        if (m_uncountedReoptimizations < maxUncountedReoptimizationsForStatistics)
+            m_uncountedReoptimizations++;
+    }
 
     NODELETE int32_t codeTypeThresholdMultiplier() const;
 
@@ -716,7 +725,7 @@ public:
 
     void forceOptimizationSlowPathConcurrently();
 
-    void setOptimizationThresholdBasedOnCompilationResult(CompilationResult);
+    void setOptimizationThresholdBasedOnCompilationResult(CompilationResult, ReoptimizationMode = CountReoptimization);
     
     NODELETE BytecodeIndex bytecodeIndexForExit(BytecodeIndex) const;
     uint32_t osrExitCounter() const { return m_osrExitCounter; }
@@ -747,7 +756,7 @@ public:
     unsigned numberOfDFGCompiles() { return 0; }
 #endif
 
-    bool shouldOptimizeNowFromBaseline();
+    bool shouldOptimizeNowFromBaseline(BytecodeIndex);
     void updateAllNonLazyValueProfilePredictions();
     void updateAllLazyValueProfilePredictions();
     void updateAllArrayProfilePredictions();
@@ -807,10 +816,13 @@ public:
 #if ENABLE(JIT)
     unsigned m_capabilityLevelState : 2 { DFG::CapabilityLevelNotSet }; // DFG::CapabilityLevel
     static constexpr unsigned uncountedReoptimizationsBits = 2;
-    unsigned m_uncountedCoverageReoptimizations : uncountedReoptimizationsBits { 0 };
+    unsigned m_uncountedExitReoptimizations : uncountedReoptimizationsBits { 0 };
     unsigned m_uncountedWatchpointReoptimizations : uncountedReoptimizationsBits { 0 };
     static constexpr unsigned maxUncountedReoptimizations = 3;
     static_assert(maxUncountedReoptimizations < (1u << uncountedReoptimizationsBits));
+    static constexpr unsigned uncountedReoptimizationsForStatisticsBits = 6;
+    unsigned m_uncountedReoptimizations : uncountedReoptimizationsForStatisticsBits { 0 };
+    static constexpr unsigned maxUncountedReoptimizationsForStatistics = (1u << uncountedReoptimizationsForStatisticsBits) - 1;
 #endif
 
     bool m_didFailJITCompilation : 1;
@@ -818,7 +830,24 @@ public:
     bool m_hasBeenCompiledWithFTL : 1;
     bool m_isJettisoned : 1;
 
-    bool m_visitChildrenSkippedDueToOldAge { false };
+    // A separate memory location from the bits above, which the mutator and compiler threads write while marking runs.
+    bool : 0;
+    bool m_visitChildrenSkippedDueToOldAge : 1 { false };
+private:
+    // Written and read only in the GC end phase.
+#if ASSERT_ENABLED
+    bool m_ownDataReconciledAtGCEnd : 1 { false };
+#endif
+    // True unless reconcileOwnDataAtGCEnd() proved there is no work, so a CodeBlock it skips still gets the full serial reconciliation.
+    bool m_callLinkInfosNeedReconciliationAtGCEnd : 1 { true };
+    bool m_llintGetByIdWatchpointsNeedReconciliationAtGCEnd : 1 { true };
+#if ENABLE(JIT)
+    bool m_jitInlineCachesNeedReconciliationAtGCEnd : 1 { true };
+#endif
+#if ENABLE(DFG_JIT)
+    bool m_recordedStatusesNeedReconciliationAtGCEnd : 1 { true };
+#endif
+public:
 
     // Internal methods for use by validation code. It would be private if it wasn't
     // for the fact that we use it from anonymous namespaces.
@@ -881,13 +910,19 @@ public:
     double optimizationThresholdScalingFactor() const;
 
 protected:
-    void reconcileLLIntInlineCachesAtGCEnd();
+    void reconcileLLIntMetadataAtGCEnd();
+    void reconcileLLIntGetByIdWatchpointsAtGCEnd();
+    bool llintGetByIdWatchpointsHaveDeadWeakReferenceAtGCEnd();
+    bool llintOrBaselineCallLinkInfosHaveDeadWeakReferenceAtGCEnd();
 #if ENABLE(JIT)
     void reconcileJITInlineCachesAtGCEnd();
+    bool jitInlineCachesHaveDeadWeakReferenceAtGCEnd();
 #endif
 #if ENABLE(DFG_JIT)
+    bool recordedStatusesHaveStatusToRemoveAtGCEnd();
     void tallyFrequentExitSites();
-    bool hasOnlyExitedForInadequateCoverage();
+    enum class OnlyCoverageExits : bool { No, Yes };
+    bool hasOnlyExitedInOwnCode(OnlyCoverageExits);
 #else
     void tallyFrequentExitSites() { }
 #endif
@@ -899,6 +934,9 @@ private:
 
     enum class QuickTierUpCheck : bool { Apply, Ignore };
     template<QuickTierUpCheck> void optimizeAfterWarmUpImpl();
+#if ENABLE(DFG_JIT)
+    void optimizeAfterDeferredCompilationFinishes();
+#endif
 
     template<typename Visitor> ALWAYS_INLINE void visitChildren(Visitor&);
 

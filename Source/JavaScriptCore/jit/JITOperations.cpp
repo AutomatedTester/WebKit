@@ -803,7 +803,7 @@ static ALWAYS_INLINE JSValue inByValMegamorphic(JSGlobalObject* globalObject, VM
     UniquedStringImpl* uid = const_cast<UniquedStringImpl*>(propertyName.data);
 
     JSObject* baseObject = asObject(baseValue);
-    if (!canUseMegamorphicInById(vm, uid)) [[unlikely]] {
+    if (!canUseMegamorphicInById(uid)) [[unlikely]] {
         dataLogLnIf(verbose, " ", __LINE__);
         if (propertyCache && propertyCache->considerRepatchingCacheMegamorphic(vm)) {
             repatchInBySlowPathCall(callFrame->codeBlock(), *propertyCache, InByKind::ByVal);
@@ -1691,7 +1691,7 @@ static ALWAYS_INLINE void putByValOptimize(JSGlobalObject* globalObject, CodeBlo
                 if (subscript.isSymbol() || !parseIndex(*propertyName.data))
                     identifier = CacheableIdentifier::createFromCell(subscript.asCell());
             } else {
-                identifier = nonStringPrimitiveKeyForSubscript(vm, subscript);
+                identifier = nonStringPrimitiveKeyForSubscript(subscript);
                 isNonStringPrimitiveKey = !!identifier;
             }
 
@@ -1774,7 +1774,7 @@ static ALWAYS_INLINE void directPutByValOptimize(JSGlobalObject* globalObject, C
             if (subscript.isSymbol() || !parseIndex(*propertyName.data))
                 identifier = CacheableIdentifier::createFromCell(subscript.asCell());
         } else {
-            identifier = nonStringPrimitiveKeyForSubscript(vm, subscript);
+            identifier = nonStringPrimitiveKeyForSubscript(subscript);
             isNonStringPrimitiveKey = !!identifier;
         }
 
@@ -1963,7 +1963,7 @@ ALWAYS_INLINE static void putByValMegamorphic(JSGlobalObject* globalObject, VM& 
 
     PutPropertySlot slot(baseValue, isStrict);
 
-    if (!canUseMegamorphicPutById(vm, uid)) [[unlikely]] {
+    if (!canUseMegamorphicPutById(uid)) [[unlikely]] {
         if (propertyCache && propertyCache->considerRepatchingCacheMegamorphic(vm))
             repatchPutBySlowPathCall(callFrame->codeBlock(), *propertyCache, kind);
         scope.release();
@@ -2801,34 +2801,34 @@ JSC_DEFINE_JIT_OPERATION(operationNewPromise, JSCell*, (VM* vmPointer, Structure
     OPERATION_RETURN(scope, JSPromise::create(vm, structure));
 }
 
-JSC_DEFINE_JIT_OPERATION(operationNewGenerator, JSCell*, (VM* vmPointer, Structure* structure))
+JSC_DEFINE_JIT_OPERATION(operationNewGenerator, JSCell*, (VM* vmPointer, Structure* structure, uint32_t numberOfFrameSlots))
 {
     VM& vm = *vmPointer;
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    OPERATION_RETURN(scope, JSGenerator::create(vm, structure));
+    OPERATION_RETURN(scope, JSGenerator::create(vm, structure, numberOfFrameSlots));
 }
 
-JSC_DEFINE_JIT_OPERATION(operationNewAsyncFunctionGenerator, JSCell*, (VM* vmPointer, Structure* structure))
+JSC_DEFINE_JIT_OPERATION(operationNewAsyncFunctionGenerator, JSCell*, (VM* vmPointer, Structure* structure, uint32_t numberOfFrameSlots))
 {
     VM& vm = *vmPointer;
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    OPERATION_RETURN(scope, JSAsyncFunctionGenerator::create(vm, structure));
+    OPERATION_RETURN(scope, JSAsyncFunctionGenerator::create(vm, structure, numberOfFrameSlots));
 }
 
-JSC_DEFINE_JIT_OPERATION(operationNewAsyncGenerator, JSCell*, (VM* vmPointer, Structure* structure))
+JSC_DEFINE_JIT_OPERATION(operationNewAsyncGenerator, JSCell*, (VM* vmPointer, Structure* structure, uint32_t numberOfFrameSlots))
 {
     VM& vm = *vmPointer;
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    OPERATION_RETURN(scope, JSAsyncGenerator::create(vm, structure));
+    OPERATION_RETURN(scope, JSAsyncGenerator::create(vm, structure, numberOfFrameSlots));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationNewRegExp, JSCell*, (JSGlobalObject* globalObject, JSCell* regexpPtr))
@@ -3014,7 +3014,7 @@ JSC_DEFINE_JIT_OPERATION(operationOptimize, UGPRPair, (VM* vmPointer, uint32_t b
             OPERATION_RETURN(scope, encodeResult(nullptr, nullptr));
         }
     } else {
-        if (!codeBlock->shouldOptimizeNowFromBaseline()) {
+        if (!codeBlock->shouldOptimizeNowFromBaseline(bytecodeIndex)) {
             dataLogLnIf(Options::verboseOSR(),
                 "Delaying optimization for ", *codeBlock,
                 " because of insufficient profiling.");
@@ -3041,8 +3041,10 @@ JSC_DEFINE_JIT_OPERATION(operationOptimize, UGPRPair, (VM* vmPointer, uint32_t b
         CompilationResult result = DFG::compile(
             vm, replacementCodeBlock, nullptr, Options::forceUnlinkedDFG() ? JITCompilationMode::UnlinkedDFG : JITCompilationMode::DFG, bytecodeIndex,
             WTF::move(mustHandleValues), JITToDFGDeferredCompilationCallback::create());
-        
+
         if (result != CompilationResult::CompilationSuccessful) {
+            if (result == CompilationResult::CompilationDeferred)
+                codeBlock->setOptimizationThresholdBasedOnCompilationResult(result);
             CODEBLOCK_LOG_EVENT(codeBlock, "delayOptimizeToDFG", ("compilation failed"));
             OPERATION_RETURN(scope, encodeResult(nullptr, nullptr));
         }
@@ -3511,7 +3513,7 @@ JSC_DEFINE_JIT_OPERATION(operationGetByValOptimize, EncodedJSValue, (EncodedJSVa
                 if (subscript.isSymbol() || !parseIndex(*propertyName.data))
                     identifier = CacheableIdentifier::createFromCell(subscript.asCell());
             } else {
-                identifier = nonStringPrimitiveKeyForSubscript(vm, subscript);
+                identifier = nonStringPrimitiveKeyForSubscript(subscript);
                 isNonStringPrimitiveKey = !!identifier;
             }
 
@@ -3619,7 +3621,7 @@ static ALWAYS_INLINE JSValue getByValMegamorphic(JSGlobalObject* globalObject, V
     auto propertyName = CacheableIdentifier::getCacheableIdentifier(subscript.asCell());
     UniquedStringImpl* uid = const_cast<UniquedStringImpl*>(propertyName.data);
 
-    if (!canUseMegamorphicGetByIdExcludingIndex(vm, uid)) [[unlikely]] {
+    if (!canUseMegamorphicGetByIdExcludingIndex(uid)) [[unlikely]] {
         if (propertyCache && propertyCache->considerRepatchingCacheMegamorphic(vm))
             repatchGetBySlowPathCall(callFrame->codeBlock(), *propertyCache, kind);
         if (kind == GetByKind::ByVal)
@@ -3792,7 +3794,7 @@ JSC_DEFINE_JIT_OPERATION(operationGetByValWithThisOptimize, EncodedJSValue, (Enc
                 if (subscript.isSymbol() || !parseIndex(*propertyName.data))
                     identifier = CacheableIdentifier::createFromCell(subscript.asCell());
             } else {
-                identifier = nonStringPrimitiveKeyForSubscript(vm, subscript);
+                identifier = nonStringPrimitiveKeyForSubscript(subscript);
                 isNonStringPrimitiveKey = !!identifier;
             }
 
@@ -4786,12 +4788,14 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationOSRWriteBarrier, void, (VM* vmPointer
     vm.writeBarrier(cell);
 }
 
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationOSRExitReportGeneratorLocals, void, (CodeBlock* profiledBlock, const JSInstruction* instruction, JSLexicalEnvironment* scope))
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationOSRExitReportGeneratorLocals, void, (CodeBlock* profiledBlock, const JSInstruction* instruction, JSCell* frame))
 {
     auto bytecode = instruction->as<OpRestoreGeneratorLocals>();
+    CodeType codeType = profiledBlock->codeType();
+    validateGeneratorFrameSlots(codeType, frame, bytecode.m_firstSlot, profiledBlock->bitVector(bytecode.m_liveLocals).bitCount());
     unsigned valueProfile = bytecode.m_valueProfile;
-    forEachLiveGeneratorLocal(profiledBlock, bytecode, [&](VirtualRegister, ScopeOffset offset) {
-        JSValue value = scope->variableAt(offset).get();
+    forEachLiveGeneratorLocal(profiledBlock, bytecode, [&](VirtualRegister, unsigned slot) {
+        JSValue value = generatorFrameSlot(codeType, frame, slot).get();
         profiledBlock->valueProfileForOffset(valueProfile++).computeUpdatedPredictionForExtraValue(value);
     });
 }

@@ -31,13 +31,13 @@
 #include "ANGLEInstancedArrays.h"
 #include "BufferSource.h"
 #include "CachedImage.h"
-#include "CanvasDrawImageSizing.h"
 #include "Chrome.h"
 #include "ContextDestructionObserverInlines.h"
 #include "ContainerNodeInlines.h"
 #include "DiagnosticLoggingClient.h"
 #include "DiagnosticLoggingKeys.h"
 #include "Document.h"
+#include "DrawableImage.h"
 #include "EXTBlendMinMax.h"
 #include "EXTClipControl.h"
 #include "EXTColorBufferFloat.h"
@@ -101,7 +101,6 @@
 #include "PermissionsPolicy.h"
 #include "RenderBox.h"
 #include "Settings.h"
-#include "SizedImage.h"
 #include "ScriptExecutionContextInlines.h"
 #include "WebCodecsVideoFrame.h"
 #include "WebCoreOpaqueRootInlines.h"
@@ -139,6 +138,7 @@
 #include "WebGLShader.h"
 #include "WebGLShaderPrecisionFormat.h"
 #include "WebGLStencilTexturing.h"
+#include "WebGLTexImageSourceSizing.h"
 #include "WebGLTexture.h"
 #include "WebGLTransformFeedback.h"
 #include "WebGLUniformLocation.h"
@@ -3374,16 +3374,19 @@ struct TexImageSourceImage {
 // Obtains the image contents to upload. The decoded frame of an image may hold different values than
 // the ones the upload needs, e.g. the alpha may be premultiplied or the color profile may be applied.
 // In such cases decode the encoded data again with the properties the upload needs.
-static TexImageSourceImage nativeImageForTexImageSource(Image& image, ConcreteObjectSize concreteObjectSize, bool premultiplyAlpha, bool ignoreGammaAndColorProfile)
+static TexImageSourceImage nativeImageForTexImageSource(const DrawableImage& drawableImage, bool premultiplyAlpha, bool ignoreGammaAndColorProfile)
 {
+    Ref image = drawableImage.image;
+    auto& descriptor = drawableImage.descriptor;
+
     // Images without encoded data are backed by image buffers, which hold premultiplied alpha.
-    RefPtr data = image.data();
+    RefPtr data = image->data();
     if (!data)
-        return { image.currentNativeImage(ImageDrawDescriptor { concreteObjectSize }), AlphaPremultiplication::Premultiplied };
-    bool hasAlpha = !image.currentFrameKnownToBeOpaque();
+        return { image->currentNativeImage(descriptor), AlphaPremultiplication::Premultiplied };
+    bool hasAlpha = !image->currentFrameKnownToBeOpaque();
     if (ignoreGammaAndColorProfile || (hasAlpha && !premultiplyAlpha))
         return { NativeImage::create(*data, premultiplyAlpha ? AlphaOption::Premultiplied : AlphaOption::NotPremultiplied, ignoreGammaAndColorProfile ? GammaAndColorProfileOption::Ignored : GammaAndColorProfileOption::Applied), std::nullopt };
-    return { image.currentNativeImage(ImageDrawDescriptor { concreteObjectSize }), std::nullopt };
+    return { image->currentNativeImage(descriptor), std::nullopt };
 }
 
 ExceptionOr<void> WebGLRenderingContextBase::texImageSourceHelper(TexImageFunctionID functionID, GCGLenum target, GCGLint level, GCGLint internalformat, GCGLint border, GCGLenum format, GCGLenum type, GCGLint xoffset, GCGLint yoffset, GCGLint zoffset, const IntRect& inputSourceImageRect, GCGLsizei depth, GCGLint unpackImageHeight, TexImageSource&& source)
@@ -3512,21 +3515,17 @@ ExceptionOr<void> WebGLRenderingContextBase::texImageSource(TexImageFunctionID f
     if (!validationResult.returnValue())
         return { };
 
-    RefPtr imageForRender = source.sourceImage();
-    if (!imageForRender)
+    auto drawableImage = source.drawableImageForSourceImage(WebGLTexImageSourceSizing { FloatSize(source.width(), source.height()) });
+    if (!drawableImage)
         return { };
-
-    // WebGL does not define a sizing algorithm of its own, so this matches CanvasRenderingContext2D's drawImage() rules, with
-    // the upload buffer as the output bitmap.
-    auto bufferSize = FloatSize(source.width(), source.height());
-    auto concreteObjectSize = CanvasDrawImageSizing { bufferSize }.resolve(imageForRender->naturalDimensions(imageForRender->orientation()));
+    Ref imageForRender = drawableImage->image;
 
     TexImageSourceImage sourceImage;
     if (imageForRender->isSVGImage() || imageForRender->orientation() != ImageOrientation::Orientation::None || imageForRender->hasDensityCorrectedSize()) {
         // Drawing to an image buffer produces premultiplied alpha.
-        sourceImage = { drawImageIntoBuffer({ *imageForRender, concreteObjectSize }, source.width(), source.height(), 1, functionName), AlphaPremultiplication::Premultiplied };
+        sourceImage = { drawImageIntoBuffer(*drawableImage, source.width(), source.height(), 1, functionName), AlphaPremultiplication::Premultiplied };
     } else
-        sourceImage = nativeImageForTexImageSource(*imageForRender, concreteObjectSize, m_unpackPremultiplyAlpha, m_unpackColorspaceConversion == GraphicsContextGL::NONE);
+        sourceImage = nativeImageForTexImageSource(*drawableImage, m_unpackPremultiplyAlpha, m_unpackColorspaceConversion == GraphicsContextGL::NONE);
 
     RefPtr image = sourceImage.image;
     if (!image) {
@@ -4096,7 +4095,7 @@ ExceptionOr<void> WebGLRenderingContextBase::texElementSnapshot2D(GCGLenum targe
         bool hasAnySourceMember = hasSourceMembers[0] || hasSourceMembers[1] || hasSourceMembers[2] || hasSourceMembers[3];
         bool hasAllSourceMembers = hasSourceMembers[0] && hasSourceMembers[1] && hasSourceMembers[2] && hasSourceMembers[3];
 
-        // Sepcs: If only some of the config members are supplied, generates an INVALID_VALUE error.
+        // Specs: If only some of the config members are supplied, generates an INVALID_VALUE error.
         if (hasAnySourceMember && !hasAllSourceMembers) {
             synthesizeGLError(GraphicsContextGL::INVALID_VALUE, "texElementSubImage2D"_s, "sx, sy, swidth and sheight must be all specified or all omitted"_s);
             return { };
@@ -4108,7 +4107,7 @@ ExceptionOr<void> WebGLRenderingContextBase::texElementSnapshot2D(GCGLenum targe
             return { };
         }
 
-        // Sepcs: If config.sx, config.sy, config.swidth, and config.sheight are all supplied, they
+        // Specs: If config.sx, config.sy, config.swidth, and config.sheight are all supplied, they
         // define the source rectangle of the element image snapshot to render, in CSS pixels.
         if (hasAllSourceMembers) {
             srcRect = {
@@ -4176,7 +4175,7 @@ ExceptionOr<void> WebGLRenderingContextBase::texElementSnapshot2D(GCGLenum targe
         return { };
     }
 
-    // Sepcs: UNPACK_ pixel store parameters should be ignored by this function.
+    // Specs: UNPACK_ pixel store parameters should be ignored by this function.
     texImageImpl(TexImageFunctionID::TexSubImage2D, target, level, 0, xoffset, yoffset, 0, GraphicsContextGL::RGBA, GraphicsContextGL::UNSIGNED_BYTE, *image, AlphaPremultiplication::Premultiplied, false, false, sentinelEmptyRect(), 1, 0);
     return { };
 }
@@ -4602,7 +4601,7 @@ ExceptionOr<void> WebGLRenderingContextBase::texImage2D(GCGLenum target, GCGLint
     return texImageSourceHelper(TexImageFunctionID::TexImage2D, target, level, internalformat, 0, format, type, 0, 0, 0, sentinelEmptyRect(), 1, 0, WTF::move(*source));
 }
 
-RefPtr<NativeImage> WebGLRenderingContextBase::drawImageIntoBuffer(const SizedImage& sizedImage, int width, int height, int deviceScaleFactor, ASCIILiteral functionName)
+RefPtr<NativeImage> WebGLRenderingContextBase::drawImageIntoBuffer(const DrawableImage& drawableImage, int width, int height, int deviceScaleFactor, ASCIILiteral functionName)
 {
     IntSize size(width, height);
     size.scale(deviceScaleFactor);
@@ -4612,9 +4611,9 @@ RefPtr<NativeImage> WebGLRenderingContextBase::drawImageIntoBuffer(const SizedIm
         return nullptr;
     }
 
-    FloatRect srcRect(FloatPoint(), sizedImage.concreteObjectSize.size());
+    FloatRect srcRect(FloatPoint(), drawableImage.descriptor.concreteObjectSize.size());
     FloatRect destRect(FloatPoint(), size);
-    protect(sizedImage.image)->draw(buf->context(), ImageDrawDescriptor { sizedImage.concreteObjectSize }, destRect, srcRect);
+    protect(drawableImage.image)->draw(buf->context(), drawableImage.descriptor, destRect, srcRect);
     // FIXME: createNativeImageReference() does not make sense for GPUP.
     // Instead, should fix by GPUP side upload.
     return buf->createNativeImageReference();
@@ -5160,7 +5159,7 @@ RefPtr<GraphicsLayerContentsDisplayDelegate> WebGLRenderingContextBase::layerCon
 }
 
 #if ENABLE(OFFSCREEN_CANVAS) && USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)
-bool WebGLRenderingContextBase::commitToPlaceholder(PlaceholderRenderingContextSource& source)
+bool WebGLRenderingContextBase::commitToPlaceholder(PlaceholderRenderingContextSource& source, const std::optional<IntRect>&)
 {
     // Hand the display buffer from prepareForDisplay() to the placeholder layer as-is (zero-copy).
     RefPtr delegate = layerContentsDisplayDelegate();
@@ -5171,7 +5170,7 @@ bool WebGLRenderingContextBase::commitToPlaceholder(PlaceholderRenderingContextS
     if (!buffer || buffer->type() != CoordinatedPlatformLayerBuffer::Type::DMABuf)
         return false;
     Ref canvas = canvasBase();
-    return source.setPlaceholderDisplayBuffer(WTF::move(buffer), clampedCanvasSize(), canvas->originClean(), isOpaque());
+    return source.setPlaceholderDisplayBuffer(WTF::move(buffer), clampedCanvasSize(), canvas->originClean(), isOpaque(), std::nullopt);
 }
 #endif
 

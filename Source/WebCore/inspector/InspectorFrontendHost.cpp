@@ -199,7 +199,7 @@ void InspectorFrontendHost::addSelfToGlobalObjectInWorld(DOMWrapperWorld& world)
     auto& vm = globalObject.vm();
     JSC::JSLockHolder lock(vm);
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-    globalObject.putDirect(vm, JSC::Identifier::fromString(vm, "InspectorFrontendHost"_s), toJS<IDLInterface<InspectorFrontendHost>>(globalObject, globalObject, *this));
+    globalObject.putDirect(vm, JSC::Identifiers::InspectorFrontendHostAtom(), toJS<IDLInterface<InspectorFrontendHost>>(globalObject, globalObject, *this));
     if (scope.exception()) [[unlikely]]
         reportException(&globalObject, scope.exception());
 }
@@ -294,7 +294,7 @@ float InspectorFrontendHost::zoomFactor()
     return client ? client->pageZoomFactor() : 1.0;
 }
 
-void InspectorFrontendHost::setForcedAppearance(String appearance)
+void InspectorFrontendHost::setForcedAppearance(const String& appearance)
 {
     if (appearance == "light"_s) {
         if (m_frontendPage)
@@ -605,8 +605,7 @@ void InspectorFrontendHost::showContextMenu(Event& event, Vector<ContextMenuItem
     if (!localMainFrame)
         return;
     auto& globalObject = *protect(localMainFrame->script())->globalObject(debuggerWorldSingleton());
-    auto& vm = globalObject.vm();
-    auto value = globalObject.get(&globalObject, JSC::Identifier::fromString(vm, "InspectorFrontendAPI"_s));
+    auto value = globalObject.get(&globalObject, JSC::Identifiers::InspectorFrontendAPIAtom());
     ASSERT(value);
     ASSERT(value.isObject());
     auto* frontendAPIObject = asObject(value);
@@ -789,7 +788,7 @@ void InspectorFrontendHost::logDiagnosticEvent(const String& eventName, const St
     DiagnosticLoggingClient::ValueDictionary dictionary;
     for (auto& [key, value] : *payloadObject) {
         if (auto valuePayload = valuePayloadFromJSONValue(WTF::move(value)))
-            dictionary.set(key, WTF::move(valuePayload.value()));
+            dictionary.set(String { key }, WTF::move(valuePayload.value()));
     }
 
     if (RefPtr client = m_client)
@@ -863,7 +862,7 @@ ExceptionOr<JSC::JSValue> InspectorFrontendHost::evaluateScriptInExtensionTab(HT
     ValueOrException result = script->evaluateInWorld(ScriptSourceCode(scriptSource, JSC::SourceTaintedOrigin::Untainted), mainThreadNormalWorldSingleton());
     
     if (!result)
-        return Exception { ExceptionCode::InvalidStateError, result.error().message };
+        return Exception { ExceptionCode::InvalidStateError, WTF::move(result.error().message) };
 
     return WTF::move(result.value());
 }

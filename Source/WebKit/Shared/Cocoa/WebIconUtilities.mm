@@ -36,20 +36,34 @@
 #endif
 
 #import "CocoaImage.h"
+#import "IconServicesSPI.h"
 #import <AVFoundation/AVFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreMedia/CoreMedia.h>
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <WebCore/FloatSize.h>
 #import <WebCore/PlatformImage.h>
+#import <WebCore/UTIUtilities.h>
+#import <wtf/BlockPtr.h>
 #import <wtf/Borrow.h>
+#import <wtf/CompletionHandler.h>
 #import <wtf/MathExtras.h>
 #import <wtf/RetainPtr.h>
+#import <wtf/RunLoop.h>
+#import <wtf/SoftLinking.h>
 #import <wtf/Vector.h>
+#import <wtf/darwin/DispatchExtras.h>
 #import <wtf/text/WTFString.h>
 
 #import <pal/cf/CoreMediaSoftLink.h>
 #import <pal/cocoa/AVFoundationSoftLink.h>
+
+#if ENABLE(ATTACHMENT_ELEMENT)
+SOFT_LINK_PRIVATE_FRAMEWORK(IconServices)
+SOFT_LINK_CLASS(IconServices, ISIcon)
+SOFT_LINK_CLASS(IconServices, ISImageDescriptor)
+#endif
 
 namespace WebKit {
 
@@ -195,6 +209,82 @@ RetainPtr<CocoaImage> iconForFiles(const Vector<String>& filenames)
 
     return fallbackIconForFile(file.get());
 }
+
+#if ENABLE(ATTACHMENT_ELEMENT)
+
+static bool isFolderType(const String& type)
+{
+    return equalLettersIgnoringASCIICase(type, "public.directory"_s)
+        || equalLettersIgnoringASCIICase(type, "multipart/x-folder"_s)
+        || equalLettersIgnoringASCIICase(type, "application/vnd.apple.folder"_s);
+}
+
+// Returns the type if it's specific enough to choose an icon with, or nil if we should keep looking.
+static UTType *specificType(UTType *type)
+{
+    if (!type.isDeclared || [type isEqual:UTTypeData])
+        return nil;
+    return type;
+}
+
+static UTType *specificTypeForFileExtension(NSString *fileExtension)
+{
+    if (!fileExtension.length)
+        return nil;
+    return specificType([UTType typeWithFilenameExtension:fileExtension]);
+}
+
+static RetainPtr<ISIcon> iconForAttachmentAttributes(const String& fileExtension, const String& attachmentType, const String& title)
+{
+    auto iconForType = [](UTType *type) {
+        return adoptNS([allocISIconInstance() initWithType:type.identifier]);
+    };
+
+    if (!attachmentType.isEmpty()) {
+        if (isFolderType(attachmentType))
+            return iconForType(UTTypeFolder);
+
+        if (RetainPtr type = specificType([UTType typeWithIdentifier:attachmentType.createNSString()]))
+            return iconForType(type);
+
+        if (RetainPtr type = specificType([UTType typeWithIdentifier:WebCore::UTIFromMIMEType(attachmentType).createNSString()]))
+            return iconForType(type);
+    }
+
+    if (RetainPtr type = specificTypeForFileExtension(fileExtension.createNSString()))
+        return iconForType(type);
+
+    RetainPtr<NSString> titleExtension = [title.createNSString() pathExtension];
+    if (RetainPtr type = specificTypeForFileExtension(titleExtension))
+        return iconForType(type);
+
+    return iconForType(UTTypeData);
+}
+
+void iconForAttachment(const String& fileExtension, const String& attachmentType, const String& title, const WebCore::FloatSize& size, float scale, CompletionHandler<void(RetainPtr<CGImageRef>&&)>&& completionHandler)
+{
+#if PLATFORM(MAC)
+    // Don't show a generic icon when we know nothing about the attachment.
+    // This used to replace directory icons that came from the attachment's file wrapper.
+    // FIXME: Directory attachments now get their file wrapper's icon and don't get here, so this may
+    // be stale, and if not stale, it should probably be platform-agnostic?
+    if (fileExtension.isNull() && attachmentType.isNull() && title.isNull())
+        return completionHandler(nullptr);
+#endif
+
+    dispatch_async(globalDispatchQueueSingleton(QOS_CLASS_USER_INITIATED, 0), makeBlockPtr([fileExtension = fileExtension.isolatedCopy(), attachmentType = attachmentType.isolatedCopy(), title = title.isolatedCopy(), size, scale, completionHandler = WTF::move(completionHandler)] mutable {
+        RetainPtr icon = iconForAttachmentAttributes(fileExtension, attachmentType, title);
+        RetainPtr descriptor = adoptNS([allocISImageDescriptorInstance() initWithSize:size scale:scale]);
+
+        [icon getImageForImageDescriptor:descriptor completion:makeBlockPtr([completionHandler = WTF::move(completionHandler)](ISImage *image) mutable {
+            RunLoop::mainSingleton().dispatch([completionHandler = WTF::move(completionHandler), cgImage = RetainPtr { [image CGImage] }] mutable {
+                completionHandler(WTF::move(cgImage));
+            });
+        }).get()];
+    }).get());
+}
+
+#endif // ENABLE(ATTACHMENT_ELEMENT)
 
 }
 

@@ -31,9 +31,15 @@
 #include "CSSImportRule.h"
 #include "CSSKeyframeRule.h"
 #include "CSSKeyframesRule.h"
+#include "CSSKeywordColor.h"
 #include "CSSNestedDeclarations.h"
 #include "CSSParserContext.h"
+#include "CSSProperty.h"
 #include "CSSPropertyNames.h"
+#include "CSSPropertyParserConsumer+Color.h"
+#include "CSSPropertyParserConsumer+Easing.h"
+#include "CSSPropertyParserConsumer+Image.h"
+#include "CSSPropertyParserConsumer+Shapes.h"
 #include "CSSPropertyParserState.h"
 #include "CSSPropertyParsing.h"
 #include "CSSPropertySourceData.h"
@@ -73,7 +79,6 @@
 #include "RenderStyleConstants.h"
 #include "RenderTextControlSingleLine.h"
 #include "SVGStyleElement.h"
-#include "SelectorChecker.h"
 #include "ShadowRoot.h"
 #include "StyleDocumentScope.h"
 #include "StyleProperties.h"
@@ -85,6 +90,7 @@
 #include "StyleSheetList.h"
 #include "TypedElementDescendantIteratorInlines.h"
 #include <JavaScriptCore/InspectorProtocolObjects.h>
+#include <wtf/Borrow.h>
 #include <wtf/Ref.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/Vector.h>
@@ -333,7 +339,7 @@ Inspector::Protocol::ErrorStringOr<std::tuple<RefPtr<JSON::ArrayOf<Inspector::Pr
     // Matched rules.
     Ref styleResolver = element->styleResolver();
     auto matchedRules = styleResolver->pseudoStyleRulesForElement(element, elementPseudoId, Style::Resolver::AllCSSRules);
-    auto matchedCSSRules = buildArrayForMatchedRuleList(matchedRules, styleResolver, *element, elementPseudoId);
+    auto matchedCSSRules = buildArrayForMatchedRuleList(matchedRules, styleResolver, *element);
     RefPtr<JSON::ArrayOf<Inspector::Protocol::CSS::PseudoIdMatches>> pseudoElements;
     RefPtr<JSON::ArrayOf<Inspector::Protocol::CSS::InheritedStyleEntry>> inherited;
 
@@ -362,7 +368,7 @@ Inspector::Protocol::ErrorStringOr<std::tuple<RefPtr<JSON::ArrayOf<Inspector::Pr
                     if (!matchedRules.isEmpty()) {
                         auto matches = Inspector::Protocol::CSS::PseudoIdMatches::create()
                             .setPseudoId(protocolPseudoId.value())
-                            .setMatches(buildArrayForMatchedRuleList(matchedRules, styleResolver, *element, pseudoElementIdentifier))
+                            .setMatches(buildArrayForMatchedRuleList(matchedRules, styleResolver, *element))
                             .release();
                         if (!includeKeyframes || *includeKeyframes) {
                             if (CheckedPtr pseudoComputedStyle = element->computedStyle(pseudoElementIdentifier))
@@ -394,7 +400,7 @@ Inspector::Protocol::ErrorStringOr<std::tuple<RefPtr<JSON::ArrayOf<Inspector::Pr
 
                     auto matches = Inspector::Protocol::CSS::PseudoIdMatches::create()
                         .setPseudoId(*protocolPseudoId)
-                        .setMatches(buildArrayForMatchedRuleList(partMatchedRules, descendantStyleResolver, descendant.get(), { }))
+                        .setMatches(buildArrayForMatchedRuleList(partMatchedRules, descendantStyleResolver, descendant.get()))
                         .release();
                     pseudoElements->addItem(WTF::move(matches));
                 }
@@ -407,7 +413,7 @@ Inspector::Protocol::ErrorStringOr<std::tuple<RefPtr<JSON::ArrayOf<Inspector::Pr
                 Ref parentStyleResolver = ancestor->styleResolver();
                 auto parentMatchedRules = parentStyleResolver->styleRulesForElement(ancestor.ptr(), Style::Resolver::AllCSSRules);
                 auto entry = Inspector::Protocol::CSS::InheritedStyleEntry::create()
-                    .setMatchedCSSRules(buildArrayForMatchedRuleList(parentMatchedRules, styleResolver, ancestor, { }))
+                    .setMatchedCSSRules(buildArrayForMatchedRuleList(parentMatchedRules, styleResolver, ancestor))
                     .release();
                 if (RefPtr styledElement = dynamicDowncast<StyledElement>(ancestor); styledElement && protect(styledElement->cssomStyle())->length()) {
                     Ref styleSheet = asInspectorStyleSheet(*styledElement);
@@ -731,13 +737,26 @@ Inspector::Protocol::ErrorStringOr<Ref<Inspector::Protocol::CSS::CSSRule>> Inspe
     return rule.releaseNonNull();
 }
 
-Inspector::Protocol::ErrorStringOr<Ref<JSON::ArrayOf<Inspector::Protocol::CSS::CSSPropertyInfo>>> InspectorCSSAgent::getSupportedCSSProperties()
+Inspector::Protocol::ErrorStringOr<std::tuple<Ref<JSON::ArrayOf<Inspector::Protocol::CSS::CSSPropertyInfo>>, Ref<JSON::ArrayOf<String> /* colors */>>> InspectorCSSAgent::getSupportedCSSProperties()
+{
+    return buildSupportedCSSProperties(m_inspectedPage->settings());
+}
+
+std::tuple<Ref<JSON::ArrayOf<Inspector::Protocol::CSS::CSSPropertyInfo>>, Ref<JSON::ArrayOf<String> /* colors */>> InspectorCSSAgent::buildSupportedCSSProperties(const Settings& settings)
 {
     auto cssProperties = JSON::ArrayOf<Inspector::Protocol::CSS::CSSPropertyInfo>::create();
 
     // Create a CSSParserContext with the page's settings for keyword validation.
-    auto& settings = m_inspectedPage->settings();
     auto parserContext = CSSParserContext { settings };
+
+    auto appendFunctions = [&](JSON::ArrayOf<String>& values, std::span<const CSSValueID> functionIDs) {
+        for (auto functionID : functionIDs)
+            values.addItem(makeString(nameString(functionID), "()"_s));
+    };
+
+    auto enabledImageFunctions = CSSPropertyParserHelpers::enabledImageFunctions(parserContext);
+    auto enabledEasingFunctions = CSSPropertyParserHelpers::enabledEasingFunctions(parserContext);
+    auto enabledBasicShapeFunctions = CSSPropertyParserHelpers::enabledBasicShapeFunctions(parserContext);
 
     for (auto propertyID : allCSSProperties()) {
         if (!isExposed(propertyID, &settings))
@@ -766,39 +785,62 @@ Inspector::Protocol::ErrorStringOr<Ref<JSON::ArrayOf<Inspector::Protocol::CSS::C
                 property->setLonghands(WTF::move(longhands));
         }
 
+        auto values = JSON::ArrayOf<String>::create();
+        HashSet<CSSValueID> keywordValues;
+
         if (CSSPropertyParsing::isKeywordFastPathEligibleStyleProperty(propertyID)) {
             auto propertyParserState = CSS::PropertyParserState {
                 .context = parserContext,
             };
-            auto values = JSON::ArrayOf<String>::create();
             for (auto valueID : allCSSValueKeywords()) {
-                if (CSSPropertyParsing::isKeywordValidForStyleProperty(propertyID, valueID, propertyParserState))
+                if (CSSPropertyParsing::isKeywordValidForStyleProperty(propertyID, valueID, propertyParserState)) {
                     values->addItem(nameString(valueID));
-            }
-            if (values->length())
-                property->setValues(WTF::move(values));
-        } else {
-            // For properties that aren't keyword-fast-path eligible (e.g., display),
-            // use the values from CSSProperties.json if available, filtered by settings.
-            auto validKeywords = CSSProperty::validKeywordsForProperty(propertyID);
-            if (!validKeywords.empty()) {
-                auto values = JSON::ArrayOf<String>::create();
-                for (auto valueID : validKeywords) {
-                    if (CSSProperty::isKeywordValidForPropertyValues(propertyID, valueID, parserContext))
-                        values->addItem(nameString(valueID));
+                    keywordValues.add(valueID);
                 }
-                if (values->length())
-                    property->setValues(WTF::move(values));
             }
         }
+        for (auto valueID : CSSProperty::validKeywordsForProperty(propertyID)) {
+            if (CSSProperty::isKeywordValidForPropertyValues(propertyID, valueID, parserContext) && keywordValues.add(valueID).isNewEntry)
+                values->addItem(nameString(valueID));
+        }
+
+        auto valueTypes = CSSProperty::valueTypesForProperty(propertyID);
+        if (valueTypes.containsAny({ CSSPropertyValueType::Image, CSSPropertyValueType::URL }))
+            values->addItem("url()"_s);
+        if (valueTypes.contains(CSSPropertyValueType::Image))
+            appendFunctions(values, enabledImageFunctions);
+        if (valueTypes.contains(CSSPropertyValueType::EasingFunction))
+            appendFunctions(values, enabledEasingFunctions);
+        if (valueTypes.contains(CSSPropertyValueType::BasicShape))
+            appendFunctions(values, enabledBasicShapeFunctions);
+        if (valueTypes.contains(CSSPropertyValueType::Calc))
+            values->addItem("calc()"_s);
+        for (auto& function : CSSProperty::functionsForProperty(propertyID, parserContext))
+            values->addItem(function);
+
+        if (values->length())
+            property->setValues(WTF::move(values));
 
         if (CSSProperty::isInheritedProperty(propertyID))
             property->setInherited(true);
 
+        if (valueTypes.contains(CSSPropertyValueType::Color) || CSSProperty::isColorProperty(propertyID))
+            property->setIsColorAware(true);
+
+        if (valueTypes.contains(CSSPropertyValueType::EasingFunction))
+            property->setIsEasingAware(true);
+
         cssProperties->addItem(WTF::move(property));
     }
 
-    return cssProperties;
+    auto colors = JSON::ArrayOf<String>::create();
+    for (auto valueID : allCSSValueKeywords()) {
+        if (CSS::isColorKeyword(valueID) && CSSPropertyParserHelpers::isColorKeywordAllowed(valueID, parserContext))
+            colors->addItem(nameString(valueID));
+    }
+    appendFunctions(colors, CSSPropertyParserHelpers::enabledColorFunctions(parserContext));
+
+    return { WTF::move(cssProperties), WTF::move(colors) };
 }
 
 Ref<JSON::ArrayOf<String>> InspectorCSSAgent::systemFontFamilyNames()
@@ -1258,29 +1300,17 @@ RefPtr<Inspector::Protocol::CSS::CSSRule> InspectorCSSAgent::buildObjectForRule(
     return protect(bindStyleSheet(protect(rule->parentStyleSheet())))->buildObjectForRule(rule);
 }
 
-Ref<JSON::ArrayOf<Inspector::Protocol::CSS::RuleMatch>> InspectorCSSAgent::buildArrayForMatchedRuleList(const Vector<Ref<const StyleRule>>& matchedRules, Style::Resolver& styleResolver, Element& element, std::optional<Style::PseudoElementIdentifier> pseudoElementIdentifier)
+Ref<JSON::ArrayOf<Inspector::Protocol::CSS::RuleMatch>> InspectorCSSAgent::buildArrayForMatchedRuleList(const Vector<Style::MatchedStyleRule>& matchedRules, Style::Resolver& styleResolver, Element& element)
 {
     auto result = JSON::ArrayOf<Inspector::Protocol::CSS::RuleMatch>::create();
 
-    SelectorChecker::CheckingContext context(SelectorChecker::Mode::CollectingRules);
-    if (pseudoElementIdentifier)
-        context.setRequestedPseudoElement(*pseudoElementIdentifier);
-    SelectorChecker selectorChecker(protect(element.document()));
-
-    for (auto& matchedRule : matchedRules) {
-        RefPtr ruleObject = buildObjectForRule(matchedRule.ptr(), styleResolver, element);
+    for (auto& matchedRule : borrow(matchedRules)) {
+        RefPtr ruleObject = buildObjectForRule(protect(matchedRule.rule).ptr(), styleResolver, element);
         if (!ruleObject)
             continue;
 
         auto matchingSelectors = JSON::ArrayOf<int>::create();
-        const CSSSelectorList& selectorList = matchedRule->selectorList();
-        int index = 0;
-        for (auto& selector : selectorList) {
-            bool matched = selectorChecker.match(selector, element, context);
-            if (matched)
-                matchingSelectors->addItem(index);
-            ++index;
-        }
+        matchingSelectors->addItem(static_cast<int>(matchedRule.selectorListIndex));
 
         auto match = Inspector::Protocol::CSS::RuleMatch::create()
             .setRule(ruleObject.releaseNonNull())

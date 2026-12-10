@@ -75,6 +75,7 @@
 #endif
 
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
+#include <WebCore/LinkComponentHidingData.h>
 #include <WebCore/LinkDecorationFilteringData.h>
 #endif
 
@@ -359,6 +360,7 @@ struct WebPageCreationParameters {
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
     Vector<WebCore::LinkDecorationFilteringData> linkDecorationFilteringData { };
     Vector<WebCore::LinkDecorationFilteringData> allowedQueryParametersForAdvancedPrivacyProtections { };
+    Vector<WebCore::LinkComponentHidingData> linkComponentHidingData { };
 #endif
 
 #if HAVE(MACH_BOOTSTRAP_EXTENSION)
@@ -400,7 +402,7 @@ struct WebPageCreationParameters {
     bool isPopup { false };
 
     WebCore::AccessibilityMode accessibilityMode { };
-    bool shouldForceSiteIsolationAlwaysOnForTesting { false };
+    std::optional<bool> defaultSiteIsolationEnabledOverrideForTesting { };
     bool shouldEnableNetworkInstrumentation { false };
     bool shouldEnablePageInstrumentation { false };
 #if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)

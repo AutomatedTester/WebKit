@@ -36,6 +36,7 @@
 #include "GraphicsContext.h"
 #include "LocalFrameView.h"
 #include "MaskPainter.h"
+#include "OutlinePainter.h"
 #include "Page.h"
 #include "PaintInfo.h"
 #include "PaintInfoInlines.h"
@@ -55,6 +56,12 @@
 
 namespace WebCore {
 namespace Paint {
+
+static void clipToContentBoxShape(const RenderBox& box, GraphicsContext& context, const LayoutPoint& accumulatedOffset, float deviceScaleFactor)
+{
+    auto borderShape = box.borderShapeForContentClipping(LayoutRect { accumulatedOffset, box.borderBoxSize() });
+    borderShape.clipToInnerShape(context, deviceScaleFactor);
+}
 
 inline static bool contentContainsReplacedElement(const Vector<WeakPtr<RenderedDocumentMarker>>& markers, const Element& element)
 {
@@ -143,7 +150,7 @@ void ReplacedPainter::paintBox(RenderReplaced& replaced, PaintInfo& paintInfo, c
         return;
     }
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     if (paintInfo.phase == PaintPhase::AXCustomColorCollectBackgrounds) {
         protect(paintInfo.axCustomColorBackdropContext())->recordBackdrop(replaced, FloatRect { LayoutRect(adjustedPaintOffset, replaced.borderBoxSize()) }, paintInfo.paintBehavior);
         return;
@@ -188,7 +195,7 @@ void ReplacedPainter::paintBox(RenderReplaced& replaced, PaintInfo& paintInfo, c
     LayoutRect paintRect = LayoutRect(adjustedPaintOffset, replaced.borderBoxSize());
     if (paintInfo.phase == PaintPhase::Outline || paintInfo.phase == PaintPhase::SelfOutline) {
         if (protect(replaced.style())->hasOutline())
-            replaced.paintOutline(paintInfo, paintRect);
+            OutlinePainter { paintInfo }.paintOutline(replaced, paintRect);
         return;
     }
 
@@ -210,12 +217,12 @@ void ReplacedPainter::paintBox(RenderReplaced& replaced, PaintInfo& paintInfo, c
     }
 
     bool completelyClippedOut = false;
-    if (replaced.usedStyle().hasBorderRadius()) {
+    if (replaced.usedStyle().hasBorderRadiusOrBorderShape()) {
         completelyClippedOut = replaced.borderBoxSize().isEmpty();
         if (!completelyClippedOut) {
             // Push a clip if we have a border radius, since we want to round the foreground content that gets painted.
             paintInfo.context().save();
-            replaced.clipToContentBoxShape(paintInfo.context(), adjustedPaintOffset, replaced.document().pixelSnappingScaleFactor());
+            clipToContentBoxShape(replaced, paintInfo.context(), adjustedPaintOffset, replaced.document().pixelSnappingScaleFactor());
         }
     }
 
@@ -223,7 +230,7 @@ void ReplacedPainter::paintBox(RenderReplaced& replaced, PaintInfo& paintInfo, c
         if (!isSkippedContentRoot(replaced))
             replaced.paintReplaced(paintInfo, adjustedPaintOffset);
 
-        if (replaced.usedStyle().hasBorderRadius())
+        if (replaced.usedStyle().hasBorderRadiusOrBorderShape())
             paintInfo.context().restore();
     }
 
@@ -261,7 +268,7 @@ void ReplacedPainter::paintWidget(RenderWidget& widget, PaintInfo& paintInfo, co
     }
 
     if ((paintInfo.phase == PaintPhase::Outline || paintInfo.phase == PaintPhase::SelfOutline) && widget.hasOutline())
-        widget.paintOutline(paintInfo, LayoutRect(adjustedPaintOffset, widget.borderBoxSize()));
+        OutlinePainter { paintInfo }.paintOutline(widget, LayoutRect(adjustedPaintOffset, widget.borderBoxSize()));
 
     // FIXME: Shouldn't check if the frame view needs layout during event region painting. This is a workaround
     // for the fact that non-composited frames depend on their enclosing compositing layer to perform an event
@@ -271,7 +278,7 @@ void ReplacedPainter::paintWidget(RenderWidget& widget, PaintInfo& paintInfo, co
     if (paintInfo.phase != PaintPhase::Foreground && !needsEventRegionContentPaint)
         return;
 
-    if (widget.usedStyle().hasBorderRadius()) {
+    if (widget.usedStyle().hasBorderRadiusOrBorderShape()) {
         LayoutRect borderRect = LayoutRect(adjustedPaintOffset, widget.borderBoxSize());
 
         if (borderRect.isEmpty())
@@ -279,13 +286,13 @@ void ReplacedPainter::paintWidget(RenderWidget& widget, PaintInfo& paintInfo, co
 
         // Push a clip if we have a border radius, since we want to round the foreground content that gets painted.
         paintInfo.context().save();
-        widget.clipToContentBoxShape(paintInfo.context(), adjustedPaintOffset, widget.document().deviceScaleFactor());
+        clipToContentBoxShape(widget, paintInfo.context(), adjustedPaintOffset, widget.document().deviceScaleFactor());
     }
 
     if (widget.m_widget && !isSkippedContentRoot(widget))
         widget.paintContents(paintInfo, paintOffset);
 
-    if (widget.usedStyle().hasBorderRadius())
+    if (widget.usedStyle().hasBorderRadiusOrBorderShape())
         paintInfo.context().restore();
 
     if (paintInfo.phase == PaintPhase::EventRegion || paintInfo.phase == PaintPhase::Accessibility)
@@ -321,7 +328,7 @@ bool ReplacedPainter::shouldPaint(RenderReplaced& replaced, PaintInfo& paintInfo
         && paintInfo.phase != PaintPhase::Mask
         && paintInfo.phase != PaintPhase::ClippingMask
         && paintInfo.phase != PaintPhase::EventRegion
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
         && paintInfo.phase != PaintPhase::AXCustomColorCollectBackgrounds
         && paintInfo.phase != PaintPhase::AXCustomColorComputeBackdrops
 #endif

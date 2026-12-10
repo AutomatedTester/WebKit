@@ -42,7 +42,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class FixupPhase : public Phase {
 public:
@@ -2265,21 +2265,26 @@ private:
             break;
         }
 
-        case GetFromArguments:
-        case GetInternalField: {
+        case GetFromArguments: {
             fixEdge<KnownCellUse>(node->child1());
             break;
         }
 
-        case PutClosureVar: {
+        case GetInternalField: {
+            fixEdge<KnownCellUse>(node->child1());
+            attemptToMakeDoubleResultForGet(node);
+            break;
+        }
+
+        case PutClosureVar:
+        case PutInternalField: {
             fixEdge<KnownCellUse>(node->child1());
             if (!attemptToMakeDoubleRepForPut(node, node->child2()))
                 speculateForBarrier(node->child2());
             break;
         }
 
-        case PutToArguments:
-        case PutInternalField: {
+        case PutToArguments: {
             fixEdge<KnownCellUse>(node->child1());
             speculateForBarrier(node->child2());
             break;
@@ -2360,12 +2365,12 @@ private:
                 && !m_graph.hasExitSite(node->origin.semantic, BadIndexingType)
                 && !m_graph.hasExitSite(node->origin.semantic, ExoticObjectMode)) {
                 
-                if (uid == vm().propertyNames->length.impl()) {
+                if (uid == Identifiers::lengthAtom().impl()) {
                     attemptToMakeGetArrayLength(node);
                     break;
                 }
 
-                if (uid == vm().propertyNames->lastIndex.impl()
+                if (uid == Identifiers::lastIndexAtom().impl()
                     && node->child1()->shouldSpeculateRegExpObject()) {
                     node->setOp(GetRegExpObjectLastIndex);
                     node->clearFlags(NodeMustGenerate);
@@ -2375,7 +2380,7 @@ private:
             }
 
             if (node->child1()->shouldSpeculateNumber()) {
-                if (uid == vm().propertyNames->toString.impl()) {
+                if (uid == Identifiers::toStringAtom().impl()) {
                     if (m_graph.isWatchingNumberToStringWatchpoint(node)) {
                         JSGlobalObject* globalObject = m_graph.globalObjectFor(node->origin.semantic);
                         if (node->child1()->shouldSpeculateInt32()) {
@@ -2433,7 +2438,7 @@ private:
                 && !m_graph.hasExitSite(node->origin.semantic, ExoticObjectMode)) {
                 UniquedStringImpl* uid = node->cacheableIdentifier().uid();
                 
-                if (uid == vm().propertyNames->lastIndex.impl()
+                if (uid == Identifiers::lastIndexAtom().impl()
                     && node->child1()->shouldSpeculateRegExpObject()) {
                     node->convertToSetRegExpObjectLastIndex();
                     fixEdge<RegExpObjectUse>(node->child1());
@@ -5884,7 +5889,7 @@ bool performFixup(Graph& graph)
     return runPhase<FixupPhase>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

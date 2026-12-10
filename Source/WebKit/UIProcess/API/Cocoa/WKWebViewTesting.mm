@@ -27,6 +27,7 @@
 #import "WKWebViewPrivateForTesting.h"
 
 #import "AudioSessionRoutingArbitratorProxy.h"
+#import "DisplayCaptureSessionManager.h"
 #import "EditingRange.h"
 #import "EndowmentStateTracker.h"
 #import "GPUProcessProxy.h"
@@ -41,6 +42,7 @@
 #import "RemoteLayerTreeNode.h"
 #import "RemoteScrollingCoordinatorProxy.h"
 #import "SuspendedPageProxy.h"
+#import "TabCapturePicker.h"
 #import "UserMediaProcessManager.h"
 #import "VideoPresentationManagerProxy.h"
 #import "ViewGestureController.h"
@@ -69,6 +71,7 @@
 #import <WebCore/TextIndicator.h>
 #import <WebCore/ValidationBubble.h>
 #import <pal/spi/cocoa/QuartzCoreSPI.h>
+#import <wtf/Borrow.h>
 #import <wtf/Box.h>
 #import <wtf/HexNumber.h>
 #import <wtf/RetainPtr.h>
@@ -304,6 +307,29 @@ static RetainPtr<NSArray<NSDictionary<NSString *, NSString *> *>> devicesForTest
 }
 
 @end
+
+#if PLATFORM(MAC)
+@implementation _WKTabCapturePickerForTesting {
+    WeakPtr<WebKit::TabCapturePicker> _picker;
+}
+
+- (instancetype)_initWithPicker:(WebKit::TabCapturePicker&)picker
+{
+    if (!(self = [super init]))
+        return nil;
+
+    _picker = picker;
+    return self;
+}
+
+- (void)cancel
+{
+    if (RefPtr picker = _picker)
+        picker->cancel();
+}
+
+@end
+#endif // PLATFORM(MAC)
 
 @implementation WKWebView (WKTesting)
 
@@ -792,6 +818,38 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse, _WKCALaye
     return 0;
 }
 
+- (NSDictionary<NSNumber *, NSDictionary<NSString *, id> *> *)_findMatchRectsByFrameForTesting
+{
+    RetainPtr result { adoptNS([[NSMutableDictionary alloc] init]) };
+#if PLATFORM(MAC)
+    for (RefPtr frame = _page->mainFrame(); frame; frame = frame->traverseNext().frame) {
+        auto& findOverlayData { frame->findOverlayData() };
+        if (!findOverlayData)
+            continue;
+
+        RetainPtr rects { adoptNS([[NSMutableArray alloc] initWithCapacity:findOverlayData->matchRects.size()]) };
+        for (auto& rect : borrow(findOverlayData->matchRects))
+            [rects addObject:[NSValue valueWithRect:rect]];
+        [result setObject:@{
+            @"rects": rects.get(),
+            @"layerID": @(findOverlayData->rootContentsLayerID.object().toUInt64()),
+            @"generation": @(frame->findOverlayDataGeneration().toUInt64()),
+        } forKey:@(frame->frameID().toUInt64())];
+    }
+#endif
+    return result.autorelease();
+}
+
+- (NSDictionary<NSNumber *, NSNumber *> *)_receivedFindOverlayDataCountsByFrameForTesting
+{
+    RetainPtr result { adoptNS([[NSMutableDictionary alloc] init]) };
+#if PLATFORM(MAC)
+    for (RefPtr frame = _page->mainFrame(); frame; frame = frame->traverseNext().frame)
+        [result setObject:@(frame->receivedFindOverlayDataCountForTesting()) forKey:@(frame->frameID().toUInt64())];
+#endif
+    return result.autorelease();
+}
+
 - (pid_t)_networkProcessIdentifier
 {
     RefPtr networkProcess = _page->websiteDataStore().networkProcessIfExists();
@@ -936,6 +994,17 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse, _WKCALaye
     return _page && protect(protect(_page->legacyMainFrameProcess())->throttler())->isDropNearSuspendedAssertionTimerActiveForTesting();
 }
 
+- (void)_forceWebProcessToTaskSuspendForTesting:(pid_t)processIdentifier
+{
+    if (!_page)
+        return;
+
+    _page->forEachWebContentProcess([&](auto& process, auto) {
+        if (process.processID() == processIdentifier)
+            protect(process.throttler())->invalidateAllActivitiesAndDropAssertion();
+    });
+}
+
 - (void)_setJetsamBoostEnabledForTesting:(BOOL)enabled
 {
 #if PLATFORM(MAC) && USE(RUNNINGBOARD)
@@ -998,6 +1067,21 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse, _WKCALaye
 #endif
 }
 
+#if PLATFORM(MAC)
+- (_WKTabCapturePickerForTesting *)_showTabCapturePickerForTesting:(void (^)(WKWebView *))completionHandler
+{
+    if (!_page) {
+        completionHandler(nil);
+        return nil;
+    }
+
+    Ref picker = WebKit::DisplayCaptureSessionManager::singleton().showTabPickerForTesting(*_page, [completionHandler = makeBlockPtr(completionHandler)](RefPtr<WebKit::WebPageProxy>&& pickedPage) {
+        completionHandler(pickedPage ? pickedPage->cocoaView().get() : nil);
+    });
+    return adoptNS([[_WKTabCapturePickerForTesting alloc] _initWithPicker:picker]).autorelease();
+}
+#endif // PLATFORM(MAC)
+
 - (void)_setSystemCanPromptForGetDisplayMediaForTesting:(BOOL)canPrompt
 {
 #if ENABLE(MEDIA_STREAM)
@@ -1020,6 +1104,18 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse, _WKCALaye
 #else
     UNUSED_PARAM(capturedWebView);
 #endif
+}
+
+- (NSValue *)_tabCaptureCursorLocationForTesting
+{
+#if HAVE(WINDOW_CAPTURE)
+    if (!_page)
+        return nil;
+
+    if (auto location = _page->tabCaptureWindowCursorLocationForTesting())
+        return [NSValue valueWithPoint:*location];
+#endif
+    return nil;
 }
 
 - (double)_mediaCaptureReportingDelayForTesting
@@ -1069,6 +1165,15 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse, _WKCALaye
         return videoPresentationManager->lastSetupFullscreenRectForTesting();
 #endif
     return CGRectZero;
+}
+
+- (NSDictionary<NSString *, id> *)_videoProjectionStateForTesting
+{
+#if ENABLE(VIDEO_PRESENTATION_MODE)
+    if (RefPtr videoPresentationManager = _page->videoPresentationManager())
+        return videoPresentationManager->projectionStateForTesting().autorelease();
+#endif
+    return nil;
 }
 
 - (void)_doAfterProcessingAllPendingMouseEvents:(dispatch_block_t)action
@@ -1141,6 +1246,19 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse, _WKCALaye
 - (void)_doAfterActivityStateUpdate:(void (^)(void))completionHandler
 {
     _page->addActivityStateUpdateCompletionHandler(makeBlockPtr(completionHandler));
+}
+
+- (BOOL)_hasAudibleMediaActivityForTestingInProcess:(pid_t)processIdentifier
+{
+    if (!_page)
+        return NO;
+
+    bool hasAudibleMediaActivity = false;
+    _page->forEachWebContentProcess([&](auto& process, auto) {
+        if (process.processID() == processIdentifier)
+            hasAudibleMediaActivity = process.hasAudibleMediaActivityForTesting();
+    });
+    return hasAudibleMediaActivity;
 }
 
 - (NSNumber *)_suspendMediaPlaybackCounter
@@ -1401,6 +1519,24 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse, _WKCALaye
     gpuProcess->printProcessDrawingCountsForTesting([completionHandler = makeBlockPtr(completionHandler)](uint64_t drawnInPrintProcess, uint64_t drawnAfterPrintProcessFailed) {
         completionHandler(drawnInPrintProcess, drawnAfterPrintProcessFailed);
     });
+}
+
+- (NSString *)_printProcessAssertionTypeForTesting
+{
+    auto lockdownMode = protect(_page->legacyMainFrameProcess())->lockdownMode();
+    auto identifier = protect(_page->configuration().processPool())->readyPrintProcessIdentifier(lockdownMode);
+    if (!identifier)
+        return nil;
+
+    RefPtr process = WebKit::WebProcessProxy::processForIdentifier(*identifier);
+    if (!process)
+        return nil;
+
+    auto assertionType = process->throttler().assertionTypeForTesting();
+    if (!assertionType)
+        return nil;
+
+    return WebKit::processAssertionTypeDescription(*assertionType).createNSString().autorelease();
 }
 
 - (void)_endPrintingForTesting:(void(^)(void))completionHandler

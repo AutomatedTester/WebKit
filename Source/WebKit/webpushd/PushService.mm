@@ -34,6 +34,7 @@
 #import <WebCore/PushMessageCrypto.h>
 #import <WebCore/SecurityOrigin.h>
 #import <notify.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <wtf/AbstractRefCountedAndCanMakeWeakPtr.h>
 #import <wtf/BlockPtr.h>
 #import <wtf/Borrow.h>
@@ -110,7 +111,7 @@ static void performAfterFirstUnlock(Function<void()>&& function)
     RELEASE_LOG(Push, "Device is locked. Delaying init until it unlocks for the first time.");
 
     if (notifyToken == NOTIFY_TOKEN_INVALID) {
-        notify_register_dispatch(kMobileKeyBagLockStatusNotifyToken, &notifyToken, mainDispatchQueueSingleton(), ^(int token) {
+        notify_register_dispatch(PAL::kMobileKeyBagLockStatusNotifyToken, &notifyToken, mainDispatchQueueSingleton(), ^(int token) {
             if (!notify_is_valid_token(token) || !hasUnlockedAtLeastOnce())
                 return;
             runFunctions();
@@ -711,13 +712,14 @@ void PushService::removeRecordsImpl(const PushSubscriptionSetIdentifier& identif
         return;
     }
 
-    auto removedRecordsHandler = [weakThis = WeakPtr { *this }, identifier, securityOrigin, handler = WTF::move(handler)](Vector<RemovedPushRecord>&& removedRecords) mutable {
+    auto removedRecordsHandler = [weakThis = WeakPtr { *this }, identifier, securityOrigin, handler = WTF::move(handler)](Vector<RemovedPushRecord>&& removedRecordsMoveIn) mutable {
+        const auto removedRecords = WTF::move(removedRecordsMoveIn);
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return handler(removedRecords.size());
 
         Ref connection = protectedThis->connection();
-        for (auto& record : borrow(removedRecords)) {
+        for (auto& record : removedRecords) {
             connection->unsubscribe(record.topic, record.serverVAPIDPublicKey, [topic = record.topic](bool unsubscribed, NSError* error) {
                 RELEASE_LOG_ERROR_IF(!unsubscribed, Push, "removeRecordsImpl couldn't remove subscription for topic %{sensitive}s: %{public}s code: %lld)", makeUTF8CString(topic), error.domain.UTF8String ?: "none", static_cast<int64_t>(error.code));
             });
@@ -923,9 +925,10 @@ void PushService::setPublicTokenForTesting(Vector<uint8_t>&& token)
     m_connection->setPublicTokenForTesting(WTF::move(token));
 }
 
-void PushService::didReceivePublicToken(Vector<uint8_t>&& token)
+void PushService::didReceivePublicToken(Vector<uint8_t>&& tokenMoveIn)
 {
-    m_database->updatePublicToken(borrow(token), [weakThis = WeakPtr { *this }](auto result) mutable {
+    const auto token = WTF::move(tokenMoveIn);
+    m_database->updatePublicToken(token, [weakThis = WeakPtr { *this }](auto result) mutable {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return;

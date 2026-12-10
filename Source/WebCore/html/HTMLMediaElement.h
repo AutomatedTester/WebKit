@@ -56,6 +56,7 @@
 #include <wtf/Identified.h>
 #include <wtf/LoggerHelper.h>
 #include <wtf/Observer.h>
+#include <wtf/Stopwatch.h>
 #include <wtf/WallTime.h>
 #include <wtf/WeakPtr.h>
 
@@ -69,7 +70,6 @@
 
 namespace WTF {
 class MachSendRight;
-class Stopwatch;
 }
 
 namespace JSC {
@@ -976,7 +976,7 @@ private:
     bool mediaPlayerIsVideoFullscreenStandby() const final { return m_videoFullscreenStandby; }
     bool mediaPlayerShouldDisableSleep() const final { return shouldDisableSleep() == SleepType::Display; }
     bool mediaPlayerShouldCheckHardwareSupport() const final;
-    const Vector<ContentType>& mediaContentTypesRequiringHardwareSupport() const final;
+    const Vector<MIMEType>& mediaContentTypesRequiringHardwareSupport() const final;
     const std::optional<Vector<String>>& allowedMediaContainerTypes() const final;
     const std::optional<Vector<String>>& allowedMediaCodecTypes() const final;
     const std::optional<Vector<FourCC>>& allowedMediaVideoCodecIDs() const final;
@@ -1026,7 +1026,7 @@ private:
     void clearLazyLoadState();
     void resumeDeferredMediaResourceLoad();
     void queueLoadMediaResourceTask();
-    void loadResource(const URL&, const ContentType&);
+    void loadResource(const URL&, const std::optional<MIMEType>&, MIMETypeWasInferredFromExtension = MIMETypeWasInferredFromExtension::No);
     void scheduleNextSourceChild();
     void loadNextSourceChild();
     enum class ShouldDestroyMediaPlayer : bool { No, Yes };
@@ -1038,7 +1038,7 @@ private:
     void waitForSourceChange();
     void prepareToPlay();
 
-    URL selectNextSourceChild(ContentType*, InvalidURLAction);
+    URL selectNextSourceChild(std::optional<MIMEType>*, InvalidURLAction);
 
     NODELETE bool ignoreTrackDisplayUpdateRequests() const;
     NODELETE void beginIgnoringTrackDisplayUpdateRequests();

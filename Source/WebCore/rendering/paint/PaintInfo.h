@@ -45,11 +45,11 @@ class RenderLayer;
 class RenderLayerModelObject;
 class RenderObject;
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 class AXCustomColorBackdropContext;
 #endif
 
-typedef HashMap<OverlapTestRequestClient*, IntRect> OverlapTestRequestMap;
+typedef HashMap<const OverlapTestRequestClient*, IntRect> OverlapTestRequestMap;
 
 enum class StateSavedByCaller : bool { No, Yes };
 
@@ -130,7 +130,7 @@ struct PaintInfo {
 
     EventRegionContext* eventRegionContext() { return dynamicDowncast<EventRegionContext>(regionContext); }
     inline AccessibilityRegionContext* accessibilityRegionContext();
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     inline AXCustomColorBackdropContext* axCustomColorBackdropContext();
 #endif
 

@@ -63,6 +63,7 @@
 #include "DOMMatrix.h"
 #include "DOMMatrix2DInit.h"
 #include "Document.h"
+#include "DrawableImage.h"
 #include "FloatQuad.h"
 #include "FontCascadeFonts.h"
 #include "FontCascadeInlines.h"
@@ -101,6 +102,7 @@
 #include "StyleLengthResolution.h"
 #include "StyleProperties.h"
 #include "StyleResolver.h"
+#include "StyleShadow.h"
 #include "TextMetrics.h"
 #include "TextRun.h"
 #include "TextShapingResultAndDisplayList.h"
@@ -354,6 +356,7 @@ void CanvasRenderingContext2DBase::reset()
     // CanvasRenderingContext2D.reset() behaves exactly like width/height self-assignment,
     // `ctx.width = ctx.width`.
     didUpdateCanvasSizeProperties(false);
+    notifyCanvasEntireContentsWillChange(ShouldApplyPostProcessingToDirtyRect::No);
 }
 
 void CanvasRenderingContext2DBase::clearContentsFromLayer()
@@ -1030,7 +1033,7 @@ void CanvasRenderingContext2DBase::setShadowColor(const String& colorString)
     applyShadow();
 }
 
-NODELETE static bool lineDashSequenceIsValid(const Vector<double>& dash)
+NODELETE static bool lineDashSequenceIsValid(std::span<const double> dash)
 {
     for (size_t i = 0; i < dash.size(); i++) {
         if (!std::isfinite(dash[i]) || dash[i] < 0)
@@ -1878,8 +1881,15 @@ static inline FloatSize size(CanvasElementImageSource& source)
 {
     return WTF::switchOn(source,
         [&](Ref<Element>& element) -> FloatSize {
-            if (CheckedPtr renderer = element->renderer())
-                return renderer->absoluteBoundingBoxRect().size();
+            if (CheckedPtr renderer = element->renderer()) {
+                auto boundingRect = renderer->absoluteBoundingBoxRect();
+
+                // Cancel out the element's canvasTransform so the size reflects
+                // the renderer before it was drawn.
+                if (auto inverseCanvasTransform = renderer->inverseCanvasTransform())
+                    boundingRect = inverseCanvasTransform->mapRect(boundingRect);
+                return boundingRect.size();
+            }
             return FloatSize();
         },
         [&](Ref<CanvasElementImage>& elementImage) {
@@ -1991,15 +2001,11 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(HTMLImageElement& imag
     if (usability.returnValue() == CanvasImageSourceUsability::Bad)
         return { };
 
-    RefPtr sourceImage = imageElement.sourceImage();
-    if (!sourceImage)
+    auto drawableImage = imageElement.drawableImageForSourceImage(CanvasDrawImageSizing { FloatSize { canvasBase().size() } });
+    if (!drawableImage)
         return { };
 
-    auto concreteObjectSize = size(imageElement, FloatSize { canvasBase().size() }, ApplyImageDevicePixelRatio::No);
-
-    auto orientation = imageElement.orientationForSourceImage();
-
-    auto result = drawImage(protect(imageElement.document()).get(), *sourceImage, concreteObjectSize, srcRect, dstRect, op, blendMode, orientation);
+    auto result = drawImage(protect(imageElement.document()).get(), *drawableImage, srcRect, dstRect, op, blendMode);
 
     if (!result.hasException())
         checkOrigin(&imageElement);
@@ -2022,13 +2028,11 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(SVGImageElement& image
     if (usability.returnValue() == CanvasImageSourceUsability::Bad)
         return { };
 
-    RefPtr sourceImage = imageElement.sourceImage();
-    if (!sourceImage)
+    auto drawableImage = imageElement.drawableImageForSourceImage(CanvasDrawImageSizing { FloatSize { canvasBase().size() } });
+    if (!drawableImage)
         return { };
 
-    auto concreteObjectSize = size(imageElement, FloatSize { canvasBase().size() }, ApplyImageDevicePixelRatio::No);
-
-    auto result = drawImage(protect(imageElement.document()).get(), *sourceImage, concreteObjectSize, srcRect, dstRect, op, blendMode);
+    auto result = drawImage(protect(imageElement.document()).get(), *drawableImage, srcRect, dstRect, op, blendMode);
 
     if (!result.hasException())
         checkOrigin(&imageElement);
@@ -2037,18 +2041,12 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(SVGImageElement& image
 
 ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(CSSStyleImageValue& image, const FloatRect& srcRect, const FloatRect& dstRect)
 {
-    RefPtr cachedImage = image.image();
-    if (!cachedImage)
-        return { };
     RefPtr imageDocument = image.document();
-    if (!imageDocument)
+    auto drawableImage = image.drawableImage(CanvasDrawImageSizing { FloatSize { canvasBase().size() } });
+    if (!imageDocument || !drawableImage)
         return { };
-    RefPtr sourceImage = cachedImage->image();
-    if (!sourceImage)
-        return { };
-    auto concreteObjectSize = size(image, FloatSize { canvasBase().size() });
 
-    auto result = drawImage(*imageDocument, *sourceImage, concreteObjectSize, srcRect, dstRect, state().globalComposite, state().globalBlend);
+    auto result = drawImage(*imageDocument, *drawableImage, srcRect, dstRect, state().globalComposite, state().globalBlend);
 
     if (!result.hasException())
         checkOrigin(image);
@@ -2120,7 +2118,7 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(WebCodecsVideoFrame& f
 }
 #endif
 
-ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(Document& document, Image& sourceImage, ConcreteObjectSize concreteObjectSize, const FloatRect& srcRect, const FloatRect& dstRect, const CompositeOperator& op, const BlendMode& blendMode, ImageOrientation orientation)
+ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(Document& document, const DrawableImage& drawableImage, const FloatRect& srcRect, const FloatRect& dstRect, const CompositeOperator& op, const BlendMode& blendMode)
 {
     if (!std::isfinite(dstRect.x()) || !std::isfinite(dstRect.y()) || !std::isfinite(dstRect.width()) || !std::isfinite(dstRect.height())
         || !std::isfinite(srcRect.x()) || !std::isfinite(srcRect.y()) || !std::isfinite(srcRect.width()) || !std::isfinite(srcRect.height()))
@@ -2149,7 +2147,9 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(Document& document, Im
     if (!hasInvertibleTransform()) [[unlikely]]
         return { };
 
-    ImageObserverDisableScope imageObserverDisabler(sourceImage, sourceImage.isSVGImage());
+    Ref sourceImage = drawableImage.image;
+    auto orientation = drawableImage.descriptor.orientation;
+    ImageObserverDisableScope imageObserverDisabler(sourceImage, sourceImage->isSVGImage());
 
     RefPtr<NativeImage> firstFrame;
     auto shouldPostProcess { true };
@@ -2171,25 +2171,24 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(Document& document, Im
     }
 
     ImageDrawDescriptor descriptor {
-        concreteObjectSize,
-        ImageRenditionOptions::forDocument(document),
+        drawableImage.descriptor,
         op,
         blendMode,
         orientation,
         document.settings().imageSubsamplingEnabled() ? AllowImageSubsampling::Yes : AllowImageSubsampling::No,
         document.settings().showDebugBorders() ? ShowDebugBackground::Yes : ShowDebugBackground::No,
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
         InvertContent::No,
 #endif
 #if ENABLE(PIXEL_FORMAT_RGBA16F)
-        (canStoreEDRContent() && !firstFrame && sourceImage.hasHDRContent()) ? DrawsHDRContent::Yes : DrawsHDRContent::No,
+        (canStoreEDRContent() && !firstFrame && sourceImage->hasHDRContent()) ? DrawsHDRContent::Yes : DrawsHDRContent::No,
         document.settings().hdrAcceleratedApplyGainMapEnabled() ? AllowAcceleratedApplyGainMap::Yes : AllowAcceleratedApplyGainMap::No,
 #endif
     };
 
     auto draw = [&](GraphicsContext& context, const FloatRect& destination, const ImageDrawDescriptor& descriptor) {
         if (!firstFrame)
-            sourceImage.draw(context, descriptor, destination, normalizedSrcRect);
+            sourceImage->draw(context, descriptor, destination, normalizedSrcRect);
         else if (auto color = firstFrame->singlePixelSolidColor())
             Image::fillWithSolidColor(context, destination, *color, descriptor.compositeOperator);
         else
@@ -2473,11 +2472,17 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(ImageBitmap& imageBitm
 
 ExceptionOr<void> CanvasRenderingContext2DBase::drawElementImage(CanvasElementImageSource&& source, float dx, float dy, std::optional<CanvasDrawElementImageOptions> options)
 {
-    FloatSize sourceSize = size(source);
+    RefPtr canvasElement = dynamicDowncast<HTMLCanvasElement>(canvasBase());
+    if (!canvasElement)
+        return Exception { ExceptionCode::InvalidStateError, "drawElementImage: Canvas is disconnected."_s };
+
+    auto sourceSize = size(source);
+    auto paintSize = sourceSize * canvasElement->paintScaleFactor();
+
     return drawElementImage(
         WTF::move(source),
         FloatRect { 0.0f, 0.0f, sourceSize.width(), sourceSize.height() },
-        FloatRect { dx, dy, sourceSize.width(), sourceSize.height() },
+        FloatRect { dx, dy, paintSize.width(), paintSize.height() },
         options);
 }
 
@@ -2510,61 +2515,98 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawElementImage(CanvasElementIm
 
 ExceptionOr<void> CanvasRenderingContext2DBase::drawElementImage(CanvasElementImageSource&& source, const FloatRect& srcRect, const FloatRect& dstRect, std::optional<CanvasDrawElementImageOptions> options)
 {
-    return WTF::switchOn(source,
-        [&](Ref<Element>& element) -> ExceptionOr<void> {
-            if (RefPtr canvasElement = dynamicDowncast<HTMLCanvasElement>(canvasBase())) {
-                if (auto snapshot = canvasElement->canvasDrawableSnapshot(element))
-                    return drawSnapshot(*snapshot, srcRect, dstRect, options);
-            }
-            return Exception { ExceptionCode::InvalidStateError, "CanvasRenderingContext2DBase failed to get a snapshot for a drawableElement."_s };
+    RefPtr canvasElement = dynamicDowncast<HTMLCanvasElement>(canvasBase());
+    if (!canvasElement)
+        return Exception { ExceptionCode::InvalidStateError, "drawElementImage: Canvas is disconnected."_s };
+
+    auto element = canvasElement->canvasDrawableElement(source);
+    if (element.hasException())
+        return element.releaseException();
+
+    Ref protectedElement = element.releaseReturnValue();
+
+    auto snapshot = WTF::switchOn(source,
+        [&](Ref<Element>& element) -> std::optional<CanvasElementSnapshot> {
+            return canvasElement->canvasDrawableSnapshot(element);
         },
-        [&](Ref<CanvasElementImage>& elementImage) -> ExceptionOr<void> {
-            return drawSnapshot(elementImage->snapshot(), srcRect, dstRect, options);
+        [&](Ref<CanvasElementImage>& elementImage) -> std::optional<CanvasElementSnapshot> {
+            return elementImage->snapshot();
         }
     );
-}
 
-ExceptionOr<void> CanvasRenderingContext2DBase::drawSnapshot(const CanvasElementSnapshot& snapshot, const FloatRect& srcRect, const FloatRect& dstRect, std::optional<CanvasDrawElementImageOptions>)
-{
-    auto* c = effectiveDrawingContext();
-    if (!c)
-        return Exception { ExceptionCode::InvalidStateError, "CanvasRenderingContext2DBase failed to create a drawing context."_s };
+    if (!snapshot)
+        return Exception { ExceptionCode::InvalidStateError, "drawElementImage: The element did not record a snapshot."_s };
 
-    if (!std::isfinite(dstRect.x()) || !std::isfinite(dstRect.y()) || !std::isfinite(dstRect.width()) || !std::isfinite(dstRect.height())
-        || !std::isfinite(srcRect.x()) || !std::isfinite(srcRect.y()) || !std::isfinite(srcRect.width()) || !std::isfinite(srcRect.height()))
+    auto isValidRect = [](const FloatRect& rect) {
+        return std::isfinite(rect.x())
+            && std::isfinite(rect.y())
+            && std::isfinite(rect.width())
+            && std::isfinite(rect.height())
+            && rect.width()
+            && rect.height();
+    };
+
+    if (!isValidRect(srcRect))
         return { };
 
-    if (!srcRect.width() || !srcRect.height())
+    if (!isValidRect(dstRect))
         return { };
 
-    if (!dstRect.width() || !dstRect.height())
-        return { };
-
-    auto snapshotRect = FloatRect { { }, snapshot.size };
-    auto normalizedSrcRect = normalizeRect(intersection(srcRect, snapshotRect));
     auto normalizedDstRect = normalizeRect(dstRect);
-
-    if (normalizedSrcRect.isEmpty())
-        return { };
-
     if (normalizedDstRect.isEmpty())
         return { };
 
-    auto scale = normalizedDstRect.size() / normalizedSrcRect.size();
+    auto snapshotRect = FloatRect { { }, snapshot->size };
+    auto normalizedSrcRect = intersection(normalizeRect(srcRect), snapshotRect);
+    if (normalizedSrcRect.isEmpty())
+        return { };
 
-    if (rectContainsCanvas(normalizedDstRect))
+    auto localCanvasTransform = drawElementSnapshot(*snapshot, normalizedSrcRect, normalizedDstRect);
+    if (localCanvasTransform.hasException())
+        return localCanvasTransform.releaseException();
+
+    if (options && options->preserveElementGeometry)
+        return { };
+
+    auto paintScaleFactor = canvasElement->paintScaleFactor();
+
+    // FIXME: Handle the CSS used zoom in the effective canvasTransform.
+    auto canvasTransform = [&] {
+        auto canvasTransform = AffineTransform::makeScale(1 / paintScaleFactor);
+        canvasTransform.multiply(state().transform);
+        canvasTransform.multiply(localCanvasTransform.releaseReturnValue());
+        return canvasTransform;
+    }();
+
+    // FIXME: Pass the canvasClip also to updateElementGeometry().
+    return canvasElement->updateElementGeometry(protectedElement, canvasTransform);
+}
+
+ExceptionOr<AffineTransform> CanvasRenderingContext2DBase::drawElementSnapshot(const CanvasElementSnapshot& snapshot, const FloatRect& srcRect, const FloatRect& dstRect)
+{
+    auto* c = effectiveDrawingContext();
+    if (!c)
+        return Exception { ExceptionCode::InvalidStateError, "drawElementImage failed to create a drawing context."_s };
+
+    auto scale = dstRect.size() / srcRect.size();
+
+    if (rectContainsCanvas(dstRect))
         willUpdateEntireContents();
     else
-        willUpdateContents(normalizedDstRect);
+        willUpdateContents(dstRect);
+
+    AffineTransform localCanvasTransform;
+    localCanvasTransform.translate(dstRect.location());
+    localCanvasTransform.scale(scale);
+    localCanvasTransform.translate(-srcRect.location());
 
     c->save();
-    c->clip(normalizedDstRect);
-    c->translate(dstRect.location() - toFloatSize(normalizedSrcRect.location()) * scale);
-    c->scale(scale);
+    c->clip(dstRect);
+    c->concatCTM(localCanvasTransform);
     c->drawDisplayList(snapshot.displayList);
     c->restore();
 
-    return { };
+    return localCanvasTransform;
 }
 
 void CanvasRenderingContext2DBase::clearCanvas()
@@ -2794,7 +2836,7 @@ ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(C
     );
 }
 
-ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(Image& image, ConcreteObjectSize concreteObjectSize, bool originClean, bool repeatX, bool repeatY)
+ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(const DrawableImage& drawableImage, bool originClean, bool repeatX, bool repeatY)
 {
     // FIXME: SVG images with animations can switch between clean and dirty (leaking cross-origin
     // data). We should either:
@@ -2802,19 +2844,15 @@ ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(I
     //      the origin is clean.
     //   2) Dynamically verify the origin checks at draw time, and dirty the canvas accordingly.
     // To be on the safe side, taint the origin for all patterns containing SVG images for now.
-    if (image.isSVGImage())
+    Ref image = drawableImage.image;
+    if (image->isSVGImage())
         originClean = false;
 
-    RefPtr nativeImage = image.nativeImage(ImageDrawDescriptor { concreteObjectSize });
+    RefPtr nativeImage = image->nativeImage(drawableImage.descriptor);
     if (!nativeImage)
         return Exception { ExceptionCode::InvalidStateError };
 
     return RefPtr<CanvasPattern> { CanvasPattern::create({ nativeImage.releaseNonNull() }, repeatX, repeatY, originClean) };
-}
-
-static ConcreteObjectSize concreteObjectSizeForPattern(Image& image)
-{
-    return CanvasPatternSizing { }.resolve(image.naturalDimensions());
 }
 
 ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(HTMLImageElement& imageElement, bool repeatX, bool repeatY)
@@ -2828,16 +2866,16 @@ ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(H
     if (usability.returnValue() == CanvasImageSourceUsability::Bad)
         return nullptr;
 
-    RefPtr image = imageElement.sourceImage();
-    if (!image)
+    auto drawableImage = imageElement.drawableImageForSourceImage(CanvasPatternSizing { });
+    if (!drawableImage)
         return nullptr;
 
-    auto naturalDimensions = image->naturalDimensions();
+    auto naturalDimensions = protect(drawableImage->image)->naturalDimensions();
     if (!naturalDimensions.width.value_or(0) || !naturalDimensions.height.value_or(0))
         return nullptr;
 
     bool originClean = isOriginClean(imageElement, *protect(protect(canvasBase())->securityOrigin()));
-    return createPattern(*image, concreteObjectSizeForPattern(*image), originClean, repeatX, repeatY);
+    return createPattern(*drawableImage, originClean, repeatX, repeatY);
 }
 
 ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(SVGImageElement& imageElement, bool repeatX, bool repeatY)
@@ -2851,16 +2889,16 @@ ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(S
     if (usability.returnValue() == CanvasImageSourceUsability::Bad)
         return nullptr;
 
-    RefPtr image = imageElement.sourceImage();
-    if (!image)
+    auto drawableImage = imageElement.drawableImageForSourceImage(CanvasPatternSizing { });
+    if (!drawableImage)
         return nullptr;
 
-    auto naturalDimensions = image->naturalDimensions();
+    auto naturalDimensions = protect(drawableImage->image)->naturalDimensions();
     if (!naturalDimensions.width.value_or(0) || !naturalDimensions.height.value_or(0))
         return nullptr;
 
     bool originClean = isOriginClean(imageElement, *protect(protect(canvasBase())->securityOrigin()));
-    return createPattern(*image, concreteObjectSizeForPattern(*image), originClean, repeatX, repeatY);
+    return createPattern(*drawableImage, originClean, repeatX, repeatY);
 }
 
 ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(CanvasBase& canvas, bool repeatX, bool repeatY)
@@ -3011,10 +3049,10 @@ void CanvasRenderingContext2DBase::willUpdateContents(GraphicsContext& context, 
     }
 
     if (options.contains(WillUpdateContentsOption::ApplyShadow) && state().shadowColor.isVisible()) {
-        // The shadow gets applied after transformation
+        // The shadow gets applied after transformation.
         auto shadowRect = dirtyRect;
         shadowRect.move(state().shadowOffset);
-        shadowRect.inflate(state().shadowBlur);
+        shadowRect.inflate(Style::paintingExtent(state().shadowBlur));
         dirtyRect.unite(shadowRect);
     }
 
@@ -3154,8 +3192,8 @@ RefPtr<ArrayPixelBuffer> CanvasRenderingContext2DBase::cacheImageDataIfPossible(
     // This computation can be used for cache retrieval as well as the real putImageData.
     // We're not doing RGBA -> BGRA swizzle here, as that is not needed for cache retrieval and
     // the swizzle copy can be made at the putImageData copy site.
-    auto colorSpace = toColorSpace(imageData.colorSpace());
     auto pixelFormat = toPixelFormat(imageData.pixelFormat());
+    auto colorSpace = toColorSpace(imageData.colorSpace(), allowExtendedColorSpace(pixelFormat));
     unsigned bytesPerRow = static_cast<unsigned>(size.width()) * PixelBuffer::bytesPerPixel(pixelFormat);
     PixelBufferFormat cachedFormat { AlphaPremultiplication::Premultiplied, pixelFormat, colorSpace };
     auto cachedBuffer = ArrayPixelBuffer::tryCreate(cachedFormat, size);
@@ -3331,14 +3369,8 @@ FloatRect CanvasRenderingContext2DBase::inflatedStrokeRect(const FloatRect& rect
     // Fast approximation of the stroke's bounding rect.
     // This yields a slightly oversized rect but is very fast
     // compared to Path::strokeBoundingRect().
-    static constexpr float root2 = std::numbers::sqrt2_v<float>;
-    float delta = state().lineWidth / 2;
-    if (state().lineJoin == LineJoin::Miter)
-        delta *= state().miterLimit;
-    else if (state().lineCap == LineCap::Square)
-        delta *= root2;
     auto inflatedStrokeRect = rect;
-    inflatedStrokeRect.inflate(delta);
+    inflatedStrokeRect.inflate(strokeOutsetScale(state().lineCap, state().lineJoin, state().miterLimit) * state().lineWidth / 2);
     return inflatedStrokeRect;
 }
 

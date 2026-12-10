@@ -27,13 +27,21 @@ WI.PageObserver = class PageObserver extends InspectorBackend.Dispatcher
 {
     // Events defined by the "Page" domain.
 
-    domContentEventFired(timestamp)
+    domContentEventFired(timestamp, frameId)
     {
+        let mainFrame = WI.networkManager.mainFrame;
+        if (frameId && mainFrame && frameId !== mainFrame.id)
+            return;
+
         WI.timelineManager.pageDOMContentLoadedEventFired(timestamp);
     }
 
-    loadEventFired(timestamp)
+    loadEventFired(timestamp, frameId)
     {
+        let mainFrame = WI.networkManager.mainFrame;
+        if (frameId && mainFrame && frameId !== mainFrame.id)
+            return;
+
         WI.timelineManager.pageLoadEventFired(timestamp);
     }
 
@@ -42,9 +50,19 @@ WI.PageObserver = class PageObserver extends InspectorBackend.Dispatcher
         WI.networkManager.frameDidNavigate(frame, loaderId);
     }
 
+    frameAttached(frameId, parentFrameId)
+    {
+        WI.networkManager.frameDidAttach(frameId, parentFrameId);
+    }
+
     frameDetached(frameId)
     {
         WI.networkManager.frameDidDetach(frameId);
+    }
+
+    navigatedWithinDocument(frameId, url, baseURL)
+    {
+        WI.networkManager.frameDidNavigateWithinDocument(frameId, url, baseURL);
     }
 
     // COMPATIBILITY (macOS 13, iOS 16.0): `Page.defaultAppearanceDidChange` was removed in favor of `Page.defaultUserPreferencesDidChange`
